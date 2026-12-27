@@ -1,146 +1,104 @@
-# SmartOps AI Operations Assistant
+# SmartOps
 
 **English** · [简体中文](README_cn.md)
 
-SmartOps helps systems integrators and small and midsize businesses monitor Linux infrastructure, investigate incidents, and review proposed changes before execution. Customers run **SmartOps Center** in their own Linux environment. The vendor runs **SmartOps Cloud** for licensing and managed AI.
+**Your AI operations steward for Linux infrastructure.** SmartOps runs scheduled checks, groups related events into incidents, and brings urgent decisions to the top of your operations brief. It helps systems integrators and small and midsize teams run Linux hosts, Nginx, and Caddy.
 
-SmartOps connects collection, detection, diagnosis, human approval, execution, verification, and audit. Agents have specific operational roles. The product does not provide a workflow canvas, a plugin marketplace, or autonomous access to an arbitrary shell.
+[Install Center](docs/single_package_deployment_guide.md) · [Agent architecture](docs/agent_architecture.md) · [Roadmap](#roadmap)
 
-## Features
+![SmartOps operations brief showing an Nginx timeout across two gateways and the latest scheduled checks](docs/images/center-brief.jpg)
 
-Center opens on the **operations brief** (管家简报). It highlights urgent incidents, pending approvals, uncertain execution results, and gaps in scheduled inspections. Select **控制台** for the full console. Configure a recurring job for each asset you want to monitor.
+*Both screenshots show the current Center UI running locally with synthetic assets, incidents, and AI analysis. The consoles use Simplified Chinese.*
 
-- Organize assets, manage account credentials, and test SSH connectivity.
-- Inspect Linux hosts, Nginx, and Caddy on demand or on a schedule, using text logs or journald.
-- Store raw logs locally, detect events with rules, and investigate incidents with managed AI.
-- Review R1 playbooks, approve actions, and inspect execution results, verification checks, and audit records.
-- Track activity in Center, generate weekly reports in Chinese, and connect SMTP and messaging channels.
-- Manage licenses, installations, heartbeats, asset quotas, the model catalog, and OpenAI-compatible model routing in Cloud.
-- Both consoles default to Simplified Chinese. API field names remain in English for compatibility.
+## From alert to decision
 
-The asset catalog also includes databases, middleware, network devices, containers, cloud accounts, and web services. You can register these assets even if no adapter is available. Automated inspection and execution depend on adapter support.
+All three scheduled checks above finished successfully. Two gateways still reported **Nginx upstream timeouts**. A successful check means SmartOps collected the evidence. The service can still have a problem.
 
-## Center agents
+Open **查看事件中心** (Incident Center), then **查看详情** (Details). In this example, the analysis suggests comparing application latency with recent releases. There is no proposed server change, so the operator can investigate without approving a playbook.
 
-Center divides operational responsibilities among specialized agents. The runtime uses the lower of the requested stage (`SMARTOPS_AGENT_RUNTIME_MODE`) and the approved stage (`SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE`). Validate each stage before advancing through `off → shadow → diagnosis → active`.
+![Incident details for the same Nginx timeout, including affected assets, possible causes, and suggested checks](docs/images/center-incident.jpg)
 
-```text
-Assets and logs
-    -> Supervisor
-    -> Observation
-    -> Detection
-    -> Diagnosis
-    -> Approval and human review
-    -> Execution and verification
-    -> Audit and review
-    -> Next observation
+When a change is needed, an operator can request approval for a supported playbook. A system administrator reviews the request in the console. After execution, review verification results and the audit history. If the remote outcome is uncertain, verify it before taking further action. SmartOps does not automatically retry the write.
+
+## What SmartOps checks
+
+| Supported asset | Built-in detection | Rules |
+| --- | --- | ---: |
+| Linux host | Failed SSH password logins and high disk usage | 2 |
+| Nginx | HTTP 5xx responses, upstream timeouts, inactive service, invalid configuration | 4 |
+| Caddy | HTTP 5xx responses, upstream errors, TLS certificate errors, inactive service, invalid configuration | 5 |
+
+The [collection templates](center/backend/app/collector/templates.py) feed [11 built-in rules](aiops_common/rules.py). Linux collection supports text logs and journald. You can also register databases, containers, network devices, and cloud accounts in the asset inventory. Automated checks require a compatible adapter.
+
+- **Schedule inspections.** Add assets to an enabled recurring job. The brief tracks the latest scheduled result for each job separately from manual runs. It flags missing log sources, overdue jobs, and incomplete collection.
+- **Get notified.** Configure messaging channels or SMTP policies for incident notifications. Review activity and Chinese weekly reports in Center.
+- **Investigate with AI.** Local rules can detect incidents without a model. With managed AI enabled, the brief shows a final analysis only when it matches the current evidence revision.
+
+## Architecture and data boundaries
+
+Customers run [SmartOps Center](deploy/docker-compose/docker-compose.center.yaml) on their own Linux infrastructure. The vendor operates [SmartOps Cloud](deploy/docker-compose/docker-compose.cloud.yaml) for licensing, installation heartbeats, quotas, and model routing.
+
+```mermaid
+flowchart TB
+    subgraph Local["Customer environment · Center"]
+        Jobs["Inspection schedule"] --> Collect["Observation"]
+        Collect --> Detect["Rule-based detection"]
+        Detect --> Brief["Operations brief"]
+        Detect --> Review["Supervisor and diagnosis"]
+        Review --> Brief
+        Brief -->|Change requested| Approve["Human approval"]
+        Approve -->|Approved| Run["Playbook and verification"]
+        Run --> Audit["Results and audit history"]
+    end
+    subgraph Managed["Vendor environment · Cloud"]
+        Gateway["Managed AI gateway"]
+        License["License and quota checks"] --> Gateway
+    end
+    Review <-->|Selected context and analysis| Gateway
 ```
 
-### Integration status
+- **Center** stores raw logs and SSH credentials locally. Managed AI sends selected diagnostic context under the configured data policy. Provider API keys stay in Cloud. See [AI credential security](docs/ai_credential_security.md).
+- **Execution** uses signed R1 playbooks and a dedicated action queue. The model has no direct shell access. Rust Guard enforces licenses, capabilities, quotas, and signatures.
+- **Seven agents** share one runtime. A deterministic supervisor coordinates observation and diagnosis. Detection evaluates rules. Separate agents handle approval, execution with verification, and interaction through linked direct messages.
 
-Existing services, tools, and asynchronous tasks also support these workflows. An agent counts as integrated once it is registered with the production dispatcher and verified through the persistent runtime, tool registry, and operational workflow.
+Agent takeover starts at `off` on a fresh installation. The effective stage is the lower of `SMARTOPS_AGENT_RUNTIME_MODE` and `SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE`. Validate each stage in order, `off → shadow → diagnosis → active`. The diagnosis and interaction agents require `diagnosis` or `active` plus the `ai_analysis` entitlement. Approval and execution agents can take over only in `active`.
 
-| Agent | Scope | Behavior |
-| --- | --- | --- |
-| Supervisor | Diagnosis workflow | A deterministic state machine consumes `detection.completed`, diagnosis, and observation events. It schedules bounded subtasks and recovers persisted work. |
-| Observation | Integrated | Handles `collection.request.v1`, collection workers, result events, and recovery. |
-| Detection | Integrated | Evaluates rules, creates and deduplicates incidents, versions evidence, and routes `detection.completed` to the supervisor. |
-| Diagnosis | Licensed | Runs read-only R0 analysis via `diagnosis.analyze.v1` with layered instructions, Center and Cloud validation, and persisted results. Requires `diagnosis` or `active` and the `ai_analysis` entitlement. |
-| Approval | Active only | Applies risk policy, captures approval snapshots, and persists the wait for human review. |
-| Execution and verification | Active only | Runs signed R1 playbooks with prechecks, execution, and postchecks on a dedicated action queue. |
-| Interaction | Licensed | Routes linked direct messages to individual AgentSessions. A deterministic command gate runs before the model. Approval decisions use compare-and-set on `pending`; replies use an outbox. The legacy synchronous path remains in `off` and `shadow`. |
+## Install and run your first check
 
-WeChat, QQ, Feishu, DingTalk, and WeCom adapters handle connectivity, signature verification, identity binding, deduplication, and delivery. Each operator's direct chat has its own session with the interaction agent.
+1. **Choose the installer.** Customers use `smartops-center-linux-amd64-<version>.run`. The Cloud operator uses `smartops-cloud-linux-amd64-<version>.run` on a separate host. You need Linux amd64, Docker Engine 24 or later, and Docker Compose v2.
+2. **Verify before installing.** Follow the [single-file installation guide](docs/single_package_deployment_guide.md) for signature verification, configuration, installation, and health checks. Set `SMARTOPS_CLOUD_URL` to the private Cloud API endpoint. Keep both backend APIs, PostgreSQL, and Redis off the public network. See [split deployment](docs/split_deployment_guide.md).
+3. **Connect one asset.** From **管家简报** (Operations Brief), open **控制台** (Console). Activate the license, confirm a heartbeat, bind SSH credentials to a supported asset, and test the connection.
+4. **Confirm automatic collection.** In **巡检任务** (Inspections), create and enable a recurring job. After the first scheduled run, check its status under **巡检记录** and confirm the asset appears in the brief's coverage count. Configure notification channels if you want alerts outside Center.
 
-`center-worker` and `center-scheduler` run background work. Rust Guard enforces licenses, capabilities, quotas, and signatures. Operational policy and agent orchestration stay separate from these services.
+For the full acceptance checklist and legacy online package, see the [deployment guide](docs/deployment_guide.md). For an existing installation, see the [upgrade guide](docs/upgrade_guide.md).
 
-### Requirements for new Center capabilities
+## Roadmap
 
-Before adding UI, API, or worker code, document the following decisions.
-
-1. Which agent owns the capability, and what state should it reach?
-2. What structured context does it read and write? What are the input and output contracts?
-3. Which tools may it use? Specify risk levels, idempotency keys, timeouts, and failure handling.
-4. Which state transitions require human approval or Guard checks?
-5. How will the system record steps, tool calls, safe model input summaries, human decisions, results, and verification evidence?
-
-The Ops Agent Runtime provides sessions, tasks, steps, events, tool calls, lease recovery, and a dedicated service. Build deterministic observation, detection, approval, and execution checks before integrating model-assisted workflows. Keep tools bounded and never grant the model direct server shell access. See [Agent architecture](docs/agent_architecture.md).
-
-## System boundaries
-
-| Customer environment — Center | Vendor environment — Cloud |
+| Stage | Scope |
 | --- | --- |
-| Assets, credentials, logs, approvals, execution, and local audit | Licenses, installations, heartbeats, model routing, and cloud audit |
-| PostgreSQL, Redis, Guard, workers, and scheduler | PostgreSQL and Cloud API |
+| Available | Operations brief, scheduled collection, shared detection agent, licensed AI diagnosis, human approval, controlled execution, verification, and reporting |
+| Design proposal | Nine specialist detectors under the existing detection agent. The proposed first group covers identity, network, and container security. The remaining domains are host security, patch management, databases, web services, performance, and logs. |
+| Planned | Correlate findings across hosts, evaluate dependencies before a change, and recheck the affected services after remediation. |
 
-- Center stores raw logs and SSH credentials locally. Managed AI sends selected diagnostic context to the Cloud gateway.
-- Provider API keys stay in Cloud. Customer browsers, Center, and installation bundles do not receive them.
-- Center uses an installation token for managed AI and stores it encrypted locally to resume heartbeats after a restart without registering again.
-- Expose only frontend ports publicly. Keep PostgreSQL, Redis, and both backend APIs private.
+The [specialist detection proposal](docs/agent_architecture.md#专项检测-agent-架构设计) describes how to add these capabilities without creating a separate runtime for every rule. The nine specialists are not deployed today.
 
-## Services
+## Development and release
 
-**Center Compose** runs PostgreSQL, Redis, Guard, `center-backend`, `center-worker`, `center-agent-runtime`, `center-agent-actions`, `center-scheduler`, `center-im-gateway`, and `center-frontend`.
-
-**Cloud Compose** runs PostgreSQL, `cloud-backend`, and `cloud-frontend`.
-
-For production, deploy Cloud on the vendor side and Center at the customer site. See [Split deployment](docs/split_deployment_guide.md).
-
-## Quick start
-
-### Local checks
-
-Run from the repository root with the development dependencies installed.
+Run checks from the repository root with Python 3.11+, the [Center](center/backend/pyproject.toml) and [Cloud](cloud/backend/pyproject.toml) dependencies, pytest, Rust/Cargo, Node.js, and pnpm installed.
 
 ```bash
-pytest
+python .agents/skills/smartops-development/scripts/check_agent_invariants.py
+python -m pytest
 (cd guard && cargo test)
 (cd center/frontend && pnpm install && pnpm run build)
 (cd cloud/frontend && pnpm install && pnpm run build)
 ```
 
-### Build the release bundles
+To build signed installers, follow the [release instructions](deploy/release/README.md). Point `SMARTOPS_RELEASE_SIGNING_KEY` to a private key file outside the repository.
 
 ```bash
-export SMARTOPS_RELEASE_SIGNING_KEY=/secure/path/smartops-release-key.pem
 deploy/release/build_cloud_bundle.sh dist
 deploy/release/build_center_bundle.sh dist
 ```
 
-The build produces two standalone installers.
-
-- `smartops-cloud-linux-amd64-<version>.run`
-- `smartops-center-linux-amd64-<version>.run`
-
-Each includes amd64 images, Compose configuration, migrations, backup, upgrade, rollback, and health check tools, configuration templates, a release manifest, an SBOM, and signatures. Installers require no source extraction or manual image import. Follow the [single-file deployment guide](docs/single_package_deployment_guide.md) for customer delivery.
-
-### Install Center from the legacy online package
-
-This path remains available for development compatibility. For a first installation, copy the configuration template and follow the [deployment guide](docs/deployment_guide.md) before running the installer. Preserve any existing configuration.
-
-```bash
-cp -n deploy/docker-compose/.env.example deploy/docker-compose/.env
-# Edit deploy/docker-compose/.env before running the next command.
-scripts/install.sh
-```
-
-The deployment guide also covers upgrades and initial smoke tests. For split deployments, set `SMARTOPS_CLOUD_URL` to the Cloud API address on the internal or private network, not the public frontend URL.
-
-## Verify the workflow
-
-1. Create a license in Cloud, activate it in Center, and confirm a heartbeat.
-2. Add an asset, bind credentials, and test SSH connectivity.
-3. Create or run an inspection and confirm that a worker consumes the task and records the result.
-4. Review an incident and request AI analysis. Check that only recommendations requiring action enter approval.
-5. Approve through the console or a linked messaging channel and run the R1 playbook.
-6. Check execution results, verification, activity history, and the Chinese weekly report.
-
-## Documentation
-
-- [Single-file deployment](docs/single_package_deployment_guide.md)
-- [Deployment guide](docs/deployment_guide.md)
-- [Split deployment](docs/split_deployment_guide.md)
-- [Upgrade guide](docs/upgrade_guide.md)
-- [Agent architecture](docs/agent_architecture.md)
-- [AI credential security](docs/ai_credential_security.md)
-- [Demo delivery](docs/demo_delivery_guide.md)
+See the [collaboration guide](AGENTS.md) for change requirements and the [demo guide](docs/demo_delivery_guide.md) for a walkthrough.
