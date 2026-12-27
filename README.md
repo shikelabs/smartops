@@ -8,6 +8,8 @@ SmartOps connects collection, detection, diagnosis, human approval, execution, v
 
 ## Features
 
+Center opens on the **operations brief** (管家简报). It highlights urgent incidents, pending approvals, uncertain execution results, and gaps in scheduled inspections. Select **控制台** for the full console. Configure a recurring job for each asset you want to monitor.
+
 - Organize assets, manage account credentials, and test SSH connectivity.
 - Inspect Linux hosts, Nginx, and Caddy on demand or on a schedule, using text logs or journald.
 - Store raw logs locally, detect events with rules, and investigate incidents with managed AI.

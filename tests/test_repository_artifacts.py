@@ -1788,3 +1788,15 @@ def test_repository_packages_cross_tool_agent_development_guidance() -> None:
         assert agent_type in checklist
     assert "smartops-development" in agents
     assert "smartops-development" in claude
+
+
+def test_center_lands_on_read_only_operations_brief():
+    main = (ROOT / "center/frontend/src/main.tsx").read_text()
+    assert "useState<CenterSection>('brief')" in main
+    assert "if (activeSection === 'brief')" in main
+    brief = (ROOT / "center/frontend/src/overview/OperationsBrief.tsx").read_text()
+    assert "/api/dashboard/brief" in brief
+    for label in ("AI 运维管家", "管家动态", "查看依据", "巡检记录", "数据暂不可用", "结果待核实"):
+        assert label in brief
+    assert "AbortController" in brief and "visibilitychange" in brief
+    assert "postBody" not in brief

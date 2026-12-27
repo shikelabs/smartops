@@ -115,7 +115,7 @@ from center.backend.app.services.cloud_heartbeat import (
     CloudHeartbeatError,
     HTTPCloudHeartbeatClient,
 )
-from center.backend.app.services.dashboard import build_center_dashboard
+from center.backend.app.services.dashboard import build_center_dashboard, build_operations_brief
 from center.backend.app.services.credentials import (
     AssetCredentialBindingRepository,
     CredentialRepository,
@@ -432,6 +432,13 @@ def heartbeat(
 def license_status(session: Session = Depends(get_session)) -> LicenseStatusResponse:
     _restore_license_state_from_database(session)
     return _license_status_response()
+
+
+@app.get("/api/dashboard/brief")
+def operations_brief(response: Response, session: Session = Depends(get_session)) -> dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    _restore_license_state_from_database(session)
+    return build_operations_brief(session, state.license_state())
 
 
 @app.get("/api/dashboard")

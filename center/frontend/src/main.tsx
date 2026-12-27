@@ -59,12 +59,13 @@ import { ApprovalCenter, EventCenter } from './events/EventApprovalManagement';
 import type { ActionRunRow, ApprovalRow, IncidentRow } from './events/EventApprovalManagement';
 import { UserManagement } from './users/UserManagement';
 import { MessageIntegration } from './im/MessageIntegration';
+import { OperationsBrief } from './overview/OperationsBrief';
 import { CommandHero, MetricCard } from './overview/OverviewSummary';
 import { formatChinaTime } from './time';
 import './styles.css';
 
 type CountMap = Record<string, number>;
-type CenterSection = 'overview' | 'assets' | 'credentials' | 'collection' | 'incidents' | 'approvals' | 'audit' | 'reports' | 'im' | 'notifications' | 'license' | 'users' | 'settings';
+type CenterSection = 'brief' | 'overview' | 'assets' | 'credentials' | 'collection' | 'incidents' | 'approvals' | 'audit' | 'reports' | 'im' | 'notifications' | 'license' | 'users' | 'settings';
 type ModalKey = 'asset' | 'collection' | 'approval' | 'im' | 'directIm' | 'directBinding' | 'license' | null;
 type AuthUser = { username: string; role: 'system_admin' | 'operations_user'; role_label: string };
 type LoginValues = { username: string; password: string };
@@ -219,6 +220,7 @@ const statusText: Record<string, string> = {
   queued: '排队中',
   running: '运行中',
   cancelled: '已取消',
+  uncertain: '结果待核实，勿重复执行',
 };
 
 const collectionSchedulePresets = [
@@ -282,6 +284,7 @@ const auditCategoryText: Record<string, string> = {
 };
 
 const centerSectionText: Record<CenterSection, string> = {
+  brief: '管家简报',
   overview: '总览',
   assets: '资产管理',
   credentials: '账号凭据',
@@ -313,7 +316,7 @@ function App() {
   const [authWorking, setAuthWorking] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [payload, setPayload] = useState<CenterPayload>(emptyPayload);
-  const [activeSection, setActiveSection] = useState<CenterSection>('overview');
+  const [activeSection, setActiveSection] = useState<CenterSection>('brief');
   const [loading, setLoading] = useState(true);
   const [working, setWorking] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -410,7 +413,7 @@ function App() {
     apiJson<AuthUser>('/api/auth/me')
       .then((user) => {
         setCurrentUser(user);
-        return refreshData();
+        setActiveSection('brief');
       })
       .catch(() => setCurrentUser(null))
       .finally(() => setAuthChecking(false));
@@ -426,7 +429,7 @@ function App() {
       const user = await apiJson<AuthUser>('/api/auth/login', postBody(values));
       setCurrentUser(user);
       loginForm.resetFields(['password']);
-      await refreshData();
+      setActiveSection('brief');
     } catch (err) {
       setAuthError(errorMessage(err));
     } finally {
@@ -486,6 +489,18 @@ function App() {
     return <CenterLogin form={loginForm} loading={authWorking} error={authError} onFinish={submitLogin} />;
   }
 
+  if (activeSection === 'brief') {
+    return <OperationsBrief
+      admin={currentUser.role === 'system_admin'}
+      request={apiJson}
+      onOpen={(section) => {
+        setActiveSection(section);
+        void refreshData().catch((err) => setError(errorMessage(err)));
+      }}
+      onLogout={signOut}
+    />;
+  }
+
   return (
     <ConfigProvider
       locale={zhCN}
@@ -525,6 +540,7 @@ function App() {
             selectedKeys={[activeSection]}
             onClick={({ key }) => setActiveSection(key as CenterSection)}
             items={[
+              { key: 'brief', icon: <ShieldCheck size={17} />, label: '管家简报' },
               { key: 'overview', icon: <Activity size={17} />, label: '总览' },
               { key: 'assets', icon: <Server size={17} />, label: '资产管理' },
               { key: 'credentials', icon: <KeyRound size={17} />, label: '账号凭据' },
@@ -1397,7 +1413,7 @@ function severityColor(value?: string) {
 function statusColor(value?: string) {
   if (value === 'success' || value === 'active' || value === 'approved' || value === 'healthy') return 'green';
   if (value === 'pending' || value === 'warning' || value === 'queued' || value === 'running' || value === 'partial_failure') return 'gold';
-  if (value === 'failed' || value === 'rejected' || value === 'cancelled') return 'red';
+  if (value === 'uncertain' || value === 'failed' || value === 'rejected' || value === 'cancelled') return 'red';
   return 'default';
 }
 
