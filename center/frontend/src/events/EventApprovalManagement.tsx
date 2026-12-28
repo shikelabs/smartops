@@ -102,6 +102,7 @@ type ApprovalProps = SharedProps & {
 
 const statusText: Record<string, string> = {
   open: '未处理', resolved: '已解决', pending: '待审批', approved: '已批准', rejected: '已拒绝',
+  uncertain: '结果待核实，勿重复执行',
   queued: '排队中', running: '运行中', success: '成功', failed: '失败', cancelled: '已取消', partial_failure: '部分失败',
 };
 const severityText: Record<string, string> = { critical: '严重', high: '高', medium: '中', low: '低' };
@@ -112,7 +113,7 @@ function postBody(body: unknown): RequestInit {
 
 function statusColor(value: string) {
   if (value === 'success' || value === 'approved' || value === 'resolved') return 'green';
-  if (value === 'failed' || value === 'rejected') return 'red';
+  if (value === 'uncertain' || value === 'failed' || value === 'rejected') return 'red';
   if (value === 'pending' || value === 'partial_failure') return 'gold';
   return 'blue';
 }

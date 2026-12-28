@@ -1,0 +1,233 @@
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from fastapi.testclient import TestClient
+
+from center.backend.app.db.session import (
+    create_sqlite_memory_session_factory,
+    get_session,
+    initialize_database,
+)
+from center.backend.app.main import app
+from center.backend.app.models import (
+    ActionRun,
+    ApprovalRequest,
+    Asset,
+    CollectionJob,
+    CollectionRun,
+    Incident,
+)
+
+
+@pytest.fixture
+def center():
+    engine, sessions = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+
+    def override():
+        with sessions() as session:
+            yield session
+
+    app.dependency_overrides[get_session] = override
+    try:
+        with sessions() as session:
+            yield TestClient(app), session
+    finally:
+        app.dependency_overrides.pop(get_session, None)
+        engine.dispose()
+
+
+def test_brief_requires_login(center, monkeypatch):
+    client, _ = center
+    monkeypatch.delenv("SMARTOPS_AUTH_DISABLED")
+    assert client.get("/api/dashboard/brief").status_code == 401
+
+
+def test_brief_counts_only_latest_automatic_runs_and_distinct_assets(center):
+    client, session = center
+    url = "/api/dashboard/brief"
+    assert client.get(url).json()["coverage"]["scheduled"] == 0
+    now = datetime.now(timezone.utc)
+    for key in ("a", "b", "c"):
+        session.add(Asset(asset_id=key, hostname=key, ip="127.0.0.1", asset_type="host_linux"))
+    for key, assets in (("first", ["a"]), ("second", ["a", "b"]), ("manual", ["c"]), ("disabled", ["c"])):
+        session.add(
+            CollectionJob(
+                job_id=key,
+                name=key,
+                asset_ids=assets,
+                template_id="linux_basic_collect",
+                enabled=key != "disabled",
+                schedule="manual" if key == "manual" else "0 * * * *",
+                next_run_at=now + timedelta(minutes=20),
+            )
+        )
+    session.commit()
+    assert client.get(url).json()["coverage"]["waiting"] == 2
+    for i, (job, source, status) in enumerate(
+        [
+            ("first", "schedule", "failed"),
+            ("first", "schedule", "success"),
+            ("second", "schedule", "partial_failure"),
+            ("second", "manual", "success"),
+        ]
+    ):
+        at = now - timedelta(minutes=10 - i)
+        session.add(
+            CollectionRun(
+                run_id=str(i),
+                job_id=job,
+                trigger_source=source,
+                status=status,
+                created_at=at,
+                ended_at=at,
+                total_assets=1 if job == "first" else 2,
+                success_assets=1,
+                error_summary="private-debug",
+            )
+        )
+    session.commit()
+    response = client.get(url)
+    assert "private-debug" not in response.text
+    coverage = response.json()["coverage"]
+    assert (coverage["assets"], coverage["scheduled"], coverage["jobs"]) == (3, 2, 2)
+    assert (coverage["completed"], coverage["incomplete"], coverage["waiting"]) == (1, 1, 0)
+    assert response.json()["activity"][0]["status"] == "partial_failure"
+    session.get(CollectionJob, "first").next_run_at = now - timedelta(hours=2)
+    session.commit()
+    coverage = client.get(url).json()["coverage"]
+    assert coverage["overdue"] == 1 and coverage["completed"] == 0
+
+
+def test_brief_distinguishes_approval_and_uncertainty_without_exposing_internals(center):
+    client, session = center
+    for key, severity, status in [
+        ("old", "critical", "resolved"),
+        ("current", "high", "open"),
+        ("other", "low", "open"),
+    ]:
+        session.add(
+            Incident(
+                incident_id=key,
+                severity=severity,
+                title=key,
+                status=status,
+                asset_ids=["asset"],
+                evidence={"details": "private-debug"},
+            )
+        )
+    session.add(
+        ApprovalRequest(
+            approval_request_id="review",
+            incident_id="current",
+            playbook_id="nginx_reload",
+            status="pending",
+            risk_level="R1",
+            channel_id="console",
+            approval_group="ops",
+            params={"internal": "private-debug"},
+        )
+    )
+    session.add(
+        ActionRun(
+            action_run_id="action", approval_request_id="prior", status="uncertain", stdout="private-debug"
+        )
+    )
+    session.commit()
+    result = client.get("/api/dashboard/brief")
+    assert "private-debug" not in result.text
+    brief = result.json()
+    assert brief["open_incidents"] == 2
+    assert brief["priority"]["title"] == "current"
+    assert brief["pending_approvals"] == brief["uncertain_actions"] == 1
+
+
+def test_brief_limits_evidence_to_counts_and_current_final_summary(center):
+    from center.backend.app.models import AIAnalysisRecord
+
+    client, session = center
+    session.add(
+        Incident(
+            incident_id="auth",
+            title="SSH 密码登录失败",
+            status="open",
+            severity="medium",
+            evidence_revision=2,
+            evidence={"event_ids": ["a", "b"], "details": "private-debug"},
+        )
+    )
+    for key, revision, final, text in [
+        ("first", 1, True, "private-debug"),
+        ("pending", 2, False, "private-debug"),
+    ]:
+        session.add(
+            AIAnalysisRecord(
+                analysis_id=key,
+                incident_id="auth",
+                evidence_revision=revision,
+                data_policy="strict",
+                is_final=final,
+                response_payload={"summary": text},
+            )
+        )
+    session.commit()
+    response = client.get("/api/dashboard/brief")
+    assert response.headers["cache-control"] == "no-store"
+    assert "private-debug" not in response.text
+    assert response.json()["priority"]["analysis"] is None
+    assert response.json()["priority"]["evidence_count"] == 2
+    session.add(
+        AIAnalysisRecord(
+            analysis_id="final",
+            incident_id="auth",
+            evidence_revision=2,
+            data_policy="strict",
+            is_final=True,
+            response_payload={"summary": "核对登录来源", "details": "private-debug"},
+        )
+    )
+    session.commit()
+    result = client.get("/api/dashboard/brief")
+    assert result.json()["priority"]["analysis"] == "核对登录来源"
+    assert "private-debug" not in result.text
+
+
+def test_brief_tracks_real_scheduler_dispatch_without_starting_another_run(center, tmp_path):
+    from center.backend.app.scheduler.collection import dispatch_due_collection_jobs
+
+    client, session = center
+    now = datetime.now(timezone.utc)
+    session.add(Asset(asset_id="a", hostname="a", ip="127.0.0.1", asset_type="host_linux"))
+    session.add(
+        CollectionJob(
+            job_id="hourly",
+            name="hourly",
+            asset_ids=["a"],
+            template_id="linux_basic_collect",
+            schedule="0 * * * *",
+            next_run_at=now,
+        )
+    )
+    session.commit()
+    queued = []
+    dispatch_due_collection_jobs(session, now, queued.append)
+    assert len(queued) == 1
+    for _ in range(2):
+        brief = client.get("/api/dashboard/brief").json()
+        assert brief["coverage"]["running"] == 1
+        assert brief["activity"][0]["status"] == "queued"
+    assert session.query(CollectionRun).count() == 1
+
+    from center.backend.app.collector.runner import CommandOutput, FileRawLogStore
+    from center.backend.app.worker.collection import run_collection_job_worker
+
+    def collect(asset_id, command, timeout):
+        if "auth.log" in command:
+            return CommandOutput("SMARTOPS_NO_LOG_SOURCE: no readable authentication log", "", 0)
+        return CommandOutput("", "", 0)
+
+    run_collection_job_worker(session, queued[0], FileRawLogStore(root=tmp_path), collect)
+    brief = client.get("/api/dashboard/brief").json()
+    assert brief["coverage"]["incomplete"] == 1
+    assert brief["coverage"]["completed"] == 0
+    assert brief["activity"][0]["status"] == "missing_logs"

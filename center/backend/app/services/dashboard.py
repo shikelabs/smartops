@@ -1,14 +1,25 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
 from aiops_common.license import LicenseClaims, LicenseState
-
-from center.backend.app.models import AIAnalysisRecord, ActionRun, ApprovalRequest, Asset, CollectionRun, Incident, SystemAuditLog
+from aiops_common.safe_text import redact_secret_material
+from center.backend.app.models import (
+    AIAnalysisRecord,
+    ActionRun,
+    ApprovalRequest,
+    Asset,
+    CollectionJob,
+    CollectionRun,
+    Incident,
+    LogEvent,
+    NotificationOutboxDelivery,
+    SystemAuditLog,
+)
 
 
 def build_center_dashboard(
@@ -181,3 +192,183 @@ def _severity_rank(severity: str) -> int:
 
 def _iso(value: datetime | None) -> str | None:
     return value.isoformat() if value else None
+
+
+def _utc(value: datetime) -> datetime:
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
+
+def _missing_logs(run_id: Any):
+    # Linux log fallbacks deliberately return exit code zero when no source is readable.
+    return (
+        select(LogEvent.event_id)
+        .where(
+            LogEvent.collection_run_id == run_id,
+            LogEvent.source_type.in_(("system_log", "auth_log")),
+            LogEvent.message.startswith("SMARTOPS_NO_LOG_SOURCE:", autoescape=True),
+        )
+        .exists()
+        .label("missing_logs")
+    )
+
+
+def _schedule_coverage(session: Session, now: datetime) -> dict[str, Any]:
+    # A manual run must not obscure a failed or missing scheduled check.
+    ranked = (
+        select(
+            CollectionRun.job_id,
+            CollectionRun.run_id,
+            CollectionRun.status,
+            CollectionRun.ended_at,
+            CollectionRun.success_assets,
+            CollectionRun.failed_assets,
+            CollectionRun.total_assets,
+            func.row_number()
+            .over(
+                partition_by=CollectionRun.job_id,
+                order_by=(CollectionRun.created_at.desc(), CollectionRun.run_id.desc()),
+            )
+            .label("position"),
+        )
+        .where(CollectionRun.trigger_source == "schedule")
+        .subquery()
+    )
+    latest = (
+        select(
+            CollectionJob.asset_ids,
+            CollectionJob.next_run_at,
+            ranked,
+            _missing_logs(ranked.c.run_id),
+        )
+        .outerjoin(
+            ranked,
+            (ranked.c.job_id == CollectionJob.job_id) & (ranked.c.position == 1),
+        )
+        .where(CollectionJob.enabled.is_(True), CollectionJob.schedule != "manual")
+    )
+    assets = set(session.scalars(select(Asset.asset_id)))
+    scheduled: set[str] = set()
+    counts = dict(completed=0, incomplete=0, waiting=0, running=0, overdue=0)
+    next_at = None
+    for row in session.execute(latest):
+        targets = set(row.asset_ids or [])
+        scheduled.update(targets)
+        due = _utc(row.next_run_at) if row.next_run_at else None
+        if due and due > now and (next_at is None or due < next_at):
+            next_at = due
+        if due is None or due <= now:
+            counts["overdue"] += 1
+        elif row.status is None:
+            counts["waiting"] += 1
+        elif row.status in {"running", "queued"}:
+            counts["running"] += 1
+        elif (
+            row.status == "success"
+            and row.ended_at
+            and not row.missing_logs
+            and not row.failed_assets
+            and targets
+            and targets <= assets
+            and row.total_assets == row.success_assets == len(targets)
+        ):
+            counts["completed"] += 1
+        else:
+            counts["incomplete"] += 1
+    return {
+        "assets": len(assets),
+        "scheduled": len(assets & scheduled),
+        "jobs": sum(counts.values()),
+        **counts,
+        "next_at": _iso(next_at),
+    }
+
+
+def _priority_details(session: Session, priority: Any) -> dict[str, Any]:
+    # A partial diagnosis or a previous evidence revision cannot explain this alert.
+    analysis = session.scalar(
+        select(AIAnalysisRecord.response_payload)
+        .where(
+            AIAnalysisRecord.incident_id == priority.incident_id,
+            AIAnalysisRecord.is_final.is_(True),
+            AIAnalysisRecord.evidence_revision == priority.evidence_revision,
+        )
+        .order_by(AIAnalysisRecord.created_at.desc(), AIAnalysisRecord.analysis_id.desc())
+        .limit(1)
+    )
+    summary = analysis.get("summary") if isinstance(analysis, dict) else None
+    evidence = priority.evidence if isinstance(priority.evidence, dict) else {}
+    events = evidence.get("event_ids")
+    return {
+        "title": redact_secret_material(priority.title)[:160],
+        "severity": priority.severity,
+        "asset_count": len(set(priority.asset_ids or [])),
+        "updated_at": _utc(priority.updated_at).isoformat(),
+        "evidence_count": len(events) if isinstance(events, list) else 0,
+        "analysis": redact_secret_material(summary)[:240] if isinstance(summary, str) else None,
+    }
+
+
+def build_operations_brief(session: Session, license_state: LicenseState) -> dict[str, Any]:
+    """Never forward raw evidence, action output or approval parameters."""
+    now = datetime.now(timezone.utc)
+    priority = session.execute(
+        select(
+            Incident.title,
+            Incident.severity,
+            Incident.asset_ids,
+            Incident.updated_at,
+            Incident.incident_id,
+            Incident.evidence_revision,
+            Incident.evidence,
+        )
+        .where(Incident.status == "open")
+        .order_by(
+            case({"critical": 4, "high": 3, "medium": 2, "low": 1}, value=Incident.severity, else_=0).desc(),
+            Incident.updated_at.desc(),
+            Incident.incident_id,
+        )
+        .limit(1)
+    ).first()
+    recent = (
+        select(
+            CollectionRun.run_id,
+            CollectionRun.status,
+            CollectionRun.created_at,
+            CollectionRun.ended_at,
+            CollectionRun.success_assets,
+            CollectionRun.total_assets,
+        )
+        .where(CollectionRun.trigger_source == "schedule")
+        .order_by(CollectionRun.created_at.desc(), CollectionRun.run_id.desc())
+        .limit(3)
+        .subquery()
+    )
+    activity = session.execute(
+        select(recent, _missing_logs(recent.c.run_id)).order_by(
+            recent.c.created_at.desc(), recent.c.run_id.desc()
+        )
+    ).all()
+    delivered = session.scalar(
+        select(func.max(NotificationOutboxDelivery.delivered_at)).where(
+            NotificationOutboxDelivery.status == "delivered"
+        )
+    )
+    return {
+        "as_of": now.isoformat(),
+        "license_status": license_state.status,
+        "coverage": _schedule_coverage(session, now),
+        "open_incidents": _count_where(session, Incident, Incident.status == "open"),
+        "priority": _priority_details(session, priority) if priority else None,
+        "pending_approvals": _count_where(session, ApprovalRequest, ApprovalRequest.status == "pending"),
+        "uncertain_actions": _count_where(session, ActionRun, ActionRun.status == "uncertain"),
+        "last_im_delivery": _utc(delivered).isoformat() if delivered else None,
+        "activity": [
+            {
+                "status": "missing_logs" if run.missing_logs and run.status == "success" else run.status,
+                "at": _utc(run.ended_at or run.created_at).isoformat(),
+                "successful": run.success_assets,
+                "total": run.total_assets,
+            }
+            for run in activity
+        ],
+    }

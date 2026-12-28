@@ -302,19 +302,19 @@ git commit -m "docs: analyze dsh prompt and context runtime"
 - Consumes: DSH invariants、subagent、jobs 和 provider packages；SmartOps invariant checker、Agent Repository、Scheduler 和七个 Handler。
 - Produces: 在线不变量目录、Agent Provider 能力描述符和明确拒绝项。
 
-- [ ] **Step 1: 增加不变量目录测试**
+- [x] **Step 1: 增加不变量目录测试**
 
 要求文档覆盖设计规范第 5.7 节的九项在线不变量，每项包含观察来源、阻断点、安全错误分类和测试名称。
 
-- [ ] **Step 2: 研究 DSH package-owned invariant**
+- [x] **Step 2: 研究 DSH package-owned invariant**
 
 区分静态结构检查和跨时间运行检查；记录 invariant 的安装、生命周期、归属、失败传播及其自身发布检查。
 
-- [ ] **Step 3: 研究 Subagent Provider 契约**
+- [x] **Step 3: 研究 Subagent Provider 契约**
 
 覆盖 provider 命名、能力描述、结构化输出、深度限制、工具过滤、persona、continuation、取消和父子 lineage。
 
-- [ ] **Step 4: 定义 SmartOps Agent Provider 最小能力**
+- [x] **Step 4: 定义 SmartOps Agent Provider 最小能力**
 
 文档中固定以下能力字段：
 
@@ -331,11 +331,11 @@ class AgentProviderCapabilities:
 
 首期 `smartops_native` 必须支持前四项，`continuation=False`、`max_depth=0`；不支持的请求必须在调用前失败。
 
-- [ ] **Step 5: 明确拒绝边界**
+- [x] **Step 5: 明确拒绝边界**
 
 记录通用 Codex/Claude/DSH 子 Agent 不能取得生产 SSH、凭据、审批和执行工具，且本轮不实现任何外部 Provider。
 
-- [ ] **Step 6: 验证并提交**
+- [x] **Step 6: 验证并提交**
 
 ```bash
 pytest -q tests/test_repository_artifacts.py -k dsh_research
@@ -357,7 +357,7 @@ git commit -m "docs: analyze dsh invariants and subagents"
 - Consumes: Task 1-5 的全部研究证据。
 - Produces: 唯一的 adopt/adapt/reject/defer 决策表和后续阶段设计的输入。
 
-- [ ] **Step 1: 写失败测试要求 Skill 引用 DSH 决策矩阵**
+- [x] **Step 1: 写失败测试要求 Skill 引用 DSH 决策矩阵**
 
 ```python
 def test_development_skill_requires_dsh_decision_review() -> None:
@@ -366,20 +366,20 @@ def test_development_skill_requires_dsh_decision_review() -> None:
     assert "DSH remains a research reference" in text
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `pytest -q tests/test_smartops_development_skill.py -k dsh_decision_review`  
 Expected: FAIL before checklist update.
 
-- [ ] **Step 3: 汇总所有结论**
+- [x] **Step 3: 汇总所有结论**
 
 每行包含：专题、DSH 路径和 commit、SmartOps 路径、决策、价值、风险、前置条件、验收、回滚和目标阶段。相互冲突的结论不得同时标记 `adopt` 或 `adapt`。
 
-- [ ] **Step 4: 更新 SmartOps 架构检查清单**
+- [x] **Step 4: 更新 SmartOps 架构检查清单**
 
 增加 DSH 参考规则：DSH remains a research reference；任何 DSH 依赖、Node sidecar、外部 Agent Provider 或通用工具都需要新的设计审批，不能从研究任务直接进入生产代码。
 
-- [ ] **Step 5: 完成研究阶段总验证**
+- [x] **Step 5: 完成研究阶段总验证**
 
 ```bash
 pytest -q tests/test_repository_artifacts.py tests/test_smartops_development_skill.py
@@ -390,7 +390,7 @@ git diff --check
 
 Expected: tests and invariant checker PASS; `rg` has no output.
 
-- [ ] **Step 6: 提交研究阶段**
+- [x] **Step 6: 提交研究阶段**
 
 ```bash
 git add docs/research/dsh .agents/skills/smartops-development/references/architecture-checklist.md tests/test_repository_artifacts.py tests/test_smartops_development_skill.py
@@ -414,23 +414,23 @@ git commit -m "docs: approve dsh runtime reference decisions"
 - Consumes: Task 2 和 Task 6 已批准的接口。
 - Produces: `CapabilityDescriptor`、`CapabilityRegistry`、`AgentInvocationContext` 和确定性关闭语义。
 
-- [ ] **Step 1: 编码前完成独立设计和实施计划评审**
+- [x] **Step 1: 编码前完成独立设计和实施计划评审**
 
 设计必须固定注册冲突、依赖解析、启动失败、逆序关闭、关闭超时、取消传播和 Worker 停机行为；未评审不得创建生产模块。
 
-- [ ] **Step 2: 按独立计划以失败测试驱动实现**
+- [x] **Step 2: 按独立计划以失败测试驱动实现**
 
 最低测试矩阵：重复 Provider、缺失依赖、部分启动回滚、逆序关闭、关闭异常隔离、任务取消、等待外部结果、失去租约和 Worker shutdown。
 
-- [ ] **Step 3: 在测试装配中接入全部七个 Agent**
+- [x] **Step 3: 在测试装配中接入全部七个 Agent**
 
 通过统一构造根为 Supervisor、Observation、Detection、Diagnosis、Approval、Execution Verification 和 Interaction 创建 Invocation Scope。生产入口尚不切换，但测试装配不得再由各 Agent 自行构造共享基础设施。
 
-- [ ] **Step 4: 使用固定数据集对比并验证**
+- [x] **Step 4: 使用固定数据集对比并验证**
 
 至少覆盖 100 个固定诊断 fixture 和所有确定性 Agent 状态转移，要求输出 Schema 通过率不下降、无新增秘密字段、任务恢复和风险判断符合最终设计。对比适配器仅存在于测试代码。
 
-- [ ] **Step 5: 完成阶段验证和提交**
+- [x] **Step 5: 完成阶段验证和提交**
 
 ```bash
 python .agents/skills/smartops-development/scripts/check_agent_invariants.py

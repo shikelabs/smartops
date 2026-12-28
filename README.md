@@ -1,146 +1,104 @@
-# SmartOps AI 运维助手
+# SmartOps
 
-SmartOps 是面向系统集成商和中小企业的垂直 AI 运维产品。客户在自己的 Linux 环境部署 **SmartOps 本地中心**，公司侧统一运行 **SmartOps 云授权后台**。产品把采集、检测、AI 分析、人工审批、受控执行、验证和审计组织为可追溯的运维闭环。
+**English** · [简体中文](README_cn.md)
 
-它不是通用 Agent 编排平台，也不提供工作流画布、插件市场或任意 Shell 自主执行；它把 Agent 能力收敛在运维场景，以安全、可审计和可交付为先。
+**Your AI operations steward for Linux infrastructure.** SmartOps runs scheduled checks, groups related events into incidents, and brings urgent decisions to the top of your operations brief. It helps systems integrators and small and midsize teams run Linux hosts, Nginx, and Caddy.
 
-## 产品能力
+[Install Center](docs/single_package_deployment_guide.md) · [Agent architecture](docs/agent_architecture.md) · [Roadmap](#roadmap)
 
-- 资产、组织节点、账号凭据和 SSH 连通性管理。
-- Linux、Nginx、Caddy 的定时/手动巡检，支持传统文本日志和 journald 环境。
-- 原始日志本地保存、规则检测、事件中心与托管 AI 分析。
-- R1 Playbook 的人工审批、受控执行、验证结果和完整审计。
-- 本地中心的操作历史、中文周报、SMTP 通知和消息接入。
-- 云端许可证、安装实例、心跳、资产额度、模型目录和 OpenAI 兼容模型中转。
-- 两个后台默认简体中文；API 字段保持英文以维持兼容。
+![SmartOps operations brief showing an Nginx timeout across two gateways and the latest scheduled checks](docs/images/center-brief.jpg)
 
-当前首批已适配资产为 Linux 主机、Nginx 和 Caddy。资产目录已预置数据库、中间件、网络设备、容器、云账号和 Web 服务等常见类型；未内置适配器的类型可纳管，但不会承诺自动巡检或执行。
+*Both screenshots show the current Center UI running locally with synthetic assets, incidents, and AI analysis. The consoles use Simplified Chinese.*
 
-## 本地中心：垂直多 Agent 系统
+## From alert to decision
 
-本地中心应按多 Agent 的开发范式持续演进，而不是以单体页面、脚本或某一个大模型会话为中心。这里的“多 Agent”是面向运维职责的组合，不是把通用聊天机器人简单拼接进产品。
+All three scheduled checks above finished successfully. Two gateways still reported **Nginx upstream timeouts**. A successful check means SmartOps collected the evidence. The service can still have a problem.
 
-Agent Runtime 使用 `SMARTOPS_AGENT_RUNTIME_MODE` 请求运行阶段，并由
-`SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE` 记录已验收阶段；实际阶段取两者中较低者，
-必须按 `off -> shadow -> diagnosis -> active` 逐级验收后再提升。
+Open **查看事件中心** (Incident Center), then **查看详情** (Details). In this example, the analysis suggests comparing application latency with recent releases. There is no proposed server change, so the operator can investigate without approving a playbook.
 
-```text
-资产与日志
-    -> Ops 总控 Agent
-    -> 观测 Agent
-    -> 检测 Agent
-    -> 诊断 Agent
-    -> 审批 Agent + 人
-    -> 执行/验证 Agent
-    -> 审计与复盘
-    -> 下一轮观测
+![Incident details for the same Nginx timeout, including affected assets, possible causes, and suggested checks](docs/images/center-incident.jpg)
+
+When a change is needed, an operator can request approval for a supported playbook. A system administrator reviews the request in the console. After execution, review verification results and the audit history. If the remote outcome is uncertain, verify it before taking further action. SmartOps does not automatically retry the write.
+
+## What SmartOps checks
+
+| Supported asset | Built-in detection | Rules |
+| --- | --- | ---: |
+| Linux host | Failed SSH password logins and high disk usage | 2 |
+| Nginx | HTTP 5xx responses, upstream timeouts, inactive service, invalid configuration | 4 |
+| Caddy | HTTP 5xx responses, upstream errors, TLS certificate errors, inactive service, invalid configuration | 5 |
+
+The [collection templates](center/backend/app/collector/templates.py) feed [11 built-in rules](aiops_common/rules.py). Linux collection supports text logs and journald. You can also register databases, containers, network devices, and cloud accounts in the asset inventory. Automated checks require a compatible adapter.
+
+- **Schedule inspections.** Add assets to an enabled recurring job. The brief tracks the latest scheduled result for each job separately from manual runs. It flags missing log sources, overdue jobs, and incomplete collection.
+- **Get notified.** Configure messaging channels or SMTP policies for incident notifications. Review activity and Chinese weekly reports in Center.
+- **Investigate with AI.** Local rules can detect incidents without a model. With managed AI enabled, the brief shows a final analysis only when it matches the current evidence revision.
+
+## Architecture and data boundaries
+
+Customers run [SmartOps Center](deploy/docker-compose/docker-compose.center.yaml) on their own Linux infrastructure. The vendor operates [SmartOps Cloud](deploy/docker-compose/docker-compose.cloud.yaml) for licensing, installation heartbeats, quotas, and model routing.
+
+```mermaid
+flowchart TB
+    subgraph Local["Customer environment · Center"]
+        Jobs["Inspection schedule"] --> Collect["Observation"]
+        Collect --> Detect["Rule-based detection"]
+        Detect --> Brief["Operations brief"]
+        Detect --> Review["Supervisor and diagnosis"]
+        Review --> Brief
+        Brief -->|Change requested| Approve["Human approval"]
+        Approve -->|Approved| Run["Playbook and verification"]
+        Run --> Audit["Results and audit history"]
+    end
+    subgraph Managed["Vendor environment · Cloud"]
+        Gateway["Managed AI gateway"]
+        License["License and quota checks"] --> Gateway
+    end
+    Review <-->|Selected context and analysis| Gateway
 ```
 
-### 当前 Agent 接线进度
+- **Center** stores raw logs and SSH credentials locally. Managed AI sends selected diagnostic context under the configured data policy. Provider API keys stay in Cloud. See [AI credential security](docs/ai_credential_security.md).
+- **Execution** uses signed R1 playbooks and a dedicated action queue. The execution center evaluates requests against versioned risk policies. For approved changes, the agent can call only the authorized registered tool through MCP. The model has no direct shell access. Rust Guard enforces licenses, capabilities, quotas, and signatures.
+- **Seven agents** share one runtime. A deterministic supervisor coordinates observation and diagnosis. Detection evaluates rules. Separate agents handle approval, execution with verification, and interaction through linked direct messages.
 
-旧版闭环已经以服务、工具和异步任务实现相关业务能力；只有注册到生产 Dispatcher，并通过持久 Runtime、Tool Registry 和真实业务链路验收的职责才计为完成 Agent。
+Agent takeover starts at `off` on a fresh installation. The effective stage is the lower of `SMARTOPS_AGENT_RUNTIME_MODE` and `SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE`. Validate each stage in order, `off → shadow → diagnosis → active`. The diagnosis and interaction agents require `diagnosis` or `active` plus the `ai_analysis` entitlement. Approval and execution agents can take over only in `active`.
 
-| Agent 职责 | 接线状态 | 当前实现与边界 |
-| --- | --- | --- |
-| Ops 总控 Agent | 已接线（诊断切片） | 确定性 `supervisor` 处理器：消耗 `detection.completed`/诊断/观测事件，按状态机创建有界 diagnosis/observation 子任务并持久恢复 |
-| 观测 Agent | 已接线 | `collection.request.v1`、真实采集 Worker、结果事件发布与恢复 |
-| 检测 Agent | 已接线 | 规则评估、事件生成、去重与证据版本；发布 `detection.completed` 并路由到 Supervisor |
-| 诊断 Agent | 已接线（需有效许可证） | `diagnosis.analyze.v1`（R0 只读）、分层稳定指令、本地+Cloud 双重校验、分析落库；仅在 `diagnosis`/`active` 且许可证授予 `ai_analysis` 时注册 |
-| 审批 Agent | 已接线（active 门控） | 风险策略、审批快照、持久人工等待 |
-| 执行/验证 Agent | 已接线（active 门控） | 签名 R1 Playbook、precheck/execute/postcheck、隔离动作队列 |
-| 交互 Agent | 已接线（需有效许可证） | 绑定单聊路由到每会话 AgentSession；确定性命令门先于模型，审批决策使用 `pending` CAS；回复经 outbox 投递；`off`/`shadow` 保留旧同步命令路径 |
+## Install and run your first check
 
-微信、QQ、飞书、钉钉和企业微信属于渠道 Adapter，不是独立 Agent。Adapter 负责连接、验签、身份绑定、消息去重和回复投递；每位运维人员的单聊对应独立 AgentSession，由同一个交互 Agent 处理。
+1. **Choose the installer.** Customers use `smartops-center-linux-amd64-<version>.run`. The Cloud operator uses `smartops-cloud-linux-amd64-<version>.run` on a separate host. You need Linux amd64, Docker Engine 24 or later, and Docker Compose v2.
+2. **Verify before installing.** Follow the [single-file installation guide](docs/single_package_deployment_guide.md) for signature verification, configuration, installation, and health checks. Set `SMARTOPS_CLOUD_URL` to the private Cloud API endpoint. Keep both backend APIs, PostgreSQL, and Redis off the public network. See [split deployment](docs/split_deployment_guide.md).
+3. **Connect one asset.** From **管家简报** (Operations Brief), open **控制台** (Console). Activate the license, confirm a heartbeat, bind SSH credentials to a supported asset, and test the connection.
+4. **Confirm automatic collection.** In **巡检任务** (Inspections), create and enable a recurring job. After the first scheduled run, check its status under **巡检记录** and confirm the asset appears in the brief's coverage count. Configure notification channels if you want alerts outside Center.
 
-`center-worker` 和 `center-scheduler` 是异步执行载体，不自行制定运维策略；Rust Guard 是许可证、能力、额度和签名的安全边界，也不承担 Agent 编排。这样的边界让任务可以重试、监控和替换，同时不放大 AI 的权限。
+For the full acceptance checklist and legacy online package, see the [deployment guide](docs/deployment_guide.md). For an existing installation, see the [upgrade guide](docs/upgrade_guide.md).
 
-### 后续开发的强制架构约束
+## Roadmap
 
-每一项新的本地中心能力都必须先回答以下问题，再落到界面、API 和 Worker：
+| Stage | Scope |
+| --- | --- |
+| Available | Operations brief, scheduled collection, shared detection agent, licensed AI diagnosis, human approval, controlled execution, verification, and reporting |
+| Design proposal | Nine specialist detectors under the existing detection agent. The proposed first group covers identity, network, and container security. The remaining domains are host security, patch management, databases, web services, performance, and logs. |
+| Planned | Correlate findings across hosts, evaluate dependencies before a change, and recheck the affected services after remediation. |
 
-1. 它属于哪个 Agent 职责，目标状态是什么？
-2. 它读取和写入哪些结构化上下文，输入/输出契约是什么？
-3. 它能调用哪些工具；工具的风险等级、幂等键、超时和失败语义是什么？
-4. 它会触发哪些状态迁移，哪些迁移必须经过人工审批和 Guard？
-5. 如何记录 Agent 步骤、工具调用、模型输入摘要、人工决策、结果和验证证据？
+The [specialist detection proposal](docs/agent_architecture.md#专项检测-agent-架构设计) describes how to add these capabilities without creating a separate runtime for every rule. The nine specialists are not deployed today.
 
-显式 **Ops Agent Runtime** 已具备会话、任务、步骤、事件、工具调用、租约恢复和独立运行服务。业务 Agent 按闭环依赖逐个接入：先完成确定性观测、检测、审批和执行验证，再接入总控、诊断和交互模型 Agent。不会引入无边界的通用 Agent 或让模型直接获得服务器 Shell 权限。
+## Development and release
 
-完整原则见 [Agent 架构说明](docs/agent_architecture.md)。
-
-## 系统边界
-
-```text
-客户本地中心                                      SmartOps 云授权后台
-资产/凭据/日志/审批/执行/审计                     许可证/安装实例/心跳/模型中转/云端审计
-PostgreSQL + Redis + Guard + Worker/Scheduler      PostgreSQL + Cloud API
-            |                                                     ^
-            +-- 安装令牌、许可证与托管 AI 授权通道 --+
-```
-
-- 客户原始日志和 SSH 凭据留在本地中心。
-- AI 供应商 API Key 只保存在公司云端；客户浏览器、本地中心和安装包不会获得该 Key。
-- 本地中心以安装级令牌调用云端模型中转；重启后使用本地加密保存的令牌继续心跳，不会重复注册。
-- 公网仅暴露前端端口。不要暴露 PostgreSQL、Redis、中心 API 或云 API。
-
-## 运行组件
-
-本地中心 Compose：PostgreSQL、Redis、Guard、`center-backend`、`center-worker`、`center-scheduler`、`center-im-gateway` 和 `center-frontend`。
-
-云授权后台 Compose：PostgreSQL、`cloud-backend` 和 `cloud-frontend`。
-
-生产推荐使用分离部署：公司侧运行云授权后台，客户侧运行本地中心。详见 [分离部署说明](docs/split_deployment_guide.md)。
-
-## 快速开始
-
-### 本地开发验证
+Run checks from the repository root with Python 3.11+, the [Center](center/backend/pyproject.toml) and [Cloud](cloud/backend/pyproject.toml) dependencies, pytest, Rust/Cargo, Node.js, and pnpm installed.
 
 ```bash
-pytest
-cd guard && cargo test
-cd center/frontend && pnpm install && pnpm run build
-cd cloud/frontend && pnpm install && pnpm run build
+python .agents/skills/smartops-development/scripts/check_agent_invariants.py
+python -m pytest
+(cd guard && cargo test)
+(cd center/frontend && pnpm install && pnpm run build)
+(cd cloud/frontend && pnpm install && pnpm run build)
 ```
 
-### 构建交付包
+To build signed installers, follow the [release instructions](deploy/release/README.md). Point `SMARTOPS_RELEASE_SIGNING_KEY` to a private key file outside the repository.
 
 ```bash
-export SMARTOPS_RELEASE_SIGNING_KEY=/secure/path/smartops-release-key.pem
 deploy/release/build_cloud_bundle.sh dist
 deploy/release/build_center_bundle.sh dist
 ```
 
-最终生成两个单文件交付物：
-
-- `smartops-cloud-linux-amd64-<version>.run`
-- `smartops-center-linux-amd64-<version>.run`
-
-每个包内置该平台的 amd64 镜像、Compose、迁移、备份、升级、回滚、健康检查、配置模板、发布清单、SBOM 和签名。安装人员无需解压源码或手工导入镜像。详细命令见 [单文件安装包部署指南](docs/single_package_deployment_guide.md)。原在线源码清单包仅保留给开发环境兼容使用，不作为最终客户交付物。
-
-### 客户本地中心部署
-
-```bash
-cp deploy/docker-compose/.env.example deploy/docker-compose/.env
-scripts/install.sh
-```
-
-配置、升级和首次烟测请按 [部署指南](docs/deployment_guide.md) 执行。分离部署时，客户中心的 `SMARTOPS_CLOUD_URL` 必须指向公司云端的内网或专用网络 API 地址，而不是公网前端地址。
-
-## 验收主路径
-
-1. 在云授权后台创建许可证，在本地中心激活并确认心跳。
-2. 新增资产、绑定账号凭据并测试 SSH。
-3. 创建或运行巡检任务，确认 Worker 消费任务并产生巡检记录。
-4. 查看事件，发起 AI 分析，并确认只有需要处置的建议进入审批。
-5. 通过控制台或已绑定的消息通道完成审批，由 Codex Agent 通过 MCP 调用唯一获批的注册工具。
-6. 查看执行结果、验证检查、操作历史和中文周报。
-
-## 重要文档
-
-- [单文件安装包部署指南](docs/single_package_deployment_guide.md)
-- [部署指南](docs/deployment_guide.md)
-- [分离部署说明](docs/split_deployment_guide.md)
-- [升级指南](docs/upgrade_guide.md)
-- [Agent 架构说明](docs/agent_architecture.md)
-- [AI 凭据安全说明](docs/ai_credential_security.md)
-- [Demo 交付说明](docs/demo_delivery_guide.md)
+See the [collaboration guide](AGENTS.md) for change requirements and the [demo guide](docs/demo_delivery_guide.md) for a walkthrough.

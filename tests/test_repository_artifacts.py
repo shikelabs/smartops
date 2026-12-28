@@ -36,6 +36,7 @@ def test_dsh_research_capability_has_two_sided_evidence() -> None:
         "docs/research/dsh/tool-runtime.md",
         "docs/research/dsh/prompt-context.md",
         "docs/research/dsh/persistence-recovery.md",
+        "docs/research/dsh/invariants-subagents.md",
     ):
         text = (ROOT / relative_path).read_text(encoding="utf-8")
         evidence = text.split("<!-- evidence-matrix:start -->", 1)[1].split(
@@ -134,6 +135,44 @@ def test_dsh_research_prompt_and_context_contract_is_complete() -> None:
         "安全错误",
     ):
         assert data_class in persistence_text
+
+
+def test_dsh_research_invariants_and_provider_contract_is_complete() -> None:
+    text = (ROOT / "docs/research/dsh/invariants-subagents.md").read_text(
+        encoding="utf-8"
+    )
+
+    invariants = (
+        "terminal_task_immutable",
+        "tool_requires_running_step",
+        "lease_owner_only_commit",
+        "diagnosis_has_no_action_side_effect",
+        "waiting_approval_has_valid_request",
+        "approval_snapshot_matches_execution",
+        "single_asset_write_lease",
+        "model_budget_bounded",
+        "terminal_event_has_causal_start",
+    )
+    assert "| invariant | 观察来源 | 阻断点 | 安全错误分类 | 测试名称 |" in text
+    for invariant in invariants:
+        row = next(line for line in text.splitlines() if f"`{invariant}`" in line)
+        cells = [cell.strip() for cell in row.strip("|").split("|")]
+        assert len(cells) == 5
+        assert all(cells)
+
+    for capability in (
+        "structured_output: bool",
+        "tool_filter: bool",
+        "cancellation: bool",
+        "deadline: bool",
+        "continuation: bool",
+        "max_depth: int",
+        "continuation=False",
+        "max_depth=0",
+    ):
+        assert capability in text
+    for forbidden in ("生产 SSH", "凭据", "审批工具", "执行工具", "外部 Provider"):
+        assert forbidden in text
 
 
 def _frontend_tsx_source(frontend: str) -> str:
@@ -1879,3 +1918,15 @@ def test_repository_packages_cross_tool_agent_development_guidance() -> None:
         assert agent_type in checklist
     assert "smartops-development" in agents
     assert "smartops-development" in claude
+
+
+def test_center_lands_on_read_only_operations_brief():
+    main = (ROOT / "center/frontend/src/main.tsx").read_text()
+    assert "useState<CenterSection>('brief')" in main
+    assert "if (activeSection === 'brief')" in main
+    brief = (ROOT / "center/frontend/src/overview/OperationsBrief.tsx").read_text()
+    assert "/api/dashboard/brief" in brief
+    for label in ("AI 运维管家", "管家动态", "查看依据", "巡检记录", "数据暂不可用", "结果待核实"):
+        assert label in brief
+    assert "AbortController" in brief and "visibilitychange" in brief
+    assert "postBody" not in brief
