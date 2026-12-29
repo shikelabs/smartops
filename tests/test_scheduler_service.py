@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 from sqlalchemy import create_engine, select, text
 from sqlalchemy.dialects import postgresql, sqlite
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy.orm import Session, sessionmaker
 
 from aiops_common.license import LicenseClaims
 from center.backend.app.db.session import create_sqlite_memory_session_factory, initialize_database
@@ -17,11 +17,15 @@ from center.backend.app.models import (
     ActionRun,
     AgentSession,
     AgentTask,
+    ApprovalRequest,
     Asset,
     CollectionJob,
     CollectionRun,
     ExecutionTask,
+    IMChannel,
+    Incident,
     NotificationOutboxDelivery,
+    NotificationOutboxEvent,
     SystemAuditLog,
 )
 from center.backend.app.scheduler import service as scheduler_service
@@ -786,7 +790,8 @@ def test_scheduler_outbox_recovers_pending_retryable_and_stale_queued_without_co
     with session_factory() as session:
         stale_sending = _outbox_delivery("delivery_sending_stale", "sending", now - timedelta(seconds=121))
         stale_sending.attempts = 1
-        session.add_all(
+        _add_outbox_deliveries(
+            session,
             [
                 _outbox_delivery("delivery_pending", "pending", now),
                 _outbox_delivery("delivery_retryable", "retryable", now),
@@ -829,7 +834,8 @@ def test_scheduler_outbox_enqueue_failure_does_not_block_other_deliveries_or_lea
     enqueue = _FailFirstCollectionRunEnqueuer("redis://user:outbox-secret@redis")
 
     with session_factory() as session:
-        session.add_all(
+        _add_outbox_deliveries(
+            session,
             [
                 _outbox_delivery("delivery_a", "pending", now),
                 _outbox_delivery("delivery_b", "retryable", now),
@@ -1074,6 +1080,27 @@ def _add_agent_task(
         )
     )
     session.commit()
+
+
+def _add_outbox_deliveries(session: Session, deliveries: list[NotificationOutboxDelivery]) -> None:
+    # Console approval reminders have a parent event but no collection run
+    # or Agent task. Exercise the scheduler's joins with real foreign keys.
+    session.execute(text("PRAGMA foreign_keys = ON"))
+    session.add(Incident(incident_id="open", title="Review", severity="medium", status="open"))
+    for row in deliveries:
+        session.add(IMChannel(channel_id=row.channel_id, channel_type="wecom", webhook_url_encrypted="fixture"))
+        session.add(ApprovalRequest(
+            approval_request_id=f"request_{row.delivery_id}", incident_id="open", channel_id=row.channel_id,
+            approval_group="", risk_level="R1", status="pending", action_snapshot={"evidence_revision": 1},
+        ))
+    session.flush()
+    for row in deliveries:
+        session.add(NotificationOutboxEvent(
+            event_id=row.event_id, incident_id="open", event_kind="approval", severity="R1",
+            evidence_revision=1, approval_request_id=f"request_{row.delivery_id}",
+        ))
+    session.flush()
+    session.add_all(deliveries)
 
 
 def _outbox_delivery(delivery_id: str, status: str, updated_at: datetime) -> NotificationOutboxDelivery:
