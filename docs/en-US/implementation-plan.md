@@ -132,6 +132,14 @@ The [second review](architecture-review.md) retains one independent reviewer, se
 | 2 | Collection capacity | The serial baseline covers 10, 50 and 200 simulated hosts. Measure end-to-end p95, queue time, connection count, memory and backlog. Test bounded read-only connection reuse before considering a Go or Rust prototype. |
 | 3 | Component inventory and detection | Generate an image SBOM at build time. Match it to a versioned local advisory database. Test expiry, invalid signatures, withdrawal and offline installation. Add related low-risk observations to the P1-3 comparison. |
 
+### Read-only pilot for 100 hosts · second review delivery
+
+Deliver collection, packaging, investigation and notifications in order. Require 24 consecutive cycles on 100 authorized hosts, each under five minutes. Reserve 500 and 1,000 hosts for stress tests. Review installation, capacity, diagnosis quality, recovery and pilot readiness after delivery. Keep Python, seven roles and three queues. Remote writes stay off by default.
+
+- **Collection**　Reuse one SSH connection per asset per read-only inspection. Recheck target, credential, license and lease for every check. Each concurrent reader has its own database session. Commit results in assignment order as one unit. Each worker process allows up to eight concurrent handshakes. Set `SMARTOPS_COLLECTION_CONCURRENCY=1` for serial operation, or measure 4, 8 and 16. The limit applies per run. Account for worker processes and overlapping jobs. Schedules are unchanged.
+- **Rehearsal**　With PostgreSQL 16 tools, Redis, AsyncSSH and Center dependencies installed, run `python tests/verify_pilot_capacity.py --hosts 100 --width 1 --rounds 24 --restart` as a non-root user. Cycles are accelerated by default. Add `--period 300` for five-minute intervals. Disposable stores and a loopback SSH fixture exercise Linux and Nginx separately, duplicate messages, a Redis restart and a stale claim. Measure full-cycle p95, queue wait, SQL statements, connection attempts, CPU and peak process memory. Customer hardware and networks need separate acceptance.
+- **Rollout**　Require no growing backlog, misattributed evidence, duplicate ingestion or unauthorized writes. Choose the lowest measured concurrency that meets the window. The `collection_capacity` audit event records queue wait, processing time, connection attempts and pending count.
+
 ### Group alert scope and acceptance
 
 - **Implemented.** Support DingTalk, WeCom, Lark / Feishu and Telegram. Configure email separately. Groups receive incident and approval reminders. Sign in to review evidence, request changes, decide or execute. QQ and personal WeChat, chat commands and the gateway are retired. Retain historical tables and encrypted settings. Check for legacy containers on upgrade.

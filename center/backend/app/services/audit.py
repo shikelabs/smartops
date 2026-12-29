@@ -50,6 +50,7 @@ _SAFE_AUDIT_KEYS = {
     "evidence_revision",
     "created",
     "duration_ms",
+    "queue_wait_ms",
     "enabled",
     "error_type",
     "failed",

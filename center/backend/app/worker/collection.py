@@ -5,10 +5,11 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from aiops_common.crypto import sha256_hex
@@ -145,6 +146,7 @@ def run_collection_job_worker(
     if not lease_token:
         raise CollectionExecutionError(f"collection run lease missing: {run_id}")
 
+    started = time.monotonic()
     try:
         with defer_collection_result_commits(session):
             results = execute_claimed_collection_run(
@@ -157,6 +159,18 @@ def run_collection_job_worker(
         status = _aggregate_status(results)
         success_assets = sum(1 for result in results if result.status == "success")
         failed_assets = len(results) - success_assets
+        if isinstance(executor, DatabaseSSHCommandExecutor):
+            def utc(value: datetime) -> datetime:
+                return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+            wait = utc(claimed_run.started_at) - utc(claimed_run.created_at)
+            queued = session.scalar(select(func.count()).select_from(CollectionRun).where(CollectionRun.status == "queued"))
+            record_audit(session, "collection_capacity", {
+                "run_id": run_id, "asset_count": len(results), "queued_count": queued,
+                "queue_wait_ms": max(0, int(wait.total_seconds() * 1000)),
+                "duration_ms": int((time.monotonic() - started) * 1000),
+                "ssh_connection_count": sum(row.ssh_connections for row in results),
+            }, source="worker", result=status, object_type="collection_run", object_id=run_id)
         finished_run = repository.finish(
             run_id=run_id,
             status=status,

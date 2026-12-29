@@ -121,6 +121,8 @@ The phase-three HTTP MCP adapter exposes only grant-scoped tools. Initialization
 - For delegated execution, validate the current session, step, task lease, immutable plan, grant, license and asset lease. Preserve an uncertain outcome after dispatch, even if the runtime then rejects the request. Validate response fields before recording success.
 - Stop all database writers and verify every archive before migration. Use a disposable PostgreSQL instance to restore both services and verify encrypted records separately with the corresponding keys.
 
+- Scope SSH read transports to one asset and one run. Never lend them to an action. Recheck assignments, credentials, installation permissions and the claim before dispatch and before accepting output. Limit handshakes independently of read concurrency. Reader sessions must not commit evidence. Preserve assignment order and the coordinator's atomic terminal transition.
+
 ## Verification
 
 1. Run `python .agents/skills/smartops-development/scripts/check_agent_invariants.py`.

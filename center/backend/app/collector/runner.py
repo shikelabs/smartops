@@ -41,6 +41,7 @@ class CollectionResult:
     command_count: int
     failed_command_count: int
     error_summary: str | None = None
+    ssh_connections: int = 0
 
 
 @dataclass(frozen=True)
