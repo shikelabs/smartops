@@ -187,7 +187,24 @@ def test_signed_bundle_verifies_with_embedded_public_key(tmp_path: Path) -> None
     verified = subprocess.run([str(bundle), "verify"], capture_output=True, text=True)
     assert verified.returncode == 0, verified.stderr
     subprocess.run([bundle, "verify", "--require-signed"], capture_output=True, check=True)
+    assert subprocess.run([bundle, "verify", "--require-release"], capture_output=True).returncode != 0
     assert "校验通过" in verified.stdout
+
+    # A signed installation must not be downgraded to an unsigned test package.
+    isolated = _isolated_installer(tmp_path)
+    args = ["--install-root", "relative-install", "--lang", "en-US"]
+    subprocess.run([bundle, "install", *args], env=isolated, cwd=tmp_path,
+                   input="", capture_output=True, text=True, check=True)
+    current = tmp_path / "relative-install/current"
+    assert (current / "manifest.yaml").is_file()
+    unsigned = _build_bundle(tmp_path / "unsigned", "cloud")
+    trace = tmp_path / "trace"
+    trace.write_text("")
+    rejected = subprocess.run([unsigned, "upgrade", *args], env=isolated, cwd=tmp_path,
+                              capture_output=True, text=True)
+    assert rejected.returncode != 0
+    assert not any(token in trace.read_text() for token in ("stop ", "load -i", "up -d"))
+    assert "signed-test" in (current / "manifest.yaml").read_text()
 
 
 @pytest.mark.parametrize("damage", ["body", "timestamp", "extra_bytes", "truncated"])
@@ -687,3 +704,22 @@ def test_upgrade_stops_only_the_retired_gateway_and_aborts_if_it_cannot_stop(tmp
     assert "stop deadbeef0002" not in trace
     for path in ("scripts/migrate.sh", "scripts/install.sh", "deploy/release/runtime/platformctl.sh"):
         assert "wardfinch_stop_legacy_gateway" in (ROOT / path).read_text()
+
+
+def test_corrupted_previous_image_is_rejected_before_rollback_stops_writers(tmp_path):
+    package = _build_bundle(tmp_path, "cloud")
+    env = _isolated_installer(tmp_path)
+    root = tmp_path / "installation"
+    args = ["--install-root", root, "--lang", "en-US"]
+    subprocess.run([package, "install", *args], env=env, input="", capture_output=True, text=True, check=True)
+    current = (root / "current").resolve()
+    previous = current.parent / "previous"
+    shutil.copytree(current, previous)
+    (root / "previous-release").write_text(str(previous))
+    (previous / "images/images.tar").write_bytes(b"truncated")
+    trace = tmp_path / "trace"
+    trace.write_text("")
+    failed = subprocess.run([package, "rollback", *args], env=env, capture_output=True, text=True)
+    assert failed.returncode != 0 and "integrity" in failed.stderr
+    assert (root / "current").resolve() == current
+    assert "load -i" not in trace.read_text() and "stop " not in trace.read_text()

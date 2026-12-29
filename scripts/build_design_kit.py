@@ -44,7 +44,10 @@ def portable_source(source: str) -> str:
     # Keep the original reference labels, without packaging the source tree or
     # creating broken links to the historical plan and internal implementation.
     source = source.replace("../../frontend_shared/wardfinch", "../brand/wardfinch")
-    source = re.sub(r"\[([^\]]+)\]\((?:\.\./\.\./[^)]+|\.\./agent_architecture\.md|agent-architecture\.md)\)", r"\1", source)
+    source = re.sub(
+        r"\[([^\]]+)\]\((?:\.\./\.\./[^)]+|\.\./agent_architecture\.md|agent-architecture\.md|release\.md)\)",
+        r"\1", source,
+    )
     return (
         source.replace("../wardfinch-preview.html", "../index.html")
         .replace("docs/wardfinch-preview.html", "index.html")

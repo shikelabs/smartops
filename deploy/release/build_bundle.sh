@@ -27,7 +27,11 @@ trap 'rm -rf "$work_dir"' EXIT HUP INT TERM
 package_root="$work_dir/smartops-$platform-$version"
 mkdir -p "$package_root/images" "$package_root/runtime" "$package_root/docs"
 
-cp "$root_dir/deploy/docker-compose/docker-compose.$platform.yaml" "$package_root/compose.yaml"
+# docker load restores tags, not registry manifests. Bind the exact local IDs
+# separately and prevent Compose from looking up any image during offline use.
+source_compose="$root_dir/deploy/docker-compose/docker-compose.$platform.yaml"
+awk '/^    image: / { sub(/@sha256:[0-9a-f]+$/, ""); print; print "    pull_policy: never"; next } { print }' \
+  "$source_compose" > "$package_root/compose.yaml"
 sed "s/VERSION_PLACEHOLDER/$version/g" "$root_dir/deploy/release/$platform.env.example" > "$package_root/bundle.env"
 cp "$root_dir/scripts/preflight.sh" "$package_root/runtime/preflight.sh"
 cp "$root_dir/deploy/release/runtime/platformctl.sh" "$package_root/runtime/platformctl.sh"
@@ -70,8 +74,13 @@ if [ -n "$images_archive" ]; then
 else
   command -v docker >/dev/null 2>&1 || { echo "构建离线包需要 Docker。" >&2; exit 1; }
   docker info >/dev/null 2>&1 || { echo "Docker 服务不可用。" >&2; exit 1; }
-  docker pull --platform linux/amd64 postgres:16-alpine >/dev/null
-  if [ "$platform" = center ]; then docker pull --platform linux/amd64 redis:7-alpine >/dev/null; fi
+  for tag in postgres:16-alpine redis:7-alpine; do
+    if [ "$platform" = cloud ] && [ "$tag" = redis:7-alpine ]; then continue; fi
+    pinned="$(awk -v prefix="$tag@sha256:" '$1 == "image:" && index($2, prefix) == 1 { print $2 }' "$source_compose")"
+    [ -n "$pinned" ] || { echo "Missing pinned image for $tag" >&2; exit 1; }
+    docker pull --platform linux/amd64 "$pinned" >/dev/null
+    docker tag "$pinned" "$tag"
+  done
   if [ "$platform" = cloud ]; then
     docker build --platform linux/amd64 -f "$root_dir/cloud/backend/Dockerfile" -t "smartops-cloud-backend:$version" "$root_dir"
     docker build --platform linux/amd64 -f "$root_dir/cloud/frontend/Dockerfile" -t "smartops-cloud-frontend:$version" "$root_dir"
@@ -90,6 +99,13 @@ else
   image_source=built
 fi
 
+# Synthetic archives in installer tests cannot be published as releases.
+inventory=fixture
+if [ "$image_source" = built ] || [ "${SMARTOPS_SKIP_IMAGE_ARCH_CHECK:-0}" != 1 ]; then
+  # shellcheck disable=SC2086
+  python3 "$root_dir/scripts/release_inventory.py" "$package_root" $image_refs
+  inventory=verified
+fi
 signed=false
 [ -z "$signing_key" ] || signed=true
 commit="${SMARTOPS_BUNDLE_GIT_COMMIT:-$(git -C "$root_dir" rev-parse HEAD 2>/dev/null || true)}"
@@ -103,6 +119,7 @@ version: $version
 architecture: amd64
 git_commit: $commit
 image_source: $image_source
+image_inventory: $inventory
 signed: $signed
 images:
 $(for image in $image_refs; do printf '  - %s\n' "$image"; done)

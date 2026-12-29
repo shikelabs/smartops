@@ -81,7 +81,7 @@ Next, keep those three sizes and add a real broker, an isolated SSH test server,
 
 ## 4. Open-source components and delivery
 
-These are candidates. The application does not install them automatically. Prefer a connected, controlled builder that ships complete verified packages. Plan for any required licensing and managed inference connectivity separately.
+The [release workflow](release.md) now uses Syft, OSV-Scanner and a separate Cosign verifier. TUF and osqueryi remain proposals. Prefer a connected, controlled builder that ships complete verified packages. Plan for any required licensing and managed inference connectivity separately.
 
 | Stage | Candidate | Conditions |
 |---|---|---|
@@ -90,7 +90,7 @@ These are candidates. The application does not install them automatically. Prefe
 | Software review | [OSV-Scanner](https://google.github.io/osv-scanner/usage/offline-mode/) with approved inputs and an offline advisory database | Verify format and ecosystem coverage. Show data age and omissions. Report missing data as unknown. |
 | Optional host evidence | [osqueryi](https://osquery.readthedocs.io/en/stable/introduction/using-osqueryi/) for approved local inventory queries | Prefer existing collection. Require separate host authorization and fixed queries and fields. Exclude arbitrary SQL. |
 
-Start with the broad dependency ranges in both backend Dockerfiles. Pin [base image digests](https://docs.docker.com/build/building/best-practices/), [hash all Python dependencies](https://pip.pypa.io/en/stable/topics/secure-installs/) and cache reviewed artifacts internally. Restrict optional install-time downloads to administrator-selected components. Stage files, verify signatures and versions, then switch atomically. Runtime agents cannot fetch and execute new tools. Retain the last verified version on failure and report any loss of coverage.
+Both backends now pin [base image digests](https://docs.docker.com/build/building/best-practices/), [hash all Python dependencies](https://pip.pypa.io/en/stable/topics/secure-installs/) and use binary wheels. Cache reviewed artifacts internally. Restrict optional install-time downloads to administrator-selected components. Stage files, verify signatures and versions, then switch atomically. Runtime agents cannot fetch and execute new tools. Retain the last verified version on failure and report any loss of coverage.
 
 ## 5. Defensive lessons from ARTEX
 

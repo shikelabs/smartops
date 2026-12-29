@@ -17,6 +17,19 @@ python3 -m scripts.sign_catalog
 
 Review the new public pin and signatures and record the released revision. For subsequent content changes use `--sign-with` without replacing the pin. Verification alone cannot distinguish an approved production signer from a development pin. Keep this key separate from Cloud licensing and installer signing.
 
+## Freeze the build inputs
+
+Use `sh deploy/release/lock_backends.sh` with uv on the controlled builder only when updating dependencies. Review both lockfiles and base image digests. The Python 3.11 Linux amd64 images require hashes and binary wheels. Use Syft 1.58, OSV-Scanner 2.8 and Cosign 3.1 or a separately verified compatible release. Keep these tools on the builder.
+
+Stage the [OSV offline databases](https://google.github.io/osv-scanner/usage/offline-mode/) for the approved ecosystems in a new cache, for example `osv-scalibr/PyPI/all.zip`. Supply a version, observation time and expiry as Unix seconds. Run the following once.
+
+```sh
+export SMARTOPS_ADVISORY_CACHE=/secure/approved-osv
+python -m scripts.release_inventory freeze "$SMARTOPS_ADVISORY_CACHE" "$SNAPSHOT_VERSION" "$AS_OF_EPOCH" "$EXPIRES_EPOCH"
+```
+
+Record the printed digest independently. Set `SMARTOPS_ADVISORY_SHA256` on the builder to the approved digest. Do not derive it again during the build. Missing, expired, withdrawn, extra or altered data stops packaging. Withdraw an approved digest in the release configuration before publishing a replacement.
+
 ## Build both bundles
 
 Use a separate protected OpenSSL signing key compatible with SHA-256 signing. Set the release version to your approved value.
@@ -29,17 +42,19 @@ deploy/release/build_cloud_bundle.sh dist
 deploy/release/build_center_bundle.sh dist
 ```
 
-The builder checks image architecture and packages images, Compose, configuration, the management script, bilingual quick starts, a manifest, hashes and a basic SPDX inventory. It signs the checksums and self-verifies each installer. Reserve unsigned bundles, fake archives and architecture-check bypasses for isolated tests.
+The builder checks image architecture and packages images, Compose, configuration, the management script, bilingual quick starts, a manifest, hashes, an SPDX image list, per-image CycloneDX inventories and offline advisory reports under `inventory/`. Review matches and uncovered components, including packages without a PURL. A missing match does not imply complete coverage. It signs the checksums and self-verifies each installer. Reserve unsigned bundles, fake archives and architecture-check bypasses for isolated tests.
 
 ## Release gate
+
+Have the release issuer sign the entire final installer with its separate Cosign key and supply the corresponding Sigstore bundle. Keep the [verifier and issuer key](https://docs.sigstore.dev/cosign/verifying/verify/) in an independently trusted location. Distribute the approved Sigstore trusted root separately for offline verification. Verify before executing any part of the download. The packaged public key alone cannot establish issuer identity. Signed installations require the same publisher for upgrades and rollback. Plan a separate trust migration before changing keys.
 
 ```sh
 for platform in cloud center; do
   installer="./dist/smartops-$platform-linux-amd64-$SMARTOPS_BUNDLE_VERSION.run"
-  "$installer" verify --require-signed || exit 1
+  sh deploy/release/verify_release.sh "$installer" /secure/cosign.pub "$installer.sigstore.json" /secure/trusted-root.json || exit 1
   sha256sum "$installer"
 done
-python -m pytest -q tests/test_release_bundles.py tests/test_repository_artifacts.py
+python -m pytest -q tests/test_release_bundles.py tests/test_release_supply_chain.py tests/test_repository_artifacts.py
 python .agents/skills/smartops-development/scripts/check_agent_invariants.py
 ```
 

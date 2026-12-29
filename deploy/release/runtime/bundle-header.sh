@@ -9,7 +9,7 @@ usage() {
   cat <<'EOF'
 玄雀 WardFinch · 用法 / Usage
   ./smartops-*.run check [--config <file>] [--lang zh-CN|en-US]
-  ./smartops-*.run verify [--require-signed]
+  ./smartops-*.run verify [--require-signed|--require-release]
   ./smartops-*.run extract --target <directory>
   sudo ./smartops-*.run install [--config <file>] [--install-root <directory>] [--lang zh-CN|en-US]
   sudo ./smartops-*.run upgrade [--config <file>] [--install-root <directory>]
@@ -111,12 +111,19 @@ verify_payload "$payload_root"
 
 case "$command_name" in
   verify)
-    if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ "$1" != --require-signed ]; }; then
-      usage >&2
-      exit 2
-    fi
+    [ "$#" -le 1 ] || { usage >&2; exit 2; }
+    case "${1:-}" in
+      --require-release)
+        if ! grep -qx 'image_inventory: verified' "$payload_root/manifest.yaml" ||
+           [ ! -s "$payload_root/inventory/index.json" ] || [ ! -s "$payload_root/images/identities" ]; then
+          echo "缺少发布清单。 / Production inventory required." >&2
+          exit 1
+        fi ;;
+      --require-signed|"") ;;
+      *) usage >&2; exit 2 ;;
+    esac
     if [ ! -f "$payload_root/SHA256SUMS.sig" ]; then
-      if [ "${1:-}" = --require-signed ]; then
+      if [ "$#" -gt 0 ]; then
         echo "拒绝未签名的安装包。 / Unsigned package rejected." >&2
         exit 1
       fi

@@ -1,10 +1,10 @@
-FROM node:22-bookworm-slim AS codex-runtime
+FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS codex-runtime
 
 RUN npm install --global @openai/codex@0.150.1
 RUN find /usr/local/lib/node_modules/@openai/codex -path '*/vendor/*/bin/codex' -type f -exec cp '{}' /usr/local/bin/codex-native ';'
 RUN /usr/local/bin/codex-native --version
 
-FROM python:3.11-slim-bookworm
+FROM python:3.11-slim-bookworm@sha256:239247b4474bd06f64928957080b8b3f0e6b889288c1d1c9cbe77ad489628254
 
 COPY --from=codex-runtime /usr/local/bin/codex-native /usr/local/bin/codex
 
@@ -17,7 +17,7 @@ COPY scripts/rotate_activation.py /app/scripts/rotate_activation.py
 COPY scripts/check_release_readiness.py /app/scripts/check_release_readiness.py
 COPY scripts/migrate_database.py /app/scripts/migrate_database.py
 COPY scripts/migration_contracts.py /app/scripts/migration_contracts.py
-RUN pip install --timeout 120 --retries 10 --no-cache-dir fastapi uvicorn pydantic sqlalchemy alembic argon2-cffi cryptography "psycopg[binary]"
+RUN pip install --timeout 120 --retries 10 --no-cache-dir --require-hashes --only-binary=:all: -r /app/cloud/backend/requirements.lock && pip check
 RUN codex --version
 EXPOSE 8001
 CMD ["uvicorn", "cloud.backend.app.main:app", "--host", "0.0.0.0", "--port", "8001"]

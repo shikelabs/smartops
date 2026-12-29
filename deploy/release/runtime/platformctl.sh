@@ -70,6 +70,7 @@ case "$platform" in
 esac
 
 install_root="${install_root:-/opt/smartops/$platform}"
+case "$install_root" in /*) ;; *) install_root="$PWD/$install_root" ;; esac
 config_dir="${SMARTOPS_CONFIG_DIR:-/etc/smartops}"
 export SMARTOPS_CONFIG_DIR="$config_dir"
 env_file="$config_dir/$platform.env"
@@ -128,6 +129,11 @@ require_runtime() {
 check_package() {
   check_config="${config_source:-$payload/bundle.env}"
   if [ -f "$env_file" ]; then check_config="$env_file"; fi
+  if [ -L "$current" ] && ! verify_local_release "$payload"; then
+    wardfinch_message "安装包与已安装版本的发布方不匹配，当前服务未停止。" \
+      "Release verification against the installed publisher failed. Services are still running." >&2
+    exit 1
+  fi
   if [ "$(manifest_value signed)" = false ]; then
     wardfinch_message "这是未签名的测试包，请勿用于生产环境。" "This unsigned test build is for testing only."
   fi
@@ -238,6 +244,40 @@ activate_license() {
   wardfinch_message "许可证激活完成。" "License activation complete."
 }
 
+verify_local_release() (
+  set -eu
+  directory="$1"
+  [ -d "$directory" ] && [ ! -L "$directory" ] || exit 1
+  cd "$directory" || exit 1
+  for entry in manifest.yaml compose.yaml images/images.tar; do
+    [ -f "$entry" ] && [ ! -L "$entry" ] || exit 1
+    awk -v expected="./$entry" '$2 == expected { found++ } END { exit found != 1 }' SHA256SUMS || exit 1
+  done
+  sha256sum -c SHA256SUMS >/dev/null 2>&1 || exit 1
+  [ -L "$current" ] || exit 0
+  installed_signed="$(manifest_value_from "$current/manifest.yaml" signed)" || exit 1
+  if [ "$installed_signed" = true ]; then
+    [ "$(manifest_value_from "$directory/manifest.yaml" signed)" = true ] || exit 1
+    openssl dgst -sha256 -verify "$current/release-public-key.pem" -signature SHA256SUMS.sig SHA256SUMS >/dev/null 2>&1 || exit 1
+  elif [ "$installed_signed" != false ]; then
+    exit 1
+  fi
+)
+
+verify_loaded_images() (
+  directory="$1"
+  [ "$(manifest_value_from "$directory/manifest.yaml" image_inventory)" = verified ] || exit 0
+  [ -s "$directory/images/identities" ] || exit 1
+  while read -r expected image; do
+    actual="$(docker image inspect --format '{{.Id}}' "$image")" || exit 1
+    case ",$expected," in
+      *",$actual,"*) ;;
+      *) wardfinch_message "镜像与发布清单不匹配。" "Loaded image differs from the release inventory." >&2
+         exit 1 ;;
+    esac
+  done < "$directory/images/identities"
+)
+
 install_release() {
   [ -n "$payload" ] || { wardfinch_message "缺少安装包载荷。" "Missing package payload." >&2; exit 1; }
   release_dir="$releases/$version"
@@ -257,6 +297,7 @@ install_release() {
   prepare_config
   wardfinch_prepare_trust "$platform" "$config_dir"
   docker load -i "$current/images/images.tar" >/dev/null
+  verify_loaded_images "$current"
   if [ "$platform" = center ]; then
     compose up -d --wait postgres redis
   else
@@ -287,6 +328,13 @@ case "$command_name" in
     require_root
     check_package
     mkdir -p "$releases" "$backups"
+    if [ -e "$releases/$version" ] || [ -L "$releases/$version" ]; then
+      if ! cmp -s "$payload/SHA256SUMS" "$releases/$version/SHA256SUMS" ||
+         ! verify_local_release "$releases/$version"; then
+        wardfinch_message "安装目录内容不一致，当前服务未停止。" "Release integrity check failed. Services are still running." >&2
+        exit 1
+      fi
+    fi
     trap fail_closed EXIT
     trap 'exit 1' HUP INT TERM
     install_release
@@ -319,8 +367,13 @@ case "$command_name" in
         "The previous release is incompatible with this platform or its sign-in and approval checks. Services are still running." >&2
       exit 1
     fi
+    if [ "$(dirname "$previous")" != "$releases" ] || ! verify_local_release "$previous"; then
+      wardfinch_message "上一版本完整性校验失败，当前服务未停止。" "Previous release integrity check failed. Services are still running." >&2
+      exit 1
+    fi
     stop_writers
     docker load -i "$previous/images/images.tar" >/dev/null
+    verify_loaded_images "$previous"
     replace_setting SMARTOPS_IMAGE_TAG "$rollback_version"
     if [ "$platform" = center ]; then replace_setting SMARTOPS_CENTER_VERSION "$rollback_version"; fi
     ln -sfn "$previous" "$current"

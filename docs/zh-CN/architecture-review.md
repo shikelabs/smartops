@@ -81,7 +81,7 @@
 
 ## 4. 开源组件与联网交付
 
-以下是候选组件。当前未自动下载或启用。建议由受控构建机联网，客户取得已验证的完整包。隔离环境仍需按许可约定安排心跳和托管模型连接。
+构建端已接入 Syft、OSV-Scanner 和独立的 Cosign 验证脚本，详见[发布流程](../../deploy/release/README.md)。osqueryi 和 TUF 仍是候选。建议由受控构建机联网，客户取得已验证的完整包。隔离环境仍需按许可约定安排心跳和托管模型连接。
 
 | 阶段 | 组件与用途 | 启用条件 |
 |---|---|---|
@@ -90,7 +90,7 @@
 | 防御性软件核对 | [OSV-Scanner](https://google.github.io/osv-scanner/usage/offline-mode/) 在隔离环境核对获准清单和本地公告库。 | 验证输入格式及软件生态覆盖，展示数据日期和未覆盖项。缺库时标记无法判断。 |
 | 可选主机证据 | [osqueryi](https://osquery.readthedocs.io/en/stable/introduction/using-osqueryi/) 可独立执行批准的本机清单查询。 | 优先复用既有采集。由资产管理员单独授权安装，固定查询和字段，不开放任意 SQL。 |
 
-先解决两个后端 Dockerfile 内依赖版本范围过宽的问题。固定[基础镜像摘要](https://docs.docker.com/build/building/best-practices/)，生成含传递依赖的[哈希锁定清单](https://pip.pypa.io/en/stable/topics/secure-installs/)，在受控镜像仓库保存构建材料。安装时按需联网仅限管理员选择的组件，先下载到暂存区、验签、检查版本，再原子切换。运行中的 Agent 无权下载并执行新工具。校验失败保留旧版，展示能力缺口。
+后端已固定[基础镜像摘要](https://docs.docker.com/build/building/best-practices/)，生成含传递依赖的[哈希锁定清单](https://pip.pypa.io/en/stable/topics/secure-installs/)，在受控镜像仓库保存构建材料。安装时按需联网仅限管理员选择的组件，先下载到暂存区、验签、检查版本，再原子切换。运行中的 Agent 无权下载并执行新工具。校验失败保留旧版，展示能力缺口。
 
 ## 5. ARTEX 可以启发的防御性调查
 

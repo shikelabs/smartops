@@ -140,6 +140,18 @@ Deliver collection, packaging, investigation and notifications in order. Require
 - **Rehearsal**　With PostgreSQL 16 tools, Redis, AsyncSSH and Center dependencies installed, run `python tests/verify_pilot_capacity.py --hosts 100 --width 1 --rounds 24 --restart` as a non-root user. Cycles are accelerated by default. Add `--period 300` for five-minute intervals. Disposable stores and a loopback SSH fixture exercise Linux and Nginx separately, duplicate messages, a Redis restart and a stale claim. Measure full-cycle p95, queue wait, SQL statements, connection attempts, CPU and peak process memory. Customer hardware and networks need separate acceptance.
 - **Rollout**　Require no growing backlog, misattributed evidence, duplicate ingestion or unauthorized writes. Choose the lowest measured concurrency that meets the window. The `collection_capacity` audit event records queue wait, processing time, connection attempts and pending count.
 
+### Local results · collection and delivery
+
+| Size | Linux | Nginx | Measurement |
+|---|---:|---:|---|
+| 100 hosts | 21.207 s | 23.098 s | Serial default, p95 across 24 cycles per template |
+| 500 hosts | 131.366 s | 62.850 s | Concurrency 16, one stress cycle per template |
+| 1,000 hosts | 424.269 s | 128.391 s | Concurrency 16, one stress cycle per template |
+
+PostgreSQL 16, Redis and one loopback SSH fixture. Each host generated 100 sample log lines with 20–24 ms added per check. Accelerated cycles included duplicate messages. The 100-host run included restart recovery, peaked at 27.223 seconds, drained the queue and created no action runs. Other workloads shared the machine during the stress tests. Linux exceeded five minutes at 1,000 hosts. Profile database and transport wait separately before expanding. These figures do not guarantee production capacity.
+
+- **Delivery**　Install hash-locked backend dependencies. Check image identities and per-image SBOMs against a frozen local advisory database at build time. Verify the whole installer independently. Check previous release integrity, platform and authorization compatibility before rollback. See [release verification](release.md). Customer installation timing, production keys and field rollback remain pending.
+
 ### Group alert scope and acceptance
 
 - **Implemented.** Support DingTalk, WeCom, Lark / Feishu and Telegram. Configure email separately. Groups receive incident and approval reminders. Sign in to review evidence, request changes, decide or execute. QQ and personal WeChat, chat commands and the gateway are retired. Retain historical tables and encrypted settings. Check for legacy containers on upgrade.

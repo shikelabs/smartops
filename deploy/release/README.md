@@ -20,6 +20,19 @@ python3 -m scripts.sign_catalog
 
 复核公钥与签名后记录交付版本。后续内容更新只用 `--sign-with`。发布方、安装包和 Cloud 许可签发分别管理密钥。校验通过仅证明内容与当前公钥匹配，发布时还要核对公钥归属。
 
+## 固定构建输入
+
+仅在受控构建机上更新依赖时，用 uv 运行 `sh deploy/release/lock_backends.sh`，审核两份锁文件和基础镜像摘要。Python 3.11 的 Linux amd64 镜像只接受哈希匹配的二进制包。构建工具使用 Syft 1.58、OSV-Scanner 2.8、Cosign 3.1 或另行验证的兼容版本。运行中的 Agent 不下载这些工具。
+
+按[离线公告库说明](https://google.github.io/osv-scanner/usage/offline-mode/)为批准的软件生态准备全新缓存，例如 `osv-scalibr/PyPI/all.zip`。设定快照版本和以 Unix 秒表示的采集、到期时间，执行一次以下命令。
+
+```sh
+export SMARTOPS_ADVISORY_CACHE=/secure/approved-osv
+python -m scripts.release_inventory freeze "$SMARTOPS_ADVISORY_CACHE" "$SNAPSHOT_VERSION" "$AS_OF_EPOCH" "$EXPIRES_EPOCH"
+```
+
+从独立渠道核准输出的摘要，在构建机设置 `SMARTOPS_ADVISORY_SHA256`。构建时禁止重新生成预期摘要。缺失、过期、撤回、额外或被修改的文件都会阻止打包。撤销时先移除发布配置中批准的旧摘要。
+
 ## 正式构建
 
 发布签名私钥必须保存在仓库外，并通过环境变量传入：
@@ -36,7 +49,7 @@ deploy/release/build_center_bundle.sh dist
 
 1. 构建或拉取 `linux/amd64` 镜像并检查架构。
 2. 按平台打入独立 Compose、配置模板、预检脚本、管理运行器及中英双语快速上手指南。
-3. 生成 `manifest.yaml`、`SHA256SUMS` 和基础 SPDX SBOM。
+3. 生成 `manifest.yaml`、`SHA256SUMS`、SPDX 镜像清单及 `inventory/` 下每个镜像的 CycloneDX 清单和公告核对报告。复核匹配项和缺少 PURL 等未覆盖内容。
 4. 使用 `SMARTOPS_RELEASE_SIGNING_KEY` 签名哈希清单，并把公钥放入包内。
 5. 生成自解压 `.run` 文件，并立即执行一次 `verify`。标准输出保留产物路径，标准错误输出整包 SHA-256 和文件名。通过独立可信渠道交付校验值，供客户在执行文件前核对。
 
@@ -47,10 +60,14 @@ deploy/release/build_center_bundle.sh dist
 
 ## 发布前检查
 
+由发布方通过独立 Cosign 密钥为最终的完整安装包签名，并提供相应的 Sigstore 签名文件。通过独立渠道取得可信脚本和公钥，单独分发可信的 Sigstore 根文件。先验证再运行安装包。安装包内置公钥只用于内部一致性校验。已签名部署在升级和回退时要求同一发布方签名。更换签名密钥前须单独规划信任迁移。
+
 ```bash
-./dist/smartops-cloud-linux-amd64-<version>.run verify --require-signed
-./dist/smartops-center-linux-amd64-<version>.run verify --require-signed
-pytest -q tests/test_release_bundles.py tests/test_repository_artifacts.py
+for platform in cloud center; do
+  installer="./dist/smartops-$platform-linux-amd64-$SMARTOPS_BUNDLE_VERSION.run"
+  sh deploy/release/verify_release.sh "$installer" /secure/cosign.pub "$installer.sigstore.json" /secure/trusted-root.json || exit 1
+done
+pytest -q tests/test_release_bundles.py tests/test_release_supply_chain.py tests/test_repository_artifacts.py
 python .agents/skills/smartops-development/scripts/check_agent_invariants.py
 ```
 

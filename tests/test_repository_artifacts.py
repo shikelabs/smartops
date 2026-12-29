@@ -327,14 +327,17 @@ def test_cloud_ai_credentials_are_injected_only_into_cloud_backend() -> None:
 def test_cloud_backend_image_installs_model_catalog_crypto_dependency() -> None:
     dockerfile = (ROOT / "cloud/backend/Dockerfile").read_text()
 
-    assert "cryptography" in dockerfile
+    assert "cryptography==" in (ROOT / "cloud/backend/requirements.lock").read_text()
+    assert "-r /app/cloud/backend/requirements.lock" in dockerfile
 
 
 def test_center_backend_image_installs_asset_import_spreadsheet_dependency() -> None:
     dockerfile = (ROOT / "center/backend/Dockerfile").read_text()
 
-    assert "openpyxl" in dockerfile
-    assert "python-multipart" in dockerfile
+    assert "-r /app/center/backend/requirements.lock" in dockerfile
+    lock = (ROOT / "center/backend/requirements.lock").read_text()
+    assert "openpyxl==" in lock
+    assert "python-multipart==" in lock
 
 
 def test_demo_install_uses_preloaded_images_and_keeps_datastores_internal() -> None:
@@ -953,16 +956,17 @@ def test_center_backend_image_installs_worker_dependencies() -> None:
     assert "COPY playbooks /app/playbooks" in dockerfile
     assert "COPY rules /app/rules" in dockerfile
     assert "pip install --timeout 120 --retries 10 --no-cache-dir" in dockerfile
-    assert "dramatiq[redis]" in dockerfile
-    assert "asyncssh" in dockerfile
-    assert "psycopg" in dockerfile
+    lock = (ROOT / "center/backend/requirements.lock").read_text()
+    assert "dramatiq[redis]==" in lock
+    assert "asyncssh==" in lock
+    assert "psycopg[binary]==" in lock
 
 
 def test_backend_images_use_retry_tolerant_pip_install() -> None:
     for dockerfile_path in ("center/backend/Dockerfile", "cloud/backend/Dockerfile"):
         dockerfile = (ROOT / dockerfile_path).read_text()
         assert "pip install --timeout 120 --retries 10 --no-cache-dir" in dockerfile
-        assert "psycopg" in dockerfile
+        assert "psycopg[binary]==" in (ROOT / dockerfile_path).with_name("requirements.lock").read_text()
 
 
 def test_backend_images_copy_all_database_migration_modules() -> None:
