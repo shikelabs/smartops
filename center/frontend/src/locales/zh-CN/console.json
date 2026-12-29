@@ -920,7 +920,7 @@
   "analysisChanged": "调查状态已变化，请刷新事件并核对证据、数据策略和任务状态。",
   "analysisInvalid": "暂无有效分析结果。请查看本地证据或检查 AI 服务。",
   "telegram": "Telegram",
-  "groupReminderIntro": "群里只发送事件和审批提醒。请登录控制台查看详情、处理事件或审批。",
+  "groupReminderIntro": "群里只发送新事件、风险升级、待审批和已验证恢复的提醒。请登录控制台查看详情和处理。",
   "noGroupNotifications": "尚未添加通知通道",
   "toggleChannel": "启用或暂停 {{v0}}",
   "channelPaused": "已暂停该通道的通知",

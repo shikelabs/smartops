@@ -77,6 +77,7 @@ def test_single_file_bundle_verifies_and_extracts_platform_payload(tmp_path: Pat
     assert metadata["version"] == "1.2.3-test"
     assert metadata["git_commit"] == "0123456789abcdef"
     assert metadata["signed"] is False
+    assert metadata.get("notification_contract") == ("wardfinch-outbox-v2" if platform == "center" else None)
 
 
 def test_cloud_and_center_bundles_contain_only_their_own_services(tmp_path: Path) -> None:
@@ -328,8 +329,12 @@ def test_installed_authenticator_uses_only_local_terminal_and_rollback_stays_com
     (root / "previous-release").write_text(str(previous))
     manifest = previous / "manifest.yaml"
     compatible = manifest.read_text()
-    for bad in (compatible.replace("authorization_contract: wardfinch-v1", ""),
-                compatible.replace(f"platform: {platform}", "platform: incorrect")):
+    incompatible = [compatible.replace("authorization_contract: wardfinch-v1", ""),
+                    compatible.replace(f"platform: {platform}", "platform: incorrect")]
+    if platform == "center":
+        # Older consumers treat pending approvals and recoveries as new incidents.
+        incompatible.append(compatible.replace("notification_contract: wardfinch-outbox-v2", ""))
+    for bad in incompatible:
         manifest.write_text(bad)
         trace.write_text("")
         result = subprocess.run([bundle, "rollback", *args], env=env, capture_output=True, text=True)

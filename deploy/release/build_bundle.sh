@@ -124,6 +124,9 @@ signed: $signed
 images:
 $(for image in $image_refs; do printf '  - %s\n' "$image"; done)
 EOF
+if [ "$platform" = center ]; then
+  printf '%s\n' 'notification_contract: wardfinch-outbox-v2' >> "$package_root/manifest.yaml"
+fi
 
 cat > "$package_root/sbom.spdx.json" <<EOF
 {

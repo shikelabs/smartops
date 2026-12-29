@@ -716,3 +716,59 @@ def test_approval_task_uses_current_stage_even_when_the_session_started_in_activ
         with pytest.raises(ValueError, match="takeover is disabled"):
             ApprovalAgent(session).run(task)
         assert session.scalar(select(ApprovalRequestModel)) is None
+
+
+@pytest.mark.parametrize("change", [None, "expired", "revoked", "evidence", "decided", "writes_off", "abandoned"])
+def test_agent_commits_approval_and_outbox_before_publish(monkeypatch, wardfinch_sessions, install_execution_license, change):
+    from datetime import timedelta
+    from center.backend.app.models import NotificationOutboxDelivery, NotificationOutboxEvent
+    from center.backend.app.schemas import IMChannelCreate
+    from center.backend.app.services.im_channels import IMChannelRepository
+    from center.backend.app.services.notification_outbox import dispatch_notification_outbox
+    from center.backend.app.worker.notifications import send_incident_notification
+
+    queued, sent = [], []
+    monkeypatch.setattr("center.backend.app.services.notification_outbox._enqueue_notification_delivery", queued.append)
+    monkeypatch.setattr("center.backend.app.im.webhook.send_webhook", lambda *_a, **_kw: pytest.fail("inline send"))
+    with wardfinch_sessions() as session:
+        install_execution_license(session)
+        channel = IMChannelRepository(session).create(IMChannelCreate(
+            channel_type="wecom", webhook_url="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=demo", locale="en-US",
+        ))
+        actor = _seed_approval_user(session)
+        task = _seed_approval_task(session, channel_id=channel.channel_id, actor_user_id=actor.id)
+        repo = AgentRuntimeRepository(session)
+        claim = repo.claim_task(task.task_id)
+        result = ApprovalAgent(session).run(claim)
+        assert result.state == "waiting_external" and not queued
+        delivery = session.scalars(select(NotificationOutboxDelivery)).one()
+        event = session.get(NotificationOutboxEvent, delivery.event_id)
+        assert event.approval_request_id == result.output_summary["approval_request_id"]
+        assert event.evidence_revision == 1
+        assert not dispatch_notification_outbox(session, datetime.now(timezone.utc), queued.append)
+        assert repo.defer_task(task.task_id, claim.lease_token, result.output_summary)
+        if change == "abandoned":
+            # Simulate a crash after committing the task, before the callback.
+            assert dispatch_notification_outbox(session, datetime.now(timezone.utc), queued.append) == [delivery.delivery_id]
+        else:
+            result.after_state_commit()
+        result.after_state_commit()
+        assert queued == [delivery.delivery_id]
+        approval = session.get(ApprovalRequestModel, event.approval_request_id)
+        if change == "expired":
+            approval.created_at -= timedelta(minutes=31)
+        elif change == "revoked":
+            actor.is_active = False
+        elif change == "evidence":
+            session.get(Incident, event.incident_id).evidence_revision += 1
+        elif change == "decided":
+            approval.status = "rejected"
+        elif change == "writes_off":
+            monkeypatch.setenv("SMARTOPS_REMOTE_WRITES_ENABLED", "0")
+        session.commit()
+    status = send_incident_notification(queued[0], session_factory=wardfinch_sessions,
+                                        adapter=lambda *args: sent.append(args[2]))["status"]
+    if change in (None, "abandoned"):
+        assert status == "delivered" and len(sent) == 1 and sent[0]["title"] == "WardFinch approval required"
+    else:
+        assert status == "superseded" and sent == []

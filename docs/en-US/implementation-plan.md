@@ -161,9 +161,11 @@ PostgreSQL 16, Redis and one loopback SSH fixture. Each host generated 100 sampl
 
 ### Group alert scope and acceptance
 
-- **Implemented.** Support DingTalk, WeCom, Lark / Feishu and Telegram. Configure email separately. Groups receive incident and approval reminders. Sign in to review evidence, request changes, decide or execute. QQ and personal WeChat, chat commands and the gateway are retired. Retain historical tables and encrypted settings. Check for legacy containers on upgrade.
+- **Implemented.** Support DingTalk, WeCom, Lark / Feishu and Telegram. Configure email separately. Groups receive new incidents, severity increases, pending approvals and verified recoveries. Sign in to review evidence, request changes, decide or execute. QQ and personal WeChat, chat commands and the gateway are retired. Retain historical tables and encrypted settings. Check for legacy containers on upgrade.
+- **Delivery.** Persist each reminder with its source record and publish to the existing `default` queue after commit. Deduplicate by incident, evidence revision, reason and destination, keeping separate approval requests distinct. Check approval expiry and authority before sending. Require administrator confirmation and current positive evidence for recovery. Keep the destination and language across up to four attempts. Receipts apply only to the claimed attempt. Providers may receive duplicates. Check the console for current status.
+- **Upgrade.** Migration `b219ac673f40` preserves existing deliveries with unknown revisions left empty. Administrators can check the last 30 sanitized results per channel under **Delivery history**. Downgrading the database is blocked once new records exist. Stop older workers before switching versions and retain a pre-migration backup.
 - **Acceptance.** Use separate test groups to verify delivery, pausing, retries and both languages. Check denied access, rejected signatures, rate limits, invalid addresses, expired tokens and duplicate delivery. Exclude raw evidence, hostnames, commands and credentials. Live provider acceptance remains pending.
-- **Future evaluation.** Prioritize grouping repeated reminders, recovery notices and visibility into delivery failures. Consider signed outbound webhooks for ticketing, then Slack, Teams or on-call escalation when customers need them. Keep approvals in the console.
+- **Future evaluation.** Consider signed outbound webhooks for ticketing, then Slack, Teams or on-call escalation when customers need them. Keep approvals in the console.
 
 ### Design acceptance
 

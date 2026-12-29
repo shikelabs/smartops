@@ -2,13 +2,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 from pathlib import Path
 from typing import Annotated, Any, Callable, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
-from sqlalchemy.orm import Session, sessionmaker
 
 from center.backend.app.agents.modes import effective_session_runtime_mode
 from center.backend.app.agents.repository import (
@@ -26,6 +24,7 @@ from center.backend.app.models import (
     ApprovalRequest as ApprovalRequestModel,
 )
 from center.backend.app.services.audit import record_audit
+from center.backend.app.services.notification_outbox import publish_approval_reminder
 
 Identifier = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")]
 
@@ -80,14 +79,10 @@ class ApprovalAgent:
         self,
         session: Any,
         *,
-        public_base_url: str | None = None,
         execution_risk_model: Any | None = None,
         task_enqueuer: Callable[[str], None] | None = None,
     ) -> None:
         self.session = session
-        self.public_base_url = public_base_url or os.getenv(
-            "SMARTOPS_PUBLIC_BASE_URL", "http://localhost:8000"
-        )
         self.execution_risk_model = execution_risk_model
         self.task_enqueuer = task_enqueuer
         self.tool_registry = ToolRegistry(session)
@@ -116,7 +111,6 @@ class ApprovalAgent:
                 object_refs=_approval_object_refs(output),
             ),
         )
-        self._bind = session.get_bind()
 
     def run(self, task: ClaimedAgentTask) -> AgentDispatchResult:
         if task.agent_type != "approval":
@@ -161,14 +155,10 @@ class ApprovalAgent:
         )
         output_summary = dict(result.output_summary)
         if output_summary.get("outcome") == "pending_approval":
-            approval_request_id = output_summary.get("approval_request_id")
+            approval_request_id = output_summary["approval_request_id"]
             return AgentDispatchResult.waiting_external(
                 output_summary,
-                after_state_commit=lambda: _deliver_approval_notifications(
-                    self._bind,
-                    approval_request_id,
-                    public_base_url=self.public_base_url,
-                ),
+                after_state_commit=lambda: publish_approval_reminder(self.session, approval_request_id),
             )
         _record_approval_audit(self.session, output_summary, task)
         return AgentDispatchResult.completed(output_summary)
@@ -341,90 +331,6 @@ def _extract_asset_ids(params: dict[str, Any]) -> list[str]:
     if isinstance(asset_ids, list):
         return [str(aid) for aid in asset_ids]
     return []
-
-
-def _deliver_approval_notifications(
-    bind: Any,
-    approval_request_id: str | None,
-    *,
-    public_base_url: str,
-) -> None:
-    if approval_request_id is None:
-        return
-    Session = sessionmaker(bind=bind, autoflush=False, expire_on_commit=False, future=True)
-    with Session() as session:
-        try:
-            _deliver_approval_notifications_impl(session, approval_request_id, public_base_url)
-        except Exception:
-            session.rollback()
-            record_audit(
-                session,
-                "im_notification_failed",
-                {
-                    "approval_request_id": approval_request_id,
-                    "error": "agent_notification_delivery_failed",
-                },
-                source="agent",
-                result="failed",
-                summary="审批 Agent 通知投递失败",
-            )
-            session.commit()
-
-
-def _deliver_approval_notifications_impl(
-    session: Session,
-    approval_request_id: str,
-    public_base_url: str,
-) -> None:
-    from center.backend.app.agents.interaction import InteractionAgent
-    from center.backend.app.im.webhook import send_webhook
-    from center.backend.app.services.im_channels import (
-        IMChannelRepository,
-        open_signing_secret,
-        open_webhook_url,
-    )
-
-    approval = session.get(ApprovalRequestModel, approval_request_id)
-    if approval is None:
-        return
-
-    channel_repo = IMChannelRepository(session)
-    channel = channel_repo.get(approval.channel_id)
-    if channel is None or not channel.enabled:
-        return
-    message = InteractionAgent.reminder(
-        "approval", locale=channel.locale, risk_level=approval.risk_level, public_base_url=public_base_url,
-    )
-    try:
-        send_webhook(
-            channel.channel_type,
-            open_webhook_url(channel.webhook_url_encrypted),
-            message,
-            signing_secret=open_signing_secret(channel.signing_secret_encrypted),
-        )
-        record_audit(
-            session,
-            "im_notification_sent",
-            {
-                "channel_id": channel.channel_id,
-                "channel_type": channel.channel_type,
-                "title": message["title"],
-            },
-            source="agent",
-        )
-    except Exception as exc:
-        record_audit(
-            session,
-            "im_notification_failed",
-            {
-                "channel_id": channel.channel_id,
-                "channel_type": channel.channel_type,
-                "error_type": type(exc).__name__,
-            },
-            source="agent",
-            result="failed",
-        )
-    session.commit()
 
 
 def _record_approval_audit(

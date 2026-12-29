@@ -452,12 +452,37 @@ async function test(browser, service) {
         await language(lang);
         await page.waitForTimeout(300);
         await snapshot('notifications' + (lang === 'zh-CN' ? '-zh' : ''));
-        for (const width of [360, 390, 768, 1440]) {
+        const historyName = lang === 'zh-CN' ? '投递记录' : 'Delivery history';
+        const history = page.locator('.reminder-row').filter({ hasText: 'im_1' }).getByRole('button', { name: historyName });
+        assert.equal(await history.count(), 1);
+        if (lang === 'zh-CN') {
+          await deny('/api/im/channels/im_1/deliveries', 503, 'private-queue-diagnostic');
+          await history.click();
+          await visible('无法加载投递记录');
+          assert(!(await page.locator('body').innerText()).includes('private-queue-diagnostic'));
+          await page.getByRole('dialog').getByRole('button', { name: '刷新' }).click();
+        } else {
+          await history.click();
+        }
+        await visible(lang === 'zh-CN' ? '已验证恢复' : 'Verified recovery');
+        await visible(lang === 'zh-CN' ? '队列暂不可用' : 'Queue unavailable');
+        await visible(lang === 'zh-CN' ? '尝试 4 次' : 'Attempts 4');
+        assert.equal(await page.locator('.delivery-history li').count(), 4);
+        for (const width of [360, 390, 768, 1080, 1440]) {
           await page.setViewportSize({ width, height: 970 });
           await page.waitForTimeout(160);
           await noOverflow();
+          assert(await page.locator('.delivery-history').evaluate(node => node.scrollWidth <= node.clientWidth + 1));
           assert(await page.locator('.reminder-row').count() === 4);
         }
+        await snapshot('deliveries' + (lang === 'zh-CN' ? '-zh' : ''));
+        await page.keyboard.press('Escape');
+        await page.getByRole('dialog').waitFor({ state: 'hidden' });
+        await telegram.getByRole('button', { name: historyName }).click();
+        await visible(lang === 'zh-CN' ? '暂无投递记录' : 'No deliveries yet');
+        assert.equal(await page.locator('.delivery-history li').count(), 0);
+        await page.keyboard.press('Escape');
+        await page.getByRole('dialog').waitFor({ state: 'hidden' });
       }
       await page.getByRole('tab', { name: 'Email', exact: true }).click();
       await page.getByRole('combobox', { name: 'Delivery language for Weekly report' }).press('Enter');
@@ -709,7 +734,8 @@ async function test(browser, service) {
       assert.equal(await page.getByRole('button', { name: 'Review', exact: true }).count(), 0);
       await page.getByRole('menuitem', { name: 'Settings', exact: true }).click();
       await page.waitForTimeout(350);
-      for (const name of ['Messaging', 'Notifications', 'Users', 'Configuration', 'Agent runtime'])
+      assert.equal(await page.getByRole('button', { name: 'Delivery history' }).count(), 0);
+      for (const name of ['Messaging', 'Notifications', 'Group alerts', 'Users', 'Configuration', 'Agent runtime'])
         assert.equal(await page.getByRole('tab', { name, exact: true }).count(), 0);
     }
     const subjects =

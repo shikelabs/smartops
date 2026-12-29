@@ -341,3 +341,150 @@ def test_incident_risk_uses_the_saved_channel_language(locale, risk):
     message = InteractionAgent.reminder("incident", risk_level="high", locale=locale)
     text = build_webhook_payload("wecom", message)["text"]["content"]
     assert risk in text
+
+
+def test_same_reason_scope_and_revision_share_one_notification_even_across_runs(delivery_store):
+    from center.backend.app.models import NotificationOutboxEvent
+
+    client, factory = delivery_store
+    channel = client.post("/api/im/channels", json={
+        "channel_type": "wecom", "webhook_url": "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=demo",
+    }).json()
+    args = {"incident_id": "retry", "event_kind": "new", "severity": "high"}
+    with factory() as session:
+        incident = Incident(incident_id="retry", title="private", severity="high", status="open", asset_ids=[])
+        session.add_all([incident, CollectionRun(run_id="r1", job_id="j", status="success"),
+                         CollectionRun(run_id="r2", job_id="j", status="success")])
+        session.commit()
+        [first] = create_incident_notification_event(session, source_run_id="r1", **args)
+        session.commit()
+    second = client.post("/api/im/channels", json={
+        "channel_type": "dingtalk", "webhook_url": "https://oapi.dingtalk.com/robot/send?access_token=demo",
+    }).json()
+    with factory() as session:
+        assert create_incident_notification_event(session, source_run_id="r2", **args) == [first]
+        assert session.get(NotificationOutboxDelivery, first).channel_id == channel["channel_id"]
+        assert session.scalars(select(NotificationOutboxEvent)).one().source_run_id == "r1"
+        session.get(Incident, "retry").evidence_revision = 2
+        session.flush()
+        fresh = create_incident_notification_event(session, source_run_id="r2", **args)
+        assert len(fresh) == 2 and first not in fresh
+        assert {session.get(NotificationOutboxDelivery, key).channel_id for key in fresh} == {
+            channel["channel_id"], second["channel_id"],
+        }
+        session.rollback()
+        assert [first] == list(session.scalars(select(NotificationOutboxDelivery.delivery_id)))
+
+
+def test_channel_delivery_history_is_bounded_admin_only_and_sanitized(delivery_store, login_center, monkeypatch):
+    from center.backend.app.models import NotificationOutboxEvent
+
+    client, factory = delivery_store
+    login_center(client)
+    saved = client.post("/api/im/channels", json={
+        "channel_type": "wecom", "webhook_url": "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=private",
+    }).json()
+    url = f"/api/im/channels/{saved['channel_id']}/deliveries"
+    operator = TestClient(app)
+    login_center(operator, "operator")
+    assert TestClient(app).get(url).status_code == 401
+    assert operator.get(url).status_code == 403
+    assert client.get("/api/im/channels/missing/deliveries").status_code == 404
+    assert client.get(url).json()["items"] == []
+    with factory() as session:
+        session.add(Incident(incident_id="private", title="private host", severity="high", status="open", asset_ids=[]))
+        session.add_all(CollectionRun(run_id=f"r{n}", job_id="j", status="success") for n in range(36))
+        session.flush()
+        for n in range(36):
+            session.add(NotificationOutboxEvent(event_id=f"evt_{n}", incident_id="private", source_run_id=f"r{n}",
+                                                event_kind="new", severity="high"))
+        session.flush()
+        session.add_all(NotificationOutboxDelivery(
+            delivery_id=f"del_{n}", event_id=f"evt_{n}", channel_id=saved["channel_id"],
+            status="failed", last_error_type="private provider response", attempts=4,
+        ) for n in range(36))
+        session.commit()
+    response = client.get(url)
+    assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+    items = response.json()["items"]
+    assert len(items) == 30
+    assert all(set(item) == {"kind", "status", "attempts", "error", "created_at", "updated_at", "locale"} for item in items)
+    assert all(item["error"] == "provider_error" and item["attempts"] == 4 for item in items)
+    assert "private" not in response.text and "webhook" not in response.text
+
+
+def test_publish_outage_is_visible_and_recovers_without_new_events(delivery_store, login_center):
+    from datetime import datetime, timezone
+    from center.backend.app.services.notification_outbox import publish_notification_deliveries, dispatch_notification_outbox
+
+    client, factory = delivery_store
+    login_center(client)
+    channel = client.post("/api/im/channels", json={
+        "channel_type": "feishu", "webhook_url": "https://open.feishu.cn/open-apis/bot/v2/hook/demo",
+    }).json()
+    url = f"/api/im/channels/{channel['channel_id']}/deliveries"
+    with factory() as session:
+        session.add(Incident(incident_id="safe", title="hidden", severity="high", status="open", asset_ids=[]))
+        session.add(CollectionRun(run_id="r", job_id="j", status="success"))
+        session.commit()
+        [key] = create_incident_notification_event(session, incident_id="safe", source_run_id="r",
+                                                   event_kind="new", severity="high")
+        session.commit()
+        def offline(_):
+            raise ConnectionError("private broker endpoint")
+        assert publish_notification_deliveries(session, [key], publish=offline) == []
+    [item] = client.get(url).json()["items"]
+    assert item["status"] == "pending" and item["error"] == "queue_unavailable" and item["attempts"] == 0
+    sent = []
+    with factory() as session:
+        assert dispatch_notification_outbox(session, datetime.now(timezone.utc), sent.append) == [key]
+        assert dispatch_notification_outbox(session, datetime.now(timezone.utc), sent.append) == []
+    assert sent == [key]
+    [item] = client.get(url).json()["items"]
+    assert item["status"] == "queued" and item["error"] is None
+
+
+@pytest.mark.parametrize("late_error", [False, True])
+@pytest.mark.parametrize("replacement_finished", [False, True])
+def test_stale_notification_claim_cannot_overwrite_a_newer_attempt(delivery_store, late_error, replacement_finished):
+    from datetime import datetime, timedelta, timezone
+    from center.backend.app.services.notification_outbox import dispatch_notification_outbox
+
+    client, factory = delivery_store
+    client.post("/api/im/channels", json={
+        "channel_type": "wecom", "webhook_url": "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=demo",
+    })
+    with factory() as session:
+        session.add(Incident(incident_id="late", title="hidden", severity="high", status="open", asset_ids=[]))
+        session.add(CollectionRun(run_id="r", job_id="j", status="success"))
+        session.commit()
+        [key] = create_incident_notification_event(session, incident_id="late", source_run_id="r", event_kind="new",
+                                                   severity="high")
+        session.commit()
+
+    next_results = []
+    def delayed(*_):
+        with factory() as another:
+            assert dispatch_notification_outbox(another, datetime.now(timezone.utc) + timedelta(minutes=5),
+                                                lambda _: None) == [key]
+            if not replacement_finished:
+                # Deliver the first receipt while the replacement worker holds the claim.
+                row = another.get(NotificationOutboxDelivery, key)
+                row.status = "sending"
+                row.attempts = 2
+                another.commit()
+        if replacement_finished:
+            next_results.append(send_incident_notification(key, session_factory=factory, adapter=lambda *_: None))
+        if late_error:
+            raise TimeoutError("late response")
+
+    assert send_incident_notification(key, session_factory=factory, adapter=delayed)["status"] == "ignored"
+    with factory() as session:
+        row = session.get(NotificationOutboxDelivery, key)
+        assert row.attempts == 2
+        assert row.status == ("delivered" if replacement_finished else "sending")
+        assert [r["status"] for r in next_results] == (["delivered"] if replacement_finished else [])
+        receipts = session.scalars(select(SystemAuditLog.event_type).where(
+            SystemAuditLog.event_type.in_(["incident_notification_sent", "incident_notification_failed"])
+        )).all()
+        assert receipts == (["incident_notification_sent"] if replacement_finished else [])

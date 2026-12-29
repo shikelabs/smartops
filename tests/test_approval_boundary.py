@@ -23,7 +23,7 @@ def console(monkeypatch, install_execution_license, active_agent_stage):
                              asset_ids=["target"]))
         session.flush()
         _seed_actionable_analysis(session, "incident", "nginx_reload", revision=1)
-    monkeypatch.setattr(main, "deliver_im_notification", lambda *_: None)
+    monkeypatch.setattr(main, "send_webhook", lambda *_a, **_kw: pytest.fail("unexpected inline send"))
     try:
         yield client, factory
     finally:

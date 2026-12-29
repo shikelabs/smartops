@@ -367,6 +367,12 @@ case "$command_name" in
         "The previous release is incompatible with this platform or its sign-in and approval checks. Services are still running." >&2
       exit 1
     fi
+    if [ "$platform" = center ] &&
+       [ "$(manifest_value_from "$previous/manifest.yaml" notification_contract)" != "wardfinch-outbox-v2" ]; then
+      wardfinch_message "上一版本无法识别审批和恢复通知。服务未停止，请按迁移前的备份方案恢复。" \
+        "The previous Center release is incompatible with approval and recovery notifications. Services are still running. Use the pre-migration recovery plan." >&2
+      exit 1
+    fi
     if [ "$(dirname "$previous")" != "$releases" ] || ! verify_local_release "$previous"; then
       wardfinch_message "上一版本完整性校验失败，当前服务未停止。" "Previous release integrity check failed. Services are still running." >&2
       exit 1

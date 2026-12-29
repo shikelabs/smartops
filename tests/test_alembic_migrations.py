@@ -933,3 +933,40 @@ def test_risk_review_migration_preserves_preexisting_incident_state(tmp_path):
     with engine.connect() as conn:
         assert "incident_risk_reviews" not in inspect(conn).get_table_names()
         assert conn.scalar(text("SELECT evidence_revision FROM incidents")) == 3
+
+
+def test_revision_bound_reminders_preserve_legacy_deliveries_and_refuse_lossy_downgrade(tmp_path):
+    from sqlalchemy.orm import Session
+    from center.backend.app.models import CollectionRun, IMChannel, Incident, NotificationOutboxDelivery
+
+    url = f"sqlite+pysqlite:///{tmp_path / 'reminders.db'}"
+    _upgrade_center_revision(url, "f30ec254d80a")
+    engine = create_engine(url)
+    with Session(engine) as session:
+        session.add_all([
+            Incident(incident_id="inc", title="legacy", status="open", severity="medium", asset_ids=[]),
+            CollectionRun(run_id="run", job_id="j", status="success"),
+            IMChannel(channel_id="channel", channel_type="wecom", locale="en-US", enabled=True,
+                      webhook_url_encrypted="sealed"),
+        ])
+        session.flush()
+        session.execute(text("""INSERT INTO notification_outbox_events
+            (event_id, incident_id, source_run_id, event_kind, severity, created_at)
+            VALUES ('old','inc','run','new','medium',CURRENT_TIMESTAMP)"""))
+        session.add(NotificationOutboxDelivery(delivery_id="d", event_id="old", channel_id="channel",
+                                               locale="en-US", attempts=2, status="retryable"))
+        session.commit()
+    _upgrade("center", url)
+    with engine.begin() as connection:
+        assert not connection.execute(text("PRAGMA foreign_key_check")).all()
+        row = connection.execute(text("""SELECT evidence_revision, approval_request_id, source_run_id, status, locale, attempts
+            FROM notification_outbox_events JOIN notification_outbox_deliveries USING(event_id)""")).one()
+        assert tuple(row) == (None, None, "run", "retryable", "en-US", 2)
+    _downgrade_center_revision(url, "f30ec254d80a")
+    _upgrade("center", url)
+    with engine.begin() as connection:
+        assert not connection.execute(text("PRAGMA foreign_key_check")).all()
+        connection.execute(text("UPDATE notification_outbox_events SET evidence_revision=1"))
+    with pytest.raises(RuntimeError, match="notification"):
+        _downgrade_center_revision(url, "f30ec254d80a")
+    engine.dispose()

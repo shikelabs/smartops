@@ -220,6 +220,17 @@ async function mockServices(page, service) {
       errors.push('Retired direct messaging request');
       return route.abort();
     }
+    if (req.method() === 'GET' && /^\/api\/im\/channels\/im_\d+\/deliveries$/.test(pn)) {
+      const items = [
+        ['recovery', 'delivered', 1, null],
+        ['approval', 'superseded', 1, 'superseded'],
+        ['severity_upgrade', 'pending', 0, 'queue_unavailable'],
+        ['new', 'failed', 4, 'provider_error'],
+      ].map(([kind, status, attempts, error]) => ({
+        kind, status, attempts, error, created_at: now, updated_at: now, locale: 'en-US',
+      }));
+      return route.fulfill({ json: { items: pn.includes('im_1') ? items : [] } });
+    }
     if (req.method() === 'POST' && pn === '/api/im/channels') {
       const fields = req.postDataJSON();
       assert.deepEqual(Object.keys(fields).sort(), ['channel_type', 'enabled', 'locale', 'telegram_bot_token', 'telegram_chat_id']);

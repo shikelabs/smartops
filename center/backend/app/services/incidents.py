@@ -20,6 +20,7 @@ from center.backend.app.models import AIAnalysisRecord, ActionRun, ApprovalReque
 from center.backend.app.schemas import ApprovalRequestCreate
 from center.backend.app.services.auth_log_windows import authentication_target_is_current
 from center.backend.app.services.audit import record_audit as record_structured_audit
+from center.backend.app.services.notification_outbox import create_approval_reminder, publish_notification_deliveries
 from center.backend.app.services.smtp_notifications import enqueue_policy_email
 from center.backend.app.services.risk_policies import active_policy_snapshot
 from center.backend.app.services.login_investigation import review_for_evidence
@@ -152,7 +153,7 @@ class ApprovalRepository:
         agent_task_id: str | None = None,
         commit: bool = True,
     ) -> ApprovalRequest:
-        # Console and IM requests freeze server-owned facts at creation.
+        # Console and Agent requests freeze server-owned facts at creation.
         try:
             assert_no_secret_material(payload.params, path="approval.params")
             assert_no_secret_material(payload.action_snapshot, path="approval.snapshot")
@@ -217,11 +218,15 @@ class ApprovalRepository:
             ),
             idempotency_key=f"pending_approval:{approval_request_id}",
         )
+        deliveries = create_approval_reminder(self.session, incident, approval) if incident else []
         if not commit:
             self.session.flush()
             return approval
         self.session.commit()
         self.session.refresh(approval)
+        # The Agent publishes after its task has entered waiting_external.
+        if deliveries and not agent_task_id:
+            publish_notification_deliveries(self.session, deliveries)
         return approval
 
     def require_execution_license(self) -> None:

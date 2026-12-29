@@ -619,18 +619,17 @@ class DirectIMOutboundDelivery(Base):
 class NotificationOutboxEvent(Base):
     __tablename__ = "notification_outbox_events"
     __table_args__ = (
-        UniqueConstraint(
-            "incident_id",
-            "source_run_id",
-            "event_kind",
-            "severity",
-            name="uq_notification_outbox_event_identity",
-        ),
+        UniqueConstraint("approval_request_id", name="uq_notification_approval"),
+        Index("ix_notification_source_run", "source_run_id"),
     )
 
     event_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     incident_id: Mapped[str] = mapped_column(String(64), ForeignKey("incidents.incident_id"), nullable=False)
-    source_run_id: Mapped[str] = mapped_column(String(64), ForeignKey("collection_runs.run_id"), nullable=False)
+    source_run_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("collection_runs.run_id"))
+    evidence_revision: Mapped[int | None] = mapped_column(Integer)
+    approval_request_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("approval_requests.approval_request_id", name="fk_notification_approval"),
+    )
     event_kind: Mapped[str] = mapped_column(String(32), nullable=False)
     severity: Mapped[str] = mapped_column(String(32), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow, nullable=False)
@@ -642,6 +641,7 @@ class NotificationOutboxDelivery(Base):
     __table_args__ = (
         UniqueConstraint("event_id", "channel_id", name="uq_notification_outbox_delivery_event_channel"),
         Index("ix_notification_outbox_deliveries_status_updated", "status", "updated_at"),
+        Index("ix_notification_channel_created", "channel_id", "created_at"),
     )
 
     delivery_id: Mapped[str] = mapped_column(String(64), primary_key=True)

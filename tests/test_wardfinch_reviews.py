@@ -280,3 +280,60 @@ def test_review_prevents_new_prebuilt_approvals_after_verified_resolution(review
             ApprovalRepository(session).create(
                 "apr_stale", incident.incident_id, ApprovalRequestCreate(**args, action_snapshot=snapshot.model_dump())
             )
+
+
+@pytest.mark.parametrize("delay", ["none", "recurrence", "source_disabled", "uncertain", "invalid_evidence"])
+def test_verified_recovery_uses_one_durable_reminder_only_while_current(reviews, tmp_path, monkeypatch, delay):
+    from center.backend.app.models import NotificationOutboxDelivery, NotificationOutboxEvent, LogEvent
+    from center.backend.app.worker.notifications import send_incident_notification
+
+    admin, _, url, factory = reviews
+    queued, sent = [], []
+    monkeypatch.setattr("center.backend.app.services.notification_outbox._enqueue_notification_delivery", queued.append)
+    channel = admin.post("/api/im/channels", json={
+        "channel_type": "wecom", "locale": "en-US", "webhook_url": "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=demo",
+    }).json()
+    prior = _progress(admin, url)
+    assert not queued
+    assert _decide(admin, url, prior, "resolved", "verified", verification_run_id="run1").status_code == 409
+    _check(factory, tmp_path, "confirmed", "active\nSMARTOPS_EXIT_CODE=0")
+    assert not queued
+    if delay == "invalid_evidence":
+        with factory() as session:
+            session.scalar(select(LogEvent).where(LogEvent.collection_run_id == "confirmed")).fingerprint = "f" * 64
+            session.commit()
+        assert _decide(admin, url, prior, "resolved", "verified", verification_run_id="confirmed").status_code == 409
+        assert not queued
+        return
+    if delay == "uncertain":
+        with factory() as session:
+            incident = session.scalar(select(Incident))
+            session.add(ApprovalRequest(approval_request_id="review", incident_id=incident.incident_id,
+                                        channel_id="console", approval_group="ops", risk_level="R1", status="approved"))
+            session.add(ActionRun(action_run_id="uncertain", approval_request_id="review", status="uncertain"))
+            session.commit()
+        assert _decide(admin, url, prior, "resolved", "verified", verification_run_id="confirmed").status_code == 409
+        assert not queued
+        return
+    assert _decide(admin, url, prior, "resolved", "verified", verification_run_id="confirmed").status_code == 201
+    assert _decide(admin, url, prior, "resolved", "verified", verification_run_id="confirmed").status_code == 409
+    [delivery] = queued
+    with factory() as session:
+        row = session.get(NotificationOutboxDelivery, delivery)
+        assert row.channel_id == channel["channel_id"]
+        event = session.get(NotificationOutboxEvent, row.event_id)
+        assert event.event_kind == "recovery" and event.source_run_id == "confirmed"
+        assert event.evidence_revision == 1
+    if delay == "recurrence":
+        _check(factory, tmp_path, "another")
+    if delay == "source_disabled":
+        with factory() as session:
+            session.get(CollectionJob, "web").enabled = False
+            session.commit()
+    result = send_incident_notification(delivery, session_factory=factory, adapter=lambda *args: sent.append(args[2]))
+    if delay == "none":
+        assert result["status"] == "delivered"
+        assert sent[0]["title"] == "WardFinch recovery verified" and "edge" not in str(sent)
+    else:
+        assert result["status"] == "superseded" and not sent
+    assert send_incident_notification(delivery, session_factory=factory, adapter=lambda *a: pytest.fail())["status"] == "ignored"

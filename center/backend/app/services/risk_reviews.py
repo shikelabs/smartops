@@ -1,4 +1,4 @@
-"""Human review of local incidents. No dispatch, host access or notification suppression."""
+"""Human risk decisions and verified recovery reminders. No host access or action dispatch."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
@@ -8,6 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from aiops_common.crypto import sha256_hex
 from aiops_common.rules import default_rules
 from center.backend.app.collector.templates import default_collection_templates
 from center.backend.app.license.guard_client import GuardClient
@@ -18,6 +19,7 @@ from center.backend.app.services.auth_log_windows import authentication_target_i
 from center.backend.app.services.audit import record_audit
 from center.backend.app.services.baseline_scope import target_id
 from center.backend.app.services.log_evidence import as_rule_event
+from center.backend.app.services.notification_outbox import create_recovery_reminder, publish_notification_deliveries
 
 if TYPE_CHECKING:
     from center.backend.app.schemas import RiskReviewDecision
@@ -141,9 +143,10 @@ def _verification_run(
     events = list(session.scalars(select(LogEvent).where(
         LogEvent.asset_id == latest.asset_id, LogEvent.collection_run_id == run.run_id,
         LogEvent.source_type.in_(rule.source_types),
-    )))
+    ).execution_options(populate_existing=True)))
     if not events or any(
-        rule.predicate(as_rule_event(row)) or not since < _utc(row.timestamp) <= now for row in events
+        row.fingerprint != sha256_hex(f"{row.asset_id}:{row.source_type}:{row.message}")
+        or rule.predicate(as_rule_event(row)) or not since < _utc(row.timestamp) <= now for row in events
     ):
         return None
     lines = [row.message.strip().lower() for row in events]
@@ -157,6 +160,37 @@ def _verification_run(
     else:
         valid = "valid configuration" in lines
     return run.run_id if valid else None
+
+
+def _unverified_actions(session: Session, incident_id: str) -> bool:
+    return bool(session.scalar(select(ActionRun.action_run_id).join(
+        ApprovalRequest, ApprovalRequest.approval_request_id == ActionRun.approval_request_id
+    ).where(ApprovalRequest.incident_id == incident_id, ActionRun.status.in_(
+        ("running", "uncertain", "queued")
+    )).limit(1)))
+
+
+def recovery_is_current(session: Session, incident: Incident, run_id: str | None) -> bool:
+    """A queued reminder cannot outlive a reviewed, independently verified recovery."""
+    if (not run_id or incident.status != "resolved" or not incident.resolved_at
+            or not GuardClient().check_persisted_feature(session, "collection")
+            or not isinstance(incident.evidence, dict) or len(incident.asset_ids or []) != 1
+            or incident.evidence.get("rule_id") not in VERIFIABLE_RULES):
+        return False
+    last = list(session.scalars(select(IncidentRiskReview).where(
+        IncidentRiskReview.incident_id == incident.incident_id,
+    ).order_by(IncidentRiskReview.version.desc()).limit(2)))
+    if len(last) != 2:
+        return False
+    resolved, prior = last
+    if (resolved.state != "resolved" or resolved.reason != "verified" or resolved.verification_run_id != run_id
+            or prior.state != "verifying" or prior.target_id != resolved.target_id
+            or any(item.rule_id != incident.evidence["rule_id"] or item.asset_id != incident.asset_ids[0]
+                   or item.evidence_revision != incident.evidence_revision for item in last)
+            or _unverified_actions(session, incident.incident_id)):
+        return False
+    scope = _scope(session, incident, resolved)
+    return bool(scope and _verification_run(session, scope[0], prior, review_time()) == run_id)
 
 
 def _entry(row: IncidentRiskReview) -> dict[str, Any]:
@@ -186,12 +220,7 @@ def _context(session: Session, incident: Incident, now: datetime) -> tuple[dict[
     verification = None
     if "resolved" in choices and latest and scope:
         verification = _verification_run(session, scope[0], latest, now)
-        active = session.scalar(select(ActionRun.action_run_id).join(
-            ApprovalRequest, ApprovalRequest.approval_request_id == ActionRun.approval_request_id
-        ).where(ApprovalRequest.incident_id == incident.incident_id, ActionRun.status.in_(
-            ("running", "uncertain", "queued")
-        )).limit(1))
-        if not verification or active:
+        if not verification or _unverified_actions(session, incident.incident_id):
             choices.remove("resolved")
             verification = None
     return {
@@ -235,9 +264,14 @@ def record_decision(
         source="console", object_type="incident", object_id=incident_id,
         result="success", summary="管理员已记录事件风险复核",
     )
+    deliveries = []
     try:
+        if decision.state == "resolved":
+            deliveries = create_recovery_reminder(session, incident, decision.verification_run_id)
         session.commit()
     except IntegrityError as exc:
         session.rollback()
         raise ReviewConflict from exc
+    if deliveries:
+        publish_notification_deliveries(session, deliveries)
     return _entry(row)

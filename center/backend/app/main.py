@@ -300,34 +300,6 @@ def get_responses_relay_transport() -> ResponsesRelayTransport:
     return default_responses_relay_transport
 
 
-def deliver_im_notification(session: Session, channel_id: str, message: dict[str, str]) -> None:
-    channel = IMChannelRepository(session).get(channel_id)
-    if channel is None or not channel.enabled:
-        return
-    try:
-        send_webhook(
-            channel.channel_type,
-            open_webhook_url(channel.webhook_url_encrypted),
-            message,
-            signing_secret=open_signing_secret(channel.signing_secret_encrypted),
-        )
-        record_audit(
-            session,
-            "im_notification_sent",
-            {"channel_id": channel.channel_id, "channel_type": channel.channel_type, "title": message["title"]},
-            source="im",
-        )
-    except (IMWebhookError, ValueError) as exc:
-        record_audit(
-            session,
-            "im_notification_failed",
-            {"channel_id": channel.channel_id, "channel_type": channel.channel_type, "error_type": type(exc).__name__},
-            source="im",
-            result="failed",
-        )
-    session.commit()
-
-
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok", "service": "center"}
@@ -1076,6 +1048,20 @@ def set_im_channel_enabled(
                      {"channel_id": channel_id, "enabled": payload.enabled}, source="im")
         session.commit()
     return im_channel_to_dict(channel)
+
+
+@app.get("/api/im/channels/{channel_id}/deliveries")
+def list_group_deliveries(
+    channel_id: str, request: Request, response: Response, session: Session = Depends(get_session),
+) -> dict[str, list[dict[str, Any]]]:
+    from center.backend.app.services.notification_outbox import delivery_history
+
+    if current_user(request, session).role != "system_admin":
+        raise HTTPException(status_code=403, detail="仅系统管理员可以查看通知投递记录。")
+    if not IMChannelRepository(session).get(channel_id):
+        raise HTTPException(status_code=404, detail="未找到通知通道。")
+    response.headers["Cache-Control"] = "no-store"
+    return {"items": delivery_history(session, channel_id)}
 
 
 @app.post("/api/im/channels/{channel_id}/test")
@@ -1912,13 +1898,6 @@ def create_approval_request(
         )
     except ApprovalEligibilityError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-    channel = IMChannelRepository(session).get(payload.channel_id)
-    locale = channel.locale if channel else "zh-CN"
-    deliver_im_notification(
-        session,
-        payload.channel_id,
-        InteractionAgent.reminder("approval", locale=locale, risk_level=payload.risk_level),
-    )
     return approval_to_dict(approval)
 
 

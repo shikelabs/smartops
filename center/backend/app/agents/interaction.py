@@ -12,6 +12,7 @@ from center.backend.app.agents.runtime import AgentDispatchResult
 _TITLES = {
     "incident": ("玄雀 WardFinch 事件提醒", "WardFinch Incident"),
     "approval": ("玄雀 WardFinch 待审批提醒", "WardFinch approval required"),
+    "recovery": ("玄雀 WardFinch 已验证恢复", "WardFinch recovery verified"),
     "test": ("玄雀 WardFinch 通知接入测试", "WardFinch notification test"),
 }
 _RISKS = frozenset(("R0", "R1", "R2", "R3", "R4", "critical", "high", "medium", "low", "warning", "info"))
@@ -36,7 +37,7 @@ class InteractionAgent:
 
     @staticmethod
     def reminder(
-        kind: Literal["incident", "approval", "test"], *, locale: str, risk_level: str = "",
+        kind: Literal["incident", "approval", "recovery", "test"], *, locale: str, risk_level: str = "",
         public_base_url: str | None = None,
     ) -> dict[str, str]:
         base = os.getenv("SMARTOPS_PUBLIC_BASE_URL", "") if public_base_url is None else public_base_url

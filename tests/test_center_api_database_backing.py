@@ -1339,6 +1339,9 @@ def test_retired_chat_cannot_request_or_decide_an_approval() -> None:
 
 
 def test_approval_request_sends_im_notification_with_console_link(monkeypatch, login_center, active_agent_stage) -> None:
+    from center.backend.app.models import NotificationOutboxEvent, NotificationOutboxDelivery
+    from center.backend.app.worker.notifications import send_incident_notification
+
     engine, session_factory = create_sqlite_memory_session_factory()
     initialize_database(engine)
     notifications: list[dict[str, Any]] = []
@@ -1347,11 +1350,19 @@ def test_approval_request_sends_im_notification_with_console_link(monkeypatch, l
         with session_factory() as session:
             yield session
 
-    def fake_deliver_im_notification(session: Session, channel_id: str, message: dict[str, str]) -> None:
-        notifications.append({"channel_id": channel_id, "message": message})
+    published = []
+    def capture_delivery(delivery_id: str) -> None:
+        with session_factory() as db:
+            row = db.get(NotificationOutboxDelivery, delivery_id)
+            event = db.get(NotificationOutboxEvent, row.event_id)
+            assert event.event_kind == "approval" and event.evidence_revision == 1
+            assert event.source_run_id is None and event.approval_request_id
+            assert row.status == "pending"
+        published.append(delivery_id)
 
     monkeypatch.setenv("SMARTOPS_PUBLIC_BASE_URL", "https://center.example.test")
-    monkeypatch.setattr(center_main, "deliver_im_notification", fake_deliver_im_notification, raising=False)
+    monkeypatch.setattr("center.backend.app.services.notification_outbox._enqueue_notification_delivery", capture_delivery)
+    monkeypatch.setattr(center_main, "send_webhook", lambda *_a, **_kw: pytest.fail("inline send"))
     app.dependency_overrides[get_session] = override_session
     _install_active_license(session_factory)
 
@@ -1386,6 +1397,13 @@ def test_approval_request_sends_im_notification_with_console_link(monkeypatch, l
 
         assert approval_response.status_code == 201
         assert "public_approval_token" not in approval_response.json()
+        [delivery] = published
+        assert notifications == []
+        def adapter(kind, destination, message, secret):
+            assert kind == "dingtalk"
+            notifications.append({"channel_id": channel_id, "message": message})
+        assert send_incident_notification(delivery, session_factory=session_factory, adapter=adapter)["status"] == "delivered"
+        assert send_incident_notification(delivery, session_factory=session_factory, adapter=adapter)["status"] == "ignored"
         assert notifications == [
             {
                 "channel_id": channel_id,

@@ -920,7 +920,7 @@
   "analysisChanged": "The investigation changed. Refresh the incident and check its evidence, data policy and task status.",
   "analysisInvalid": "No valid analysis is available. Review the local evidence or check the AI service.",
   "telegram": "Telegram",
-  "groupReminderIntro": "Groups receive incident and approval reminders. Sign in to the console to review details and take action.",
+  "groupReminderIntro": "Groups receive alerts for new incidents, severity increases, pending approvals and verified recoveries. Sign in to the console to review and act.",
   "noGroupNotifications": "No notification channels yet",
   "toggleChannel": "Enable or pause {{v0}}",
   "channelPaused": "Notifications paused for this channel",

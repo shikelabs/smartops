@@ -18,9 +18,9 @@
 
 ### 群通知
 
-[交互 Agent](../../center/backend/app/agents/interaction.py) 为钉钉、企业微信、飞书 / Lark、Telegram 生成固定模板的单向提醒，无需调用模型。事件发件箱按事件与目的地去重，重试保留原语言。申请时可另选一个群接收审批提醒。审批提醒只尝试发送，审批状态以控制台为准。已移除私聊网关和聊天指令，旧私聊任务只结束，不派发动作或回复。
+[交互 Agent](../../center/backend/app/agents/interaction.py) 为钉钉、企业微信、飞书 / Lark、Telegram 生成固定模板的单向提醒，无需调用模型。事件、可选的单群审批提醒和已验证恢复共用事务发件箱。相同事件版本、原因和目的地只建一条投递记录，不同审批申请分开。重试保留语言。复核通过后才发送恢复通知，过期审批和失效的恢复结论会被跳过。旧私聊任务只结束，不派发动作或回复。
 
-保留 SMTP 邮件。参考 [Alertmanager](https://prometheus.io/docs/alerting/latest/configuration/#receiver) 和 [Zabbix](https://www.zabbix.com/documentation/current/en/manual/config/notifications/media)，建议先做好重复提醒合并、恢复通知和失败记录展示。集成商有工单对接需求时评估签名出站 Webhook。海外协作可评估 Slack 和 Teams，高危事件可评估值班升级。详见[配置说明](quick-start.md#群通知)。
+管理员可按通道查看脱敏的投递状态。SMTP 邮件继续独立配置。参考 [Alertmanager](https://prometheus.io/docs/alerting/latest/configuration/#receiver) 和 [Zabbix](https://www.zabbix.com/documentation/current/en/manual/config/notifications/media)，集成商有工单对接需求时评估签名出站 Webhook。海外协作可评估 Slack 和 Teams，高危事件可评估值班升级。详见[配置说明](quick-start.md#群通知)。
 
 ## 2. 最少需要谁操作
 

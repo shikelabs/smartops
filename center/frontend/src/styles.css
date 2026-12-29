@@ -417,6 +417,30 @@ body {
   color: var(--ops-ink);
 }
 
+.delivery-history {
+  margin-top: 16px;
+  overflow-wrap: anywhere;
+}
+
+.delivery-history ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.delivery-history li {
+  display: grid;
+  gap: 5px;
+  padding: 16px 0;
+  border-top: 1px solid var(--ops-border);
+}
+
+.delivery-history li > span {
+  color: var(--ops-muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
 @media (max-width: 540px) {
   .reminder-head, .reminder-row {
     padding: 14px 2px;

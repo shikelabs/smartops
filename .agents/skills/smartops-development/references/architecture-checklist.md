@@ -33,9 +33,13 @@ revision is eligible for manual approval. The Scheduler reconciles unconsumed
 `detection`/`diagnosis`/`observation` events into idempotent Supervisor tasks
 before dispatch.
 
-Interaction formats fixed incident, approval and test reminders for DingTalk, WeCom, Lark / Feishu
+Interaction formats fixed incident, approval, recovery and test reminders for DingTalk, WeCom, Lark / Feishu
 and Telegram. Keep the provider endpoints constrained and encrypted. Use the existing notification
-outbox for incident deliveries. Group messages include no raw evidence, credentials, action
+outbox for incident, approval and verified recovery reminders. Commit with the source decision,
+freeze the revision, destination and language, and publish only after commit. Check current
+authority and evidence before sending. Bind each receipt to the claimed attempt and release
+database connections during external I/O. Limit delivery history to administrators and safe
+status fields. Group messages include no raw evidence, credentials, action
 parameters or approval tokens. The authenticated console owns all decisions. Old chat tasks
 finish without replies, analysis, approval or execution. Preserve historical bindings on upgrade
 and stop the retired gateway within the Compose project.

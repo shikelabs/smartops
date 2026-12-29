@@ -18,9 +18,9 @@ Center keeps credentials, original evidence, policy and audit records in the cus
 
 ### Notifications
 
-[Interaction](../../center/backend/app/agents/interaction.py) now formats one-way reminders for DingTalk, WeCom, Lark / Feishu and Telegram. It uses no model. The existing incident outbox keeps one delivery per event and destination, with a fixed language for retries. A request can also notify a selected group. That reminder is best effort. Check the console for the authoritative decision. The old direct messaging gateway and chat commands have been removed. Legacy queued chats end without work or replies.
+[Interaction](../../center/backend/app/agents/interaction.py) formats one-way reminders for DingTalk, WeCom, Lark / Feishu and Telegram. It uses no model. Incidents, optional single-group approval reminders and verified recoveries share a transactional outbox. It records one delivery per incident revision, reason and destination, keeping distinct approval requests separate. Retries use the original language. The worker rechecks evidence before reporting recovery and skips stale approvals. Legacy queued chats end without work or replies.
 
-Retain SMTP for email. [Alertmanager](https://prometheus.io/docs/alerting/latest/configuration/#receiver) and [Zabbix](https://www.zabbix.com/documentation/current/en/manual/config/notifications/media) illustrate further options. Consider grouping related alerts, recovery messages and surfacing delivery failures first. Evaluate signed outbound webhooks for ticketing, Slack and Teams for international customers, and on-call escalation for urgent events. See the [configuration guide](quick-start.md#group-alerts).
+Administrators can review sanitized delivery status per channel. SMTP remains separate. [Alertmanager](https://prometheus.io/docs/alerting/latest/configuration/#receiver) and [Zabbix](https://www.zabbix.com/documentation/current/en/manual/config/notifications/media) illustrate further options. Evaluate signed outbound webhooks for ticketing, Slack and Teams for international customers, and on-call escalation for urgent events. See the [configuration guide](quick-start.md#group-alerts).
 
 ## 2. Who needs to decide
 

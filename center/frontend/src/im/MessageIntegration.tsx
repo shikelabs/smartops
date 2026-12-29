@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { Button, Card, Checkbox, Form, Input, Modal, Select, Space, Switch, Tag, Typography } from 'antd';
-import { Bell, Plus, Send } from 'lucide-react';
+import { Bell, History, Plus, Send } from 'lucide-react';
 import { languageOptions, type Locale, translate, useLanguage } from '../i18n';
+import { GroupDeliveryHistory } from './GroupDeliveryHistory';
 
 const providers = ['dingtalk', 'wecom', 'feishu', 'telegram'] as const;
 type Provider = typeof providers[number];
@@ -78,7 +79,10 @@ function ChannelForm({ working, request, runAction, onClose }: Pick<Props, 'work
 }
 
 export function MessageIntegration({ channels, loading, working, canManage, request, runAction }: Props) {
+  const { t } = useLanguage();
   const [adding, setAdding] = useState(false);
+  const [historyId, setHistoryId] = useState<string>();
+  const history = channels.find(row => row.channel_id === historyId);
   return (
     <section className="single-panel group-reminders">
       <Card size="small">
@@ -113,6 +117,9 @@ export function MessageIntegration({ channels, loading, working, canManage, requ
                 onChange={(locale: Locale) => runAction(translate('channelLanguageUpdated'), () =>
                   request(`/api/im/channels/${row.channel_id}/locale`, body({ locale }, 'PUT')))} />
               {canManage && <>
+                <Button icon={<History size={14} />} onClick={() => setHistoryId(row.channel_id)}>
+                  {t('deliveryHistory')}
+                </Button>
                 <Button icon={<Send size={14} />} disabled={working || !row.enabled}
                   onClick={() => runAction(translate('testMessageSent'), () =>
                     request(`/api/im/channels/${row.channel_id}/test`, body({})), false)}>
@@ -128,6 +135,9 @@ export function MessageIntegration({ channels, loading, working, canManage, requ
       </Card>
       {canManage && adding && (
         <ChannelForm working={working} request={request} runAction={runAction} onClose={() => setAdding(false)} />
+      )}
+      {canManage && history && (
+        <GroupDeliveryHistory channel={history} request={request} onClose={() => setHistoryId(undefined)} />
       )}
     </section>
   );

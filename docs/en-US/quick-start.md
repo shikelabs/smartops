@@ -123,7 +123,9 @@ As an administrator, open **Settings → Group alerts → Add notification chann
 | Lark / Feishu | Select this shared option and paste the custom bot webhook from either platform. Enter the signing secret if enabled. |
 | Telegram | Give the bot posting permission. Enter its token and the numeric chat ID or `@channel_username` separately. WardFinch uses [sendMessage](https://core.telegram.org/bots/api#sendmessage) only. |
 
-Enable the channel, save and choose **Send test**. Verify the destination and language. Enabled channels receive incident reminders. Each approval request can optionally notify one group. Pause a destination using its switch. Configure SMTP separately under **Email**.
+Enable the channel, save and choose **Send test**. Verify the destination and language. Enabled channels receive new incidents, severity increases and verified recoveries. Each approval request can optionally notify one group. Pause a destination using its switch. Configure SMTP separately under **Email**.
+
+Choose **Delivery history** on a channel to see the last 30 reminders, including status, language, attempts and troubleshooting guidance. Test messages appear separately in the audit log. Center requeues work after a queue outage and makes up to four delivery attempts in the original language. It skips stale approvals and recoveries that no longer have sufficient evidence. After a timeout, check the group for a message whose receipt may have been lost. Confirm outcomes in the console.
 
 Set `SMARTOPS_PUBLIC_BASE_URL` to the HTTPS origin of the console, such as `https://ops.example.org`. With no valid origin, only a text reminder is sent. Sign in to see incidents or pending approvals. Group messages cannot expose raw evidence, accept commands or decide approvals. Keep URLs, signing secrets and bot tokens out of support tickets.
 
@@ -150,6 +152,8 @@ Keep `SMARTOPS_REMOTE_WRITES_ENABLED=0` by default. After read-only acceptance, 
 ## 4. Upgrade and recovery
 
 Verify the new bundle and that your backups can be restored. Run `check` and `sudo "$bundle" upgrade` with the new package. Existing configuration takes precedence over `--config`. Run `health`, then check licensing, historical reports and schedules. Resolve any worker shutdown or backup failure before migrating. Check database compatibility before `rollback`, which switches the application version only. Use the current installer. It stops before interrupting services if the previous release targets another platform or lacks `authorization_contract: wardfinch-v1`. Review uncertain actions manually before retrying.
+
+Center also requires `notification_contract: wardfinch-outbox-v2` on the rollback target. Earlier workers would mislabel queued approval or recovery reminders. For an incompatible release, restore the matching pre-upgrade application, database, configuration and keys in isolation. Reconcile outstanding deliveries and action outcomes before restarting consumers.
 
 Schedule a maintenance window. The installer stops writers, creates a `.dump` under `backups/` in the installation directory and reads it back. Back up configuration and evidence files separately. Keep encryption keys apart from the database archive. Test recovery in an isolated empty database and check the schema, history and matching keys before restarting services. Keep keys out of support tickets.
 
