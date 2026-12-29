@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
 from center.backend.app.agents.diagnosis_context import DiagnosisContextBuilder, DiagnosisRequest
@@ -13,7 +13,7 @@ from center.backend.app.agents.modes import configured_agent_runtime_mode, effec
 from center.backend.app.agents.repository import ACTIVE_TASK_STATUSES, TERMINAL_SESSION_STATUSES, AgentRuntimeRepository
 from center.backend.app.agents.supervisor_repository import MAX_FOLLOWUP_ROUNDS, ensure_supervisor_state
 from center.backend.app.license.guard_client import GuardClient
-from center.backend.app.models import AgentSession, AgentSupervisorState, AgentTask, Incident
+from center.backend.app.models import AIAnalysisRecord, AgentSession, AgentSupervisorState, AgentTask, Incident
 from center.backend.app.services.diagnosis_analyses import DiagnosisAnalysisRepository
 from center.backend.app.services.incidents import IncidentRepository, analysis_to_dict
 from center.backend.app.services.manual_analysis import AnalysisConflict
@@ -95,46 +95,88 @@ def request_diagnosis(
     }
 
 
+def _latest_diagnoses(session: Session, incident_ids: list[str] | None = None):
+    """Share the same live evidence and latest-task selection for the brief and incident details."""
+    final = select(AIAnalysisRecord.analysis_id).where(
+        AIAnalysisRecord.incident_id == Incident.incident_id,
+        AIAnalysisRecord.evidence_revision == Incident.evidence_revision,
+        AIAnalysisRecord.is_final.is_(True),
+    ).exists()
+    query = (
+        select(
+            AgentSession.incident_id, AgentSession.evidence_revision, AgentSession.model_call_count,
+            AgentSession.status.label("session_status"), AgentTask.status, AgentTask.error_category,
+            AgentSupervisorState.stage, AgentSupervisorState.diagnosis_round, AgentSupervisorState.max_diagnosis_rounds,
+            Incident.severity, Incident.updated_at,
+            func.row_number().over(
+                partition_by=AgentSession.incident_id,
+                order_by=(AgentTask.created_at.desc(), AgentTask.task_id.desc()),
+            ).label("position"),
+        ).join_from(AgentSession, AgentTask, AgentSession.session_id == AgentTask.session_id)
+        .outerjoin(AgentSupervisorState, AgentSupervisorState.session_id == AgentSession.session_id)
+        .join(Incident, Incident.incident_id == AgentSession.incident_id)
+        .where(
+            Incident.status == "open", ~final,
+            AgentSession.evidence_revision == Incident.evidence_revision,
+            AgentSession.runtime_mode.in_({"diagnosis", "active"}),
+            AgentTask.agent_type == "diagnosis",
+        )
+    )
+    if incident_ids is not None:
+        query = query.where(AgentSession.incident_id.in_(incident_ids))
+    latest = query.subquery()
+    return session.execute(select(latest).where(latest.c.position == 1).order_by(
+        case({"critical": 4, "high": 3, "medium": 2, "low": 1}, value=latest.c.severity, else_=0).desc(),
+        latest.c.updated_at.desc(), latest.c.incident_id,
+    ))
+
+
+def _diagnosis_state(task: Any, allowed: bool) -> str:
+    if not allowed:
+        return "unavailable"
+    if task.error_category == "budget_exhausted":
+        return "budget_exhausted"
+    if (task.session_status in TERMINAL_SESSION_STATUSES or task.stage == "blocked"
+            or task.status in {"failed", "cancelled"}):
+        return "failed"
+    if task.stage == "observing":
+        return "observing"
+    if task.status in {"queued", "retryable"}:
+        return "queued"
+    return "running"
+
+
+def investigation_summary(session: Session) -> dict[str, Any]:
+    """Count incidents, never follow-up rounds. Link to just one current revision."""
+    result = {"active": 0, "observing": 0, "blocked": 0, "focus": None}
+    if configured_agent_runtime_mode() not in {"diagnosis", "active"}:
+        return result
+    allowed = GuardClient().check_persisted_feature(session, "ai_analysis")
+    for task in _latest_diagnoses(session):
+        state = _diagnosis_state(task, allowed)
+        if result["focus"] is None:
+            result["focus"] = {"incident_id": task.incident_id, "evidence_revision": task.evidence_revision}
+        if state in {"queued", "running", "observing"}:
+            result["active"] += 1
+            result["observing"] += int(state == "observing")
+        else:
+            result["blocked"] += 1
+    return result
+
+
 def attach_diagnosis_progress(session: Session, items: list[dict[str, Any]]) -> None:
     """Project the latest workflow into bounded public values. Never expose errors or prompts."""
     pending = {item["incident_id"]: item for item in items if item["status"] == "open" and not item.get("latest_analysis")}
     if not pending or configured_agent_runtime_mode() not in {"diagnosis", "active"}:
         return
-    tasks = session.execute(
-        select(
-            AgentSession.incident_id, AgentSession.evidence_revision, AgentSession.model_call_count,
-            AgentSession.status.label("session_status"), AgentTask.status, AgentTask.error_category,
-            AgentSupervisorState.stage, AgentSupervisorState.diagnosis_round, AgentSupervisorState.max_diagnosis_rounds,
-        ).join_from(AgentSession, AgentTask, AgentSession.session_id == AgentTask.session_id)
-        .outerjoin(AgentSupervisorState, AgentSupervisorState.session_id == AgentSession.session_id)
-        .join(Incident, Incident.incident_id == AgentSession.incident_id)
-        .where(
-            AgentSession.incident_id.in_(pending),
-            AgentSession.evidence_revision == Incident.evidence_revision,
-            AgentSession.runtime_mode.in_({"diagnosis", "active"}),
-            AgentTask.agent_type == "diagnosis",
-        ).order_by(AgentTask.created_at.desc(), AgentTask.task_id.desc())
-    )
     allowed = GuardClient().check_persisted_feature(session, "ai_analysis")
-    for task in tasks:
-        item = pending.pop(task.incident_id, None)
+    for task in _latest_diagnoses(session, list(pending)):
+        item = pending.get(task.incident_id)
         if item is None or item.get("evidence_revision") != task.evidence_revision:
             continue
-        if not allowed:
-            state = "unavailable"
-        elif task.error_category == "budget_exhausted":
-            state = "budget_exhausted"
-        elif (task.session_status in TERMINAL_SESSION_STATUSES or task.stage == "blocked"
-              or task.status in {"failed", "cancelled"}):
-            state = "failed"
-        elif task.stage == "observing":
-            state = "observing"
-        elif task.status in {"queued", "retryable"}:
-            state = "queued"
-        else:
-            state = "running"
         item["diagnosis"] = {
-            "state": state, "model_calls": task.model_call_count, "max_model_calls": MAX_CALLS_PER_SESSION,
+            "state": _diagnosis_state(task, allowed), "model_calls": task.model_call_count,
+            "max_model_calls": MAX_CALLS_PER_SESSION,
             "followup_round": task.diagnosis_round or 0,
             "max_followup_rounds": task.max_diagnosis_rounds if task.max_diagnosis_rounds is not None else MAX_FOLLOWUP_ROUNDS,
         }

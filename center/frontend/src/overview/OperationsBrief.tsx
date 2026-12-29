@@ -34,9 +34,17 @@ type Brief = {
   };
   tcp_listeners?: { assigned: number; changed: number; wildcard_increase: number; incomplete: number };
   file_integrity?: { assigned: number; changed: number; awaiting_review: number; incomplete: number };
-  identity_security?: { continuity_warnings?: number; recent_assets: number; open_incidents: number; window_minutes: number };
+  identity_security?: {
+    continuity_warnings?: number; recent_assets: number; open_incidents: number; window_minutes: number;
+    applicable?: number; incomplete?: number; stale?: number; unassigned?: number; not_applicable?: number;
+  };
   priority: { incident_id?: string; evidence_revision?: number; login_finding?: 'failure_only' | 'login_after_failure' | 'privilege_change_after_login'; rule_id?: string; title: string; severity: string; asset_count: number; updated_at: string; evidence_count: number; analysis: string | null } | null;
   open_incidents: number;
+  urgent_incidents?: number;
+  investigations?: {
+    active: number; observing: number; blocked: number;
+    focus: { incident_id: string; evidence_revision: number } | null;
+  };
   pending_approvals: number;
   uncertain_actions: number;
   last_im_delivery: string | null;
@@ -44,13 +52,26 @@ type Brief = {
   activity: Inspection[];
 };
 
+function currentSchedule(data: Brief) {
+  const c = data.coverage;
+  return c.assets > 0 && c.scheduled === c.assets && c.jobs > 0 && c.completed === c.jobs
+    && !c.incomplete && !c.overdue && !c.running && !c.waiting && !!c.next_at
+    && Date.parse(c.next_at) > Date.parse(data.as_of);
+}
+
+function identityHasGaps(security: Brief['identity_security']) {
+  return !security || !security.applicable || security.applicable !== security.recent_assets
+    || security.incomplete !== 0 || security.stale !== 0 || security.unassigned !== 0
+    || security.continuity_warnings !== 0;
+}
+
 function headline(data: Brief, admin: boolean, t: ReturnType<typeof useLanguage>['t']) {
   const c = data.coverage;
   if (data.uncertain_actions) return t('reviewOutcome');
-  if (data.priority && ['critical', 'high'].includes(data.priority.severity)) return t('urgentRisk');
+  if (data.urgent_incidents || (data.priority && ['critical', 'high'].includes(data.priority.severity))) return t('urgentRisk');
   if (data.file_integrity?.changed) return t('fileReviewDue', { n: data.file_integrity.changed });
   if (data.tcp_listeners?.changed) return t('listenerAttention', { n: data.tcp_listeners.changed });
-  if (data.pending_approvals && admin) return t('decisions', { n: data.pending_approvals });
+  if (data.pending_approvals && admin) return t('briefReviewChanges', { n: data.pending_approvals });
   if (c.overdue || c.incomplete) return t('incomplete');
   if (data.open_incidents) return t('attention', { n: data.open_incidents });
   if (data.pending_approvals) return t('waitingApproval');
@@ -59,8 +80,45 @@ function headline(data: Brief, admin: boolean, t: ReturnType<typeof useLanguage>
   if (data.tcp_listeners?.incomplete) return t('listenerFollowup');
   if (!c.assets) return t('welcome');
   if (c.scheduled < c.assets) return t('unscheduled', { n: c.assets - c.scheduled });
-  if (c.running || c.waiting) return t('pendingResults');
+  if (!currentSchedule(data)) return t('pendingResults');
+  const security = data.identity_security;
+  if (security?.applicable === 0) return t('briefOtherScope');
+  if (!security?.applicable || identityHasGaps(security)) return t('briefSecurityGap');
+  if (!data.file_integrity || !data.tcp_listeners || data.file_integrity.assigned < security.applicable
+      || data.tcp_listeners.assigned < security.applicable) return t('briefMissingChecks');
   return t('clear');
+}
+
+function CurrentWork({ data, admin, onOpen }: Pick<Props, 'admin' | 'onOpen'> & { data: Brief }) {
+  const { t } = useLanguage();
+  const work = data.investigations;
+  const focus = work?.focus;
+  const investigation = focus ? { id: focus.incident_id, revision: focus.evidence_revision } : undefined;
+  const progress = [
+    work?.observing ? t('briefCollecting', { n: work.observing }) : '',
+    work?.blocked ? t('briefBlocked', { n: work.blocked }) : '',
+  ].filter(Boolean).join(' · ');
+  return <nav className="brief-work" aria-label={t('briefWork')}>
+    <button onClick={() => onOpen('incidents')}>
+      <strong className={data.urgent_incidents ? 'urgent' : ''}>{data.urgent_incidents ?? '—'}</strong>
+      <span>{t('briefHigh')}<small>{t('briefOpen', { n: data.open_incidents })}</small></span>
+      <ArrowRight />
+    </button>
+    <button onClick={() => onOpen('incidents', investigation)}>
+      <strong>{work?.active ?? '—'}</strong>
+      <span>{t('briefInvestigating')}<small className={work?.blocked ? 'attention' : ''}>
+        {progress || t(work ? 'progress' : 'unknown')}
+      </small></span>
+      <ArrowRight />
+    </button>
+    <button onClick={() => onOpen('approvals')}>
+      <strong className={data.pending_approvals ? 'attention' : ''}>{data.pending_approvals}</strong>
+      <span>{t('briefApprovals')}<small>
+        {t(!data.pending_approvals ? 'briefNoPending' : admin ? 'review' : 'progress')}
+      </small></span>
+      <ArrowRight />
+    </button>
+  </nav>;
 }
 
 function FirstInspection({ data, onOpen }: Pick<Props, 'onOpen'> & { data: Brief }) {
@@ -88,6 +146,9 @@ function Report({ data, admin, onOpen }: Pick<Props, 'admin' | 'onOpen'> & { dat
   const { priority, coverage: c, identity_security: security } = data;
   const selected = priority?.incident_id && priority.evidence_revision
     ? { id: priority.incident_id, revision: priority.evidence_revision } : undefined;
+  const investigation = data.investigations;
+  const investigating = Boolean(investigation?.active && !investigation.blocked && selected &&
+    selected.id === investigation.focus?.incident_id && selected.revision === investigation.focus?.evidence_revision);
   const files = data.file_integrity;
   const fileReview = files && (files.changed || files.awaiting_review || files.incomplete);
   const manual = data.last_manual;
@@ -125,10 +186,12 @@ function Report({ data, admin, onOpen }: Pick<Props, 'admin' | 'onOpen'> & { dat
       <div className="brief-domains">
         <section>
           <h2><Activity />{t('operationsHealth')}</h2>
-          <strong>{c.incomplete || c.overdue
+          <strong className={c.incomplete || c.overdue ? 'attention' : ''}>{data.license_status !== 'active'
+            ? t('briefRestricted') : c.incomplete || c.overdue
             ? t('healthPending', { n: c.incomplete + c.overdue })
-            : c.completed && c.completed === c.jobs ? t('healthKnown', { n: c.completed }) : t('healthIndeterminate')}</strong>
+            : currentSchedule(data) ? t('healthKnown', { n: c.completed }) : t('healthIndeterminate')}</strong>
           <p>{c.assets ? t('coverage', c) : t('start')}</p>
+          {c.jobs > 0 && <p>{t('briefScheduleOnly')}</p>}
           {manual && <p className={['success', 'queued', 'running'].includes(manual.status) ? '' : 'attention'}>
             {t('manualInspection')} · {t('run_' + manual.status, { defaultValue: t('unknown') })} ·{' '}
             <time dateTime={manual.at}>{formatChinaTime(manual.at)}</time>
@@ -138,34 +201,26 @@ function Report({ data, admin, onOpen }: Pick<Props, 'admin' | 'onOpen'> & { dat
           <h2><ShieldCheck />{t('identitySecurity')}
             <button className="brief-security-link" onClick={() => onOpen('security')}>{t('seeCoverage')} <ArrowRight /></button>
           </h2>
-          {security && <strong className={security.open_incidents ? 'attention' : ''}>
+          {security && (security.open_incidents > 0 || !!security.recent_assets) && <strong className={security.open_incidents ? 'attention' : ''}>
             {t('identityPending', { n: security.open_incidents })}
           </strong>}
-          <p>{security?.recent_assets
+          <p>{security?.applicable === 0 ? t('briefOtherScope') : security?.recent_assets
             ? t('identityVisibility', { n: security.recent_assets, window: security.window_minutes })
             : t('identityUnknown')}</p>
+          {security && !!(security.incomplete || security.stale || security.unassigned) &&
+            <p className="attention">{t('briefIdentityReasons', security)}</p>}
+          {!!security?.not_applicable && <p>{t('briefIdentityExcluded', { n: security.not_applicable })}</p>}
           {!!security?.continuity_warnings && <p className="attention">
             {t('continuityWarning', { n: security.continuity_warnings })}
           </p>}
-          {security && !security.open_incidents && !security.continuity_warnings && security.recent_assets > 0 && <p>{t('noSecurityPass')}</p>}
+          {security && !security.open_incidents && !identityHasGaps(security) && <p>{t('noSecurityPass')}</p>}
         </section>
       </div>
       {data.uncertain_actions > 0 && <div className="brief-line urgent">
         <CircleAlert /><span>{t('verifyCount', { n: data.uncertain_actions })}</span>
         <button onClick={() => onOpen('approvals')}>{t('verify')} <ArrowRight /></button>
       </div>}
-      {files && Boolean(fileReview) && <div className="brief-line">
-        <ShieldCheck /><span className={files.changed ? 'attention' : ''}>{t('fileReviewSummary', files)}</span>
-        <button onClick={() => onOpen('baselines')}>{t('fileReviewOpen')} <ArrowRight /></button>
-      </div>}
-      {listeners && Boolean(listenerReview) && <div className="brief-line">
-        <Network /><span className={listeners.changed ? 'attention' : ''}>{t('listenerSummary', listeners)}</span>
-        <button onClick={() => onOpen('listeners')}>{t('listenerOpen')} <ArrowRight /></button>
-      </div>}
-      {data.pending_approvals > 0 && <div className="brief-line">
-        <Clock3 /><span>{t(admin ? 'pendingAdmin' : 'pendingOther', { n: data.pending_approvals })}</span>
-        <button onClick={() => onOpen('approvals')}>{t(admin ? 'review' : 'progress')} <ArrowRight /></button>
-      </div>}
+      {!onboarding && <CurrentWork data={data} admin={admin} onOpen={onOpen} />}
       {priority && <section className="brief-ticket" key={priority.updated_at + priority.title}>
         <div className="brief-row">
           <span className={['critical', 'high'].includes(priority.severity) ? 'urgent' : 'attention'}>
@@ -175,7 +230,7 @@ function Report({ data, admin, onOpen }: Pick<Props, 'admin' | 'onOpen'> & { dat
         </div>
         <h2>{priority.rule_id ? t('rule_' + priority.rule_id, { defaultValue: priority.title }) : priority.title}</h2>
         {priority.login_finding && <p className="brief-analysis">{t(priority.login_finding)} · {t('reviewAdvice')}</p>}
-        <p>{t('related', { n: priority.asset_count })} · {t(priority.analysis ? 'analysisReady' : 'analysisMissing')}</p>
+        <p>{t('related', { n: priority.asset_count })} · {t(priority.analysis ? 'analysisReady' : investigating ? 'briefDiagnosing' : 'analysisMissing')}</p>
         {priority.analysis && <p className="brief-analysis">{t('summary')} · {priority.analysis}</p>}
         <div className="brief-options">
           <button className="brief-primary" onClick={() => onOpen('incidents', selected)}>
@@ -191,6 +246,14 @@ function Report({ data, admin, onOpen }: Pick<Props, 'admin' | 'onOpen'> & { dat
           </details>
         </div>
       </section>}
+      {files && Boolean(fileReview) && <div className="brief-line">
+        <ShieldCheck /><span className={files.changed ? 'attention' : ''}>{t('fileReviewSummary', files)}</span>
+        <button onClick={() => onOpen('baselines')}>{t('fileReviewOpen')} <ArrowRight /></button>
+      </div>}
+      {listeners && Boolean(listenerReview) && <div className="brief-line">
+        <Network /><span className={listeners.changed ? 'attention' : ''}>{t('listenerSummary', listeners)}</span>
+        <button onClick={() => onOpen('listeners')}>{t('listenerOpen')} <ArrowRight /></button>
+      </div>}
       {!onboarding && data.license_status !== 'active' && <div className="brief-line">
         <ShieldCheck /><span>{t('restricted')}</span>
         <button onClick={() => onOpen('license')}>{t('seeLicense')} <ArrowRight /></button>

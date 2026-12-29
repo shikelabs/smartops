@@ -133,6 +133,8 @@ Upgrades stop the old direct messaging service in this Compose project and prese
 
 ![Group alerts with sample destinations](../images/wardfinch-notifications-en-US.png)
 
+![Administrator delivery history and troubleshooting guidance for one channel](../images/wardfinch-deliveries-en-US.png)
+
 [View the Telegram form on mobile](../images/wardfinch-notification-form-en-US.png)
 
 ### Check pilot readiness

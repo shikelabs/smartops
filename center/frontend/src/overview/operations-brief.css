@@ -134,6 +134,30 @@
 .brief-domains strong { font-weight: 550; }
 .brief-domains p { margin-top: 3px; font-size: 14px; }
 
+.brief-work {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border-bottom: 1px solid var(--brief-border);
+  padding: 14px 0;
+}
+.brief-shell .brief-work button {
+  gap: 14px;
+  padding: 6px 20px;
+  text-align: left;
+  white-space: normal;
+  color: inherit;
+}
+.brief-work button:first-child { padding-left: 0; }
+.brief-work button:last-child { padding-right: 0; }
+.brief-work button + button { border-left: 1px solid var(--brief-border); }
+.brief-work button strong {
+  font-size: 28px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.brief-work button small { display: block; color: var(--brief-sub); font-size: 13px; }
+.brief-work button svg { margin-left: auto; color: var(--brief-teal); }
+
 @media (max-width: 1050px) {
   .brief-top { flex-wrap: wrap; gap: 4px; padding-top: 13px; justify-content: space-between; }
   .brief-top nav { order: 3; flex: 0 0 100%; gap: 6px 16px; flex-wrap: wrap; }
@@ -154,6 +178,16 @@
   .brief-shell .brief-stamp time { color: var(--brief-sub); }
   .brief-domains { grid-template-columns: 1fr; gap: 16px; }
   .brief-domains section, .brief-domains section + section { padding: 0; border: 0; }
+  .brief-work { grid-template-columns: 1fr; padding: 8px 0; }
+  .brief-shell .brief-work button { gap: 10px; padding: 7px 0; line-height: 1.45; }
+  .brief-work button + button { border: 0; }
+  .brief-work button strong { min-width: 22px; font-size: 21px; }
+  .brief-work button span { flex: 1; display: flex; gap: 3px 10px; flex-wrap: wrap; justify-content: space-between; }
+  .brief-line { display: grid; grid-template-columns: auto 1fr; align-items: start; padding: 12px 0 4px; gap: 0 10px; }
+  .brief-line > svg { margin-top: 4px; }
+  .brief-line button { grid-column: 2; }
+  .brief-line[role="alert"] { grid-template-columns: 1fr; }
+  .brief-line[role="alert"] button { grid-column: 1; }
 }
 @media (max-width: 420px) {
   .brief-top nav { gap: 0; justify-content: space-between; }

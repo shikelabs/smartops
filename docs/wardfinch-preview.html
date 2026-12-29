@@ -117,17 +117,20 @@ const sections = [
   ['baseline','主机基线','Host baselines','管理员核对文件指纹后发布比对标准。回退只改变参照版本，主机文件保持原样。','Administrators review file fingerprints before publishing a baseline. Restoring a reference leaves host files untouched.'],
   ['listeners','网络监听','Network listeners','查看同一主机、同一任务的 TCP 监听数量变化。全地址监听增加时，先核对服务发布和防火墙策略。','Compare TCP listener counts from one job on the same host. Review service and firewall changes if wildcard listeners increased.'],
   ['rules','检测规则','Detection rules','查看 11 条内置规则各自需要的证据和计划覆盖。调度成功后仍需核对采集结果。','Review the evidence sources for 11 built-in rules. Check actual results separately from scheduled coverage.'],
-  ['review','登录调查','Sign-in investigation','沿时间线核对认证失败、成功登录和管理员组变更。现有证据不足以确认入侵。','Trace failed authentication, a successful sign-in and an admin group change. This evidence cannot confirm a compromise.'],
+  ['review','登录调查','Sign-in investigation','核对登录时间线和同批次授权资产的记录，再查文件和监听变化。缺少可比证据时保留疑问。','Review sign-ins across authorized hosts in the same run. Check file and listener changes and flag gaps in the comparison.'],
   ['analysis','AI 分析','AI analysis','模型调用预算用尽时仍可查看本地证据。缺少有效的最终结论时，审批入口保持关闭。','Local evidence remains visible when the model budget runs out. Approval requires a current final analysis.'],
   ['risk','风险复核','Risk review','记录复核依据和期限。到期或证据变化时，风险重新进入待调查状态。','Record a reason and an expiry. A changed finding or expired exception returns the risk to investigation.'],
+  ['approval','审批与执行','Approvals & actions','由申请人以外的一名管理员在 30 分钟内核对范围、风险和验证方式。结果未确认时先核查执行记录。','One administrator other than the requester reviews the scope, risk and verification method within 30 minutes. Check unresolved action receipts first.'],
   ['sign-in-report','双语调查报告','Bilingual report','报告引用证据编号，以 UTC 时间排序。中英文使用同一组事实，隐藏账号、来源地址和原始日志。','Both languages cite the same facts in UTC. Account names, source addresses and raw log lines stay out of the report.'],
   ['install','生成安装命令','Installation command','服务商在 Cloud 核对授权地址和整包校验值。客户只需部署 Center，安装后在本地激活。','The provider verifies the Cloud URL and bundle checksum. The customer installs only Center and activates it locally.'],
   ['login','登录本地中心','Center sign-in','登录前选择语言。展开帮助可以找到首次登录和重置密码的说明。','Choose a language before signing in. Expand help for first access and password recovery instructions.'],
   ['mfa','验证器登录','Authenticator sign-in','启用双重验证后，通过密码校验才会显示动态码输入框。登录时使用验证器中的新动态码。','For enrolled accounts, the code field appears after the password is verified. Use a fresh code from the authenticator app.'],
   ['setup','首次巡检','First inspection','按引导确认许可、接入一台已授权主机，再运行首次只读巡检。','Confirm the license, connect one authorized host and run the first read-only inspection.'],
   ['runtime','多 Agent 运行状态','Agent runtime','检查请求阶段、批准上限和实际生效阶段。多 Agent 接管默认为关闭，诊断阶段只读。','Compare the requested mode, approved ceiling and effective mode. Agent takeover defaults to off. Diagnosis stays read-only.'],
+  ['notifications','群通知','Group alerts','为每个群选择通知语言。群消息用于提醒，登录控制台查看证据和处理事件。','Choose a language for each destination. Group messages are reminders. Sign in to review evidence and handle the incident.'],
+  ['deliveries','投递记录','Delivery history','管理员可以查看每个通道最近 30 条提醒的状态和尝试次数。回执丢失时请到群内确认。','Administrators can check the status and attempts of the last 30 reminders per channel. Check the group if a receipt is missing.'],
 ];
-const groups = {0:['运维与安全','Operations and security'],5:['调查与治理','Investigation and review'],9:['安装与使用','Installation and setup']};
+const groups = {brief:['运维与安全','Operations and security'],review:['调查与治理','Investigation and review'],install:['安装与使用','Installation and setup'],notifications:['通知','Notifications']};
 const $ = selector => document.querySelector(selector);
 const number = value => String(value).padStart(2,'0');
 const dialog = $('dialog');
@@ -161,7 +164,7 @@ function render() {
   const picker = $('#choose');
   if (!section.children.length) {
     sections.forEach((item, index) => {
-      if (groups[index]) section.append(document.createElement('strong'));
+      if (groups[item[0]]) section.append(document.createElement('strong'));
       const a = document.createElement('a');
       const num = document.createElement('span');
       num.textContent = number(index + 1);

@@ -15,6 +15,7 @@ async function test(browser, service) {
   });
   const api = await mockServices(page, service);
   const { now, brief, baseline, channel, errors, requests } = api;
+  const decisions = [], reconciled = [];
   const snapshot = async (name) => {
     if (output)
       await page.screenshot({
@@ -30,6 +31,26 @@ async function test(browser, service) {
       await page.evaluate(() => document.body.scrollWidth <= window.innerWidth + 1),
       'page overflows ' + JSON.stringify(await page.evaluate(() => [window.innerWidth, document.body.scrollWidth])),
     );
+  const inspectBrief = async (operator = false) => {
+    for (const lang of ['zh-CN', 'en-US']) {
+      const zh = lang === 'zh-CN';
+      await language(lang);
+      await visible(zh ? '身份安全' : 'Identity security');
+      const work = page.locator('.brief-work');
+      assert.equal(await work.getByRole('button').count(), 3);
+      await work.getByRole('button', { name: zh ? /高优先级事件/ : /High-priority incidents/ }).waitFor();
+      await work.getByText(zh ? '补采中 1' : 'Collecting evidence 1', { exact: false }).waitFor();
+      await work.getByText(operator ? (zh ? '查看进度' : 'View progress') : (zh ? '审阅工单' : 'Review requests')).waitFor();
+      await visible(zh ? '证据不足 1' : 'Incomplete 1');
+      for (const width of [390, 768, 1080, 1440]) {
+        await page.setViewportSize({ width, height: 970 });
+        await noOverflow();
+        assert(await work.evaluate(node => Array.from(node.children).every(
+          button => button.scrollWidth <= button.clientWidth + 1,
+        )));
+      }
+    }
+  };
   try {
     await page.goto('http://wardfinch.test/');
     await page.locator('.language-switch').waitFor();
@@ -144,6 +165,7 @@ async function test(browser, service) {
     assert(await page.evaluate(() => !JSON.stringify([localStorage, sessionStorage]).includes('345678')));
     if (service === 'center') {
       await visible('Identity security');
+      await inspectBrief();
       await snapshot('brief');
       await visible('Assets with timestamped authentication records in the last 30 min: 3');
       for (const width of [390, 768, 1080, 1440]) {
@@ -165,6 +187,7 @@ async function test(browser, service) {
       const checkDetails = page.locator('.login-checks details').first();
       await checkDetails.locator('summary').press('Enter');
       await visible('evt_' + '1'.repeat(60));
+      await visible('evt_' + '5'.repeat(60));
       for (const width of [390, 768, 1080, 1440]) {
         await page.setViewportSize({ width, height: 970 });
         await noOverflow();
@@ -178,6 +201,7 @@ async function test(browser, service) {
         exportUrl,
         '/api/incidents/inc_ssh_failed_password_gateway-01/investigation/export?revision=2&locale=both',
       );
+      await page.setViewportSize({ width: 1440, height: 1350 });
       await page.waitForTimeout(450);
       await snapshot('review');
       await page.setViewportSize({ width: 390, height: 840 });
@@ -213,8 +237,10 @@ async function test(browser, service) {
       await visible('独立巡检');
       await visible('观察到 1 台 · 未变化 1 台 · 无法判断 1 台');
       await visible('超出时间窗口');
+      await page.setViewportSize({ width: 1440, height: 1350 });
       await page.waitForTimeout(450);
       await snapshot('review-zh');
+      await page.setViewportSize({ width: 1440, height: 970 });
       await page.locator('.risk-review-heading').click();
       await visible('最近复核记录');
       await page.getByRole('combobox', { name: '选择下一状态' }).press('Enter');
@@ -501,9 +527,10 @@ async function test(browser, service) {
       // A notification opens the signed-in review screen. No decision is sent on navigation or preview.
       await page.clock.setFixedTime(new Date(now));
       const reviewHash = 'a'.repeat(64);
-      const decisions = [];
-      const reconciled = [];
-      await page.route('**/api/approvals', (route) => route.fulfill({ json: { items: [{
+      await page.route('**/api/approvals', (route) => route.fulfill({ json: { items: [
+        ...Array.from({ length: 12 }, (_, i) => ({
+          approval_request_id: 'apr_done_' + i, status: 'approved', risk_level: 'R1',
+        })), {
         approval_request_id: 'apr_ui', incident_id: 'inc_review', status: 'pending', risk_level: 'R1',
         playbook_id: 'nginx_reload', requested_by_user_id: 7, params: { asset_id: 'asset_17' },
         review_target: { hostname: 'edge-17', ip: '192.0.2.17', port: 22, asset_id: 'asset_17' },
@@ -513,7 +540,10 @@ async function test(browser, service) {
         decisions.push([route.request().method(), route.request().headers()['if-match']]);
         return route.fulfill({ json: { status: 'queued' } });
       });
-      await page.route('**/api/action-runs', (route) => route.fulfill({ json: { items: [{
+      await page.route('**/api/action-runs', (route) => route.fulfill({ json: { items: [
+        ...Array.from({ length: 12 }, (_, i) => ({
+          action_run_id: 'act_done_' + i, approval_request_id: 'apr_done_' + i, status: 'success',
+        })), {
         action_run_id: 'act_ui', approval_request_id: 'apr_old', status: 'uncertain',
         verification_result: { status: 'not_verified', unconfirmed_phase: 'postcheck', execution_confirmed: true },
       }] } }));
@@ -656,6 +686,9 @@ async function test(browser, service) {
         priority: null,
         identity_security: { window_minutes: 30, open_incidents: 0, recent_assets: 0 },
         open_incidents: 0,
+        urgent_incidents: 0,
+        pending_approvals: 0,
+        investigations: undefined,
         activity: [],
         coverage: {
           assets: 0,
@@ -671,6 +704,7 @@ async function test(browser, service) {
       });
       await page.getByRole('menuitem', { name: 'Operations Brief', exact: true }).click();
       await visible('Step 1 of 3');
+      assert.equal(await page.locator('.brief-work').count(), 0);
       await page.getByRole('button', { name: 'View license', exact: true }).click();
       brief.license_status = 'active';
       await page.getByRole('menuitem', { name: 'Operations Brief', exact: true }).click();
@@ -684,7 +718,17 @@ async function test(browser, service) {
       brief.coverage.assets = 1;
       await page.getByRole('menuitem', { name: 'Operations Brief', exact: true }).click();
       await visible('Step 3 of 3');
+      const completedRuns = api.dashboard.collection_summary;
+      // Older servers may report 100 for an empty history. Treat the rate as unknown.
+      api.dashboard.collection_summary = { total_runs: 0, success_runs: 0, failed_runs: 0, health_percent: 100 };
       await page.locator('.brief-setup button').click();
+      await page.locator('.ant-statistic').filter({ hasText: 'Inspection success rate' }).getByText('Unknown').waitFor();
+      await page.getByRole('button', { name: 'Overview', exact: true }).click();
+      const rate = page.locator('.metric-card').filter({ hasText: 'Collection success rate' });
+      await rate.getByText('Unknown', { exact: true }).waitFor();
+      assert.equal(await rate.locator('small').count(), 0);
+      assert((await rate.getAttribute('class')).includes('tone-neutral'));
+      api.dashboard.collection_summary = completedRuns;
       brief.last_manual = { status: 'missing_logs', at: now, successful: 1, total: 1 };
       await page.getByRole('menuitem', { name: 'Operations Brief', exact: true }).click();
       await visible('Last manual inspection');
@@ -693,6 +737,20 @@ async function test(browser, service) {
       assert.equal(await page.locator('.brief-setup').count(), 0);
       await page.getByRole('button', { name: 'Inspections', exact: true }).first().click();
       delete brief.last_manual;
+      brief.coverage = { ...brief.coverage, completed: 1, jobs: 1, scheduled: 1, next_at: initial.coverage.next_at };
+      for (const [identity, message] of [
+        [undefined, 'Sign-in risk is unknown'],
+        [{ ...initial.identity_security, recent_assets: 0, open_incidents: 0, continuity_warnings: 0 },
+          'Sign-in risk is unknown'],
+        [{ ...initial.identity_security, recent_assets: 0, open_incidents: 0, applicable: 0, incomplete: 0, stale: 0,
+          unassigned: 0, continuity_warnings: 0, not_applicable: 1 }, 'No Linux hosts in scope'],
+      ]) {
+        brief.identity_security = identity;
+        await page.getByRole('menuitem', { name: 'Operations Brief', exact: true }).click();
+        await visible(message);
+        assert(!(await page.locator('.brief-sky h1').innerText()).includes('No pending actions'));
+        await page.getByRole('button', { name: 'Inspections', exact: true }).first().click();
+      }
       Object.assign(brief, {
         file_integrity: initial.file_integrity,
         coverage: { ...brief.coverage, completed: 1, jobs: 1, scheduled: 1 },
@@ -704,6 +762,15 @@ async function test(browser, service) {
       await visible('Linux file integrity');
       assert.equal(await page.getByRole('tab', { name: 'Host baselines' }).getAttribute('aria-selected'), 'true');
       Object.assign(brief, initial);
+      await page.getByRole('menuitem', { name: 'Operations Brief', exact: true }).click();
+      await page.locator('.brief-work').getByRole('button', { name: /Investigations in progress/ }).click();
+      await visible('Authorized assets with failures');
+      await page.locator('.ant-drawer-close').click();
+      await page.getByRole('menuitem', { name: 'Operations Brief', exact: true }).click();
+      await page.locator('.brief-work').getByRole('button', { name: /Review requests/ }).click();
+      await visible('Approval requests');
+      assert.equal(reconciled.length, 1);
+      assert.equal(decisions.length, 1);
       await page.getByRole('menuitem', { name: 'Operations Brief', exact: true }).click();
       await page.getByRole('button', { name: 'View listener changes', exact: true }).click();
       await visible('Linux TCP listener scope');
@@ -721,6 +788,7 @@ async function test(browser, service) {
       api.user.role = 'operations_user';
       await page.reload();
       await visible('Identity security');
+      await inspectBrief(true);
       await page.getByRole('button', { name: 'View security coverage', exact: true }).click();
       await page.getByRole('button', { name: 'Open investigation' }).click();
       await page.locator('.risk-review-heading').click();

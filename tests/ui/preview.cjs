@@ -26,7 +26,7 @@ module.exports = async function reviewPreview(browser) {
     await page.goto(file);
     assert.equal(await page.locator('html').getAttribute('lang'), 'zh-CN');
     const scenes = page.locator('#sections a');
-    assert.equal(await scenes.count(), 14);
+    assert.equal(await scenes.count(), 17);
     for (const locale of ['zh-CN', 'en-US']) {
       await page.locator('#language').selectOption(locale);
       assert.equal(await page.locator('html').getAttribute('lang'), locale);
@@ -34,10 +34,12 @@ module.exports = async function reviewPreview(browser) {
         const link = page.locator(`footer [data-guide="${name}"]`);
         assert.equal(await link.getAttribute('href'), `${locale}/${name}.${kit ? 'html' : 'md'}`);
       }
-      for (let i = 0; i < 14; i++) {
+      for (let i = 0; i < 17; i++) {
         await scenes.nth(i).click();
         await image.evaluate((item) => item.decode());
         const current = await image.getAttribute('src');
+        const scene = new URL(page.url()).hash.split('/').at(-1);
+        assert(current.endsWith('/wardfinch-' + scene + (scene === 'sign-in-report' ? '' : '-' + locale) + '.png'));
         assert(current.endsWith('-' + locale + '.png') || current.endsWith('sign-in-report.png'));
         assert(await page.locator('h1').textContent());
         assert.equal(await page.locator('#sections [aria-current="page"]').count(), 1);
@@ -108,7 +110,7 @@ module.exports = async function reviewPreview(browser) {
     }
     assert.deepEqual(external, []);
     assert.deepEqual(errors, []);
-    console.log('Offline design preview passed in two languages with 14 views');
+    console.log('Offline design preview passed in two languages with 17 views');
   } finally {
     await page.close();
   }

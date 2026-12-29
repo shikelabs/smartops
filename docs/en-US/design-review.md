@@ -99,6 +99,12 @@ Eight primary destinations cover Operations Brief, Assets, Inspections, Security
 
 ![Operations Brief showing separate operational and identity status](../images/wardfinch-brief-en-US.png)
 
+**Open work from the brief.** Check uncertain action outcomes first, then high-risk incidents. Separate open incidents, investigations on current evidence and pending approvals. Missing investigation status stays unknown. Count only unexpired requests for current evidence on open incidents. List the earliest expiry first. Operators can follow progress. One administrator other than the requester decides within 30 minutes.
+
+![Review the scope and verification method before deciding](../images/wardfinch-approval-en-US.png)
+
+**Check inspection freshness.** Each scheduled job must finish on time with results for every target. Advancing the next run time cannot hide a missed check. The success rate counts finished runs only and stays unknown until one finishes.
+
 **Explain coverage.** Divide Linux hosts with recent, timestamped authentication evidence by eligible hosts. Count each once, list ineligible assets separately and show no applicable hosts for an empty denominator. Filter by status, name or ID. A failed request offers a retry. Coverage measures visibility and does not guarantee safety.
 
 **Check continuity separately.** Even recent records can have gaps. Select **Check continuity** to find missing anchors, out-of-order timestamps, ambiguous duplicates or interrupted batches. Compare only trustworthy timestamps for the same job and host. Count rows after a unique match for the previous last record. Older installations show freshness when no checkpoint exists.
@@ -124,6 +130,8 @@ The [template](../../center/backend/app/collector/listeners.py) uses Linux [ss](
 **Keep the investigation in context.** Security Center and Incidents open the same detail drawer. Show the assessment, evidence and gaps before recommendations and verification. Approval targets must still exist and belong to the incident. Only administrators can decide requests in the console.
 
 ![Sign-in investigation timeline with evidence references](../images/wardfinch-review-en-US.png)
+
+In approved diagnosis or active mode, expand the independent checks to review file baselines and TCP listener counts within 30 minutes of the sign-in event. Compare changes, unchanged observations and inconclusive checks against their sources. Missing permission, timestamps or reference data leave a gap. Equal listener counts can hide different ports.
 
 **From the brief to a customer report.** Open investigation matches the incident ID and evidence revision. If the incident closed or changed, check the current list. Older responses retain list navigation. Download bilingual report checks the revision, citations, asset, fingerprints and timeline. Only authorized comparisons include a host count. Each export is audited. Standalone HTML uses UTC and omits usernames, addresses, raw logs and free text. Each language prints on a separate page.
 

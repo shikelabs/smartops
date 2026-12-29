@@ -1466,7 +1466,10 @@ def test_center_has_one_first_inspection_flow_without_claiming_ssh_or_ai_success
     assert "onOpen(next.section)" in brief
     for key, target in (("setupLicense", "license"), ("setupHost", "assets"), ("setupJob", "collection")):
         assert re.search(rf"title: t\('{key}'\).*section: '{target}'", brief)
-    assert "c.completed && c.completed === c.jobs" in brief
+    assert "c.jobs > 0 && c.completed === c.jobs" in brief
+    assert "c.scheduled === c.assets" in brief
+    assert "Date.parse(c.next_at) > Date.parse(data.as_of)" in brief
+    assert "identityHasGaps(security)" in brief
     assert "!data.pending_approvals" in brief
     assert "!data.open_incidents" in brief
     assert "setActiveSection('brief')" in main

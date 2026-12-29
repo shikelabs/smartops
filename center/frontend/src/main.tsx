@@ -101,8 +101,8 @@ type RecentItem = {
 type OverviewData = {
   license: { status: string; reason: string; max_assets: number | null; last_heartbeat_at: string | null; enabled_features?: string[]; allowed_modes?: string[] };
   asset_summary: { total: number; limit: number | null; by_type: CountMap; by_health: CountMap };
-  collection_summary: { total_runs: number; success_runs: number; failed_runs: number; health_percent: number };
-  incident_summary: { total: number; open: number; by_severity: CountMap; by_status: CountMap };
+  collection_summary: { total_runs: number; success_runs: number; failed_runs: number; health_percent: number | null };
+  incident_summary: { total: number; open: number; urgent?: number; by_severity: CountMap; by_status: CountMap };
   approval_summary: { total: number; pending: number; by_status: CountMap };
   action_summary: { total: number; success: number; failed: number; success_rate: number };
   loop_summary: {
@@ -746,7 +746,8 @@ type RenderContext = {
 function renderCenterSection(ctx: RenderContext) {
   const { section, payload, loading } = ctx;
   const overview = payload.overview;
-  const highRisk = overview?.incident_summary.by_severity.high ?? 0;
+  const highRisk = urgentCount(overview);
+  const rate = collectionRate(overview);
   const pendingApproval = overview?.approval_summary.pending ?? 0;
   const failedActions = overview?.action_summary.failed ?? 0;
   const focusCount = highRisk + pendingApproval + failedActions;
@@ -826,17 +827,17 @@ function renderCenterSection(ctx: RenderContext) {
             />
             <MetricCard
               title={translate('collectionHealth')}
-              value={overview?.collection_summary.health_percent ?? 0}
-              suffix="%"
+              value={rate ?? translate('unknown')}
+              suffix={rate === null ? undefined : '%'}
               hint={translate('failedCollections', { v0: overview?.collection_summary.failed_runs ?? 0 })}
-              tone={(overview?.collection_summary.failed_runs ?? 0) > 0 ? 'warning' : 'success'}
+              tone={rate === null ? 'neutral' : (overview?.collection_summary.failed_runs ?? 0) > 0 ? 'warning' : 'primary'}
               loading={loading}
               onClick={() => ctx.setActiveSection('collection')}
             />
             <MetricCard
               title={translate('openIncidents')}
               value={overview?.incident_summary.open ?? 0}
-              hint={translate('highRisk', { v0: overview?.incident_summary.by_severity.high ?? 0 })}
+              hint={translate('highRisk', { v0: highRisk })}
               tone={(overview?.incident_summary.open ?? 0) > 0 ? 'danger' : 'neutral'}
               loading={loading}
               onClick={() => ctx.setActiveSection('incidents')}
@@ -884,7 +885,7 @@ function renderCenterSection(ctx: RenderContext) {
           <section className="workbench">
             <Card title={translate('assetsAndInspections')} size="small" loading={loading} extra={<Button size="small" onClick={() => ctx.setActiveSection('collection')}>{translate('viewInspections')}</Button>}>
               <Space direction="vertical" className="full-width" size={14}>
-                <Progress percent={overview?.collection_summary.health_percent ?? 0} size="small" />
+                {rate === null ? <span>{translate('unknown')}</span> : <Progress percent={rate} size="small" />}
                 <div className="metric-strip">
                   <span>{translate('collectionRuns')}{overview?.collection_summary.total_runs ?? 0}</span>
                   <span>{translate('failedCollectionsLabel')}{overview?.collection_summary.failed_runs ?? 0}</span>
@@ -934,7 +935,7 @@ function renderCollection(ctx: RenderContext) {
     jobs={ctx.payload.collectionJobs}
     runs={ctx.payload.collectionRuns}
     templates={ctx.payload.collectionTemplates}
-    healthPercent={ctx.payload.overview?.collection_summary.health_percent ?? 0}
+    healthPercent={collectionRate(ctx.payload.overview)}
     role={ctx.role}
     loading={ctx.loading}
     working={ctx.working}
@@ -953,7 +954,7 @@ function renderIncidentSection(ctx: RenderContext) {
     focus={ctx.briefIncident}
     incidents={ctx.payload.incidents}
     openCount={ctx.payload.overview?.incident_summary.open ?? 0}
-    highCount={ctx.payload.overview?.incident_summary.by_severity.high ?? 0}
+    highCount={urgentCount(ctx.payload.overview)}
     aiCount={ctx.payload.overview?.loop_summary.ai_analyses ?? 0}
     role={ctx.role}
     loading={ctx.loading}
@@ -1144,9 +1145,19 @@ function postBody(body: unknown): RequestInit {
   return { method: "POST", headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
 }
 
+function collectionRate(data: OverviewData | null) {
+  const runs = data?.collection_summary;
+  return runs?.total_runs && runs.success_runs + runs.failed_runs > 0 ? runs.health_percent ?? null : null;
+}
+
+function urgentCount(data: OverviewData | null) {
+  const incidents = data?.incident_summary;
+  return incidents?.urgent ?? ((incidents?.by_severity.high ?? 0) + (incidents?.by_severity.critical ?? 0));
+}
+
 function buildPendingItems(data: OverviewData | null): PendingItem[] {
   return [
-    { label: translate('highRiskIncidents'), value: data?.incident_summary.by_severity.high ?? 0, color: 'red', section: 'incidents' },
+    { label: translate('highRiskIncidents'), value: urgentCount(data), color: 'red', section: 'incidents' },
     { label: translate('awaitingApproval'), value: data?.approval_summary.pending ?? 0, color: 'gold', section: 'approvals' },
     { label: translate('collectionFailed'), value: data?.collection_summary.failed_runs ?? 0, color: 'orange', section: 'collection' },
     { label: translate('executionFailed'), value: data?.action_summary.failed ?? 0, color: 'volcano', section: 'approvals' },

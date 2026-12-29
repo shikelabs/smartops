@@ -329,6 +329,9 @@ export function EventDetail({ incident, request, canReview, runAction, onSaved }
 
 export function EventCenter({ incidents, focus, openCount, highCount, aiCount, role, loading, working, request, runAction, onCreateApproval }: EventProps) {
   const canManage = role === 'system_admin' || role === 'operations_user';
+  const priority = (row: IncidentRow) => row.status === 'open'
+    ? (['critical', 'high', 'medium', 'low'].indexOf(row.severity) + 1 || 5) : 6;
+  const ordered = [...incidents].sort((a, b) => priority(a) - priority(b));
   const { t } = useLanguage();
   const [detail, setDetail] = useState<{ title: 'incidentDetails' | 'aiAnalysisLabel'; incident: IncidentRow } | null>(null);
   const handled = useRef<BriefIncident>();
@@ -385,7 +388,7 @@ export function EventCenter({ incidents, focus, openCount, highCount, aiCount, r
     </div>
     <section className="single-panel">
       <Card title={translate('incidentList')} size="small" loading={loading}>
-        <Table rowKey="incident_id" size="small" pagination={{ pageSize: 15, hideOnSinglePage: true }} dataSource={incidents} columns={[
+        <Table rowKey="incident_id" size="small" pagination={{ pageSize: 15, hideOnSinglePage: true }} dataSource={ordered} columns={[
           { title: translate('title'), render: (_, row: IncidentRow) => title(row) },
           { title: translate('severity'), dataIndex: 'severity', render: (value: string) => <Tag color={severityColor(value)}>{severityText()[value] ?? value}</Tag> },
           { title: translate('status'), dataIndex: 'status', render: (value: string) => <Tag color={statusColor(value)}>{statusText()[value] ?? value}</Tag> },
@@ -420,6 +423,13 @@ export function EventCenter({ incidents, focus, openCount, highCount, aiCount, r
 
 export function ApprovalCenter({ approvals, actionRuns, pendingCount, successRate, role, loading, working, request, runAction }: ApprovalProps) {
   const canManage = role === 'system_admin';
+  const now = Date.now();
+  const deadline = (row: ApprovalRow) => {
+    const expires = Date.parse(row.review_expires_at || '');
+    return row.status === 'pending' && expires > now ? expires : Number.MAX_SAFE_INTEGER;
+  };
+  const reviews = [...approvals].sort((a, b) => deadline(a) - deadline(b));
+  const actions = [...actionRuns].sort((a, b) => Number(b.status === 'uncertain') - Number(a.status === 'uncertain'));
   const [detail, setDetail] = useState<{ title: string; content: React.ReactNode } | null>(null);
   return <>
     <div className="summary-grid">
@@ -430,7 +440,7 @@ export function ApprovalCenter({ approvals, actionRuns, pendingCount, successRat
     </div>
     <section className="workbench">
       <Card title={translate('approvalRequests')} size="small" loading={loading}>
-        <Table rowKey="approval_request_id" size="small" pagination={{ pageSize: 10, hideOnSinglePage: true }} dataSource={approvals} columns={[
+        <Table rowKey="approval_request_id" size="small" pagination={{ pageSize: 10, hideOnSinglePage: true }} dataSource={reviews} columns={[
           { title: translate('approvalId'), dataIndex: 'approval_request_id' },
           { title: translate('executionTool'), render: (_, row: ApprovalRow) => <>{row.capability_id || row.playbook_id}<br />
             {row.review_target?.hostname} <Tag>{row.risk_level}</Tag></> },
@@ -442,7 +452,7 @@ export function ApprovalCenter({ approvals, actionRuns, pendingCount, successRat
         ]} />
       </Card>
       <Card title={translate('executionHistory')} size="small" loading={loading}>
-        <Table rowKey="action_run_id" size="small" pagination={{ pageSize: 10, hideOnSinglePage: true }} dataSource={actionRuns} columns={[
+        <Table rowKey="action_run_id" size="small" pagination={{ pageSize: 10, hideOnSinglePage: true }} dataSource={actions} columns={[
           { title: translate('executionId'), dataIndex: 'action_run_id' },
           { title: translate('approvalId'), dataIndex: 'approval_request_id' },
           { title: translate('status'), dataIndex: 'status', render: (value: string) => <Tag color={statusColor(value)}>{statusText()[value] ?? value}</Tag> },

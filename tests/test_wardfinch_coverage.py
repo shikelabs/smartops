@@ -66,7 +66,10 @@ def test_security_coverage_is_read_only_and_matches_the_brief(coverage_store):
     assert assets["three"]["status"] == "stale"
     assert assets["four"]["status"] == "unassigned" and assets["four"]["last_observed_at"] is None
     assert assets["five"]["status"] == "not_applicable"
-    assert client.get("/api/dashboard/brief").json()["identity_security"]["recent_assets"] == 1
+    summary = client.get("/api/dashboard/brief").json()["identity_security"]
+    assert summary["recent_assets"] == 1 and summary["applicable"] == 4
+    assert summary["incomplete"] == summary["stale"] == summary["unassigned"] == summary["not_applicable"] == 1
+    assert "assets" not in summary and "192.0.2.5" not in str(summary)
     assert client.post(url).status_code == 405
     with factory() as session:
         session.get(CollectionJob, "j").enabled = False

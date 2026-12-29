@@ -176,10 +176,18 @@ def test_diagnosis_does_not_reuse_busy_task_for_another_policy_or_revision(sessi
 
 @pytest.mark.parametrize("state", ["queued", "running", "observing", "failed", "budget_exhausted", "unavailable"])
 def test_diagnosis_progress_is_local_bounded_and_revision_scoped(session, monkeypatch, state):
+    from aiops_common.license import LicenseState
     from fastapi import Response
     from center.backend.app.main import analyze_incident, list_incidents
     from center.backend.app.models import AgentSession, AgentSupervisorState
     from center.backend.app.schemas import AIAnalyzeRequest
+    from center.backend.app.services.dashboard import build_operations_brief
+
+    def workload():
+        brief = build_operations_brief(session, LicenseState("active", "test", frozenset()))
+        assert "internal_failure_details" not in str(brief)
+        assert "diagnosis_task_id" not in str(brief)
+        return brief["investigations"]
 
     monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_MODE", "diagnosis")
     result = analyze_incident("inc_one", AIAnalyzeRequest(data_policy="strict"), session, None)
@@ -206,9 +214,53 @@ def test_diagnosis_progress_is_local_bounded_and_revision_scoped(session, monkey
         "followup_round": 0, "max_followup_rounds": 2,
     }
     assert "internal_failure_details" not in str(summary)
+    active = state in {"queued", "running", "observing"}
+    assert workload() == {
+        "active": int(active), "observing": int(state == "observing"), "blocked": int(not active),
+        "focus": {"incident_id": "inc_one", "evidence_revision": 1},
+    }
+    empty = {"active": 0, "observing": 0, "blocked": 0, "focus": None}
+    monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE", "shadow")
+    assert workload() == empty
+    monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE", "active")
     session.get(Incident, "inc_one").evidence_revision += 1
     session.commit()
     assert "diagnosis" not in list_incidents(Response(), session)["items"][0]
+    assert workload() == empty
+
+
+def test_brief_counts_each_live_investigation_once_and_excludes_final_and_closed(session, monkeypatch):
+    from aiops_common.license import LicenseState
+    from center.backend.app.main import analyze_incident
+    from center.backend.app.schemas import AIAnalyzeRequest
+    from center.backend.app.services.dashboard import build_operations_brief
+    from center.backend.app.agents.repository import AgentRuntimeRepository
+
+    monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_MODE", "diagnosis")
+    for name, severity in (("medium", "medium"), ("closed", "critical"), ("done", "critical")):
+        session.add(Incident(incident_id=name, title="Review", status="open", severity=severity, asset_ids=[],
+                             evidence={"event_ids": []}, evidence_revision=1))
+    session.commit()
+    for name in ("medium", "closed", "done", "inc_one"):
+        result = analyze_incident(name, AIAnalyzeRequest(data_policy="strict"), session, None)
+    first = session.get(AgentTask, result["diagnosis_task_id"])
+    first.status = "succeeded"
+    first.created_at = datetime.utcnow() - timedelta(minutes=3)
+    session.get(Incident, "closed").status = "resolved"
+    session.add(AIAnalysisRecord(analysis_id="summary", incident_id="done", evidence_revision=1,
+                                 data_policy="strict", is_final=True, response_payload={"summary": "Reviewed"}))
+    session.commit()
+    AgentRuntimeRepository(session).enqueue_task(
+        session_id=first.session_id, agent_type="diagnosis", objective="review",
+        input_refs={"incident_id": "inc_one", "evidence_revision": 1, "diagnosis_round": 1},
+        idempotency_key="brief-second-round",
+    )
+    brief = build_operations_brief(session, LicenseState("active", "test", frozenset()))
+    assert brief["open_incidents"] == 3 and brief["urgent_incidents"] == 2
+    assert brief["investigations"] == {
+        "active": 2, "observing": 0, "blocked": 0,
+        "focus": {"incident_id": "inc_one", "evidence_revision": 1},
+    }
 
 @pytest.mark.parametrize("role", ["supervisor", "planning", "observation"])
 def test_pending_agent_work_cannot_outlive_stage(session, monkeypatch, role):

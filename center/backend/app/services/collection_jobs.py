@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -41,7 +41,9 @@ DEFAULT_COLLECTION_TIMEZONE = "Asia/Shanghai"
 TERMINAL_COLLECTION_RUN_STATUSES = {"success", "partial_failure", "failed", "cancelled"}
 
 
-def validate_collection_schedule(schedule: str, timezone_name: str) -> datetime | None:
+def validate_collection_schedule(
+    schedule: str, timezone_name: str, *, after: datetime | None = None,
+) -> datetime | None:
     try:
         zone = ZoneInfo(timezone_name)
     except ZoneInfoNotFoundError as exc:
@@ -55,7 +57,8 @@ def validate_collection_schedule(schedule: str, timezone_name: str) -> datetime 
     except ValueError as exc:
         raise InvalidCollectionScheduleError("采集计划格式无效") from exc
 
-    next_run_at = trigger.get_next_fire_time(None, datetime.now(zone))
+    start = after.astimezone(zone) + timedelta(microseconds=1) if after is not None else datetime.now(zone)
+    next_run_at = trigger.get_next_fire_time(None, start)
     if next_run_at is None:
         raise InvalidCollectionScheduleError("采集计划格式无效")
     return next_run_at.astimezone(timezone.utc)

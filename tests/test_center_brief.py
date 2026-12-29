@@ -3,11 +3,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from fastapi.testclient import TestClient
 
-from center.backend.app.db.session import (
-    create_sqlite_memory_session_factory,
-    get_session,
-    initialize_database,
-)
+from center.backend.app.db.session import get_session
 from center.backend.app.main import app
 from center.backend.app.models import (
     ActionRun,
@@ -20,27 +16,39 @@ from center.backend.app.models import (
 
 
 @pytest.fixture
-def center():
-    engine, sessions = create_sqlite_memory_session_factory()
-    initialize_database(engine)
-
+def center(wardfinch_sessions, monkeypatch):
     def override():
-        with sessions() as session:
+        with wardfinch_sessions() as session:
             yield session
 
-    app.dependency_overrides[get_session] = override
-    try:
-        with sessions() as session:
-            yield TestClient(app), session
-    finally:
-        app.dependency_overrides.pop(get_session, None)
-        engine.dispose()
+    monkeypatch.setitem(app.dependency_overrides, get_session, override)
+    with wardfinch_sessions() as session:
+        yield TestClient(app), session
 
 
 def test_brief_requires_login(center, monkeypatch):
     client, _ = center
     monkeypatch.delenv("SMARTOPS_AUTH_DISABLED")
     assert client.get("/api/dashboard/brief").status_code == 401
+
+
+def test_overview_requires_a_completed_run_before_reporting_a_rate(center):
+    client, session = center
+
+    def summary():
+        return client.get("/api/dashboard").json()["collection_summary"]
+
+    assert summary()["health_percent"] is None
+    for state in ("queued", "running"):
+        session.add(CollectionRun(run_id=state, job_id=state, status=state))
+    session.commit()
+    assert summary() == {"total_runs": 2, "failed_runs": 0, "success_runs": 0, "health_percent": None}
+    session.add(CollectionRun(run_id="success", job_id="finished", status="success"))
+    session.commit()
+    assert summary()["health_percent"] == 100
+    session.add(CollectionRun(run_id="partial", job_id="partial", status="partial_failure"))
+    session.commit()
+    assert summary() == {"total_runs": 4, "failed_runs": 1, "success_runs": 1, "health_percent": 50}
 
 
 def test_brief_counts_only_latest_automatic_runs_and_distinct_assets(center):
@@ -58,7 +66,7 @@ def test_brief_counts_only_latest_automatic_runs_and_distinct_assets(center):
                 asset_ids=assets,
                 template_id="linux_basic_collect",
                 enabled=key != "disabled",
-                schedule="manual" if key == "manual" else "0 * * * *",
+                schedule="manual" if key == "manual" else f"{(now.minute + 20) % 60} * * * *",
                 next_run_at=now + timedelta(minutes=20),
             )
         )
@@ -83,6 +91,7 @@ def test_brief_counts_only_latest_automatic_runs_and_distinct_assets(center):
                 ended_at=at,
                 total_assets=1 if job == "first" else 2,
                 success_assets=1,
+                asset_results=[{"asset_id": "a", "status": status}],
                 error_summary="private-debug",
             )
         )
@@ -142,6 +151,60 @@ def test_brief_distinguishes_approval_and_uncertainty_without_exposing_internals
     assert brief["priority"]["incident_id"] == "current"
     assert brief["priority"]["evidence_revision"] == 1
     assert brief["pending_approvals"] == brief["uncertain_actions"] == 1
+    assert brief["urgent_incidents"] == 1
+    approval = session.get(ApprovalRequest, "review")
+    approval.action_snapshot = {"evidence_revision": 1}
+    session.get(Incident, "current").evidence_revision = 2
+    session.commit()
+    assert client.get("/api/dashboard/brief").json()["pending_approvals"] == 0
+    approval.action_snapshot = {"evidence_revision": 2}
+    session.commit()
+    assert client.get("/api/dashboard/brief").json()["pending_approvals"] == 1
+    for age in (timedelta(minutes=31), timedelta(minutes=-5)):
+        approval.created_at = datetime.utcnow() - age
+        session.commit()
+        assert client.get("/api/dashboard/brief").json()["pending_approvals"] == 0
+        assert client.get("/api/dashboard").json()["approval_summary"]["pending"] == 0
+    approval.created_at = datetime.utcnow()
+    session.get(Incident, "current").status = "resolved"
+    session.commit()
+    assert client.get("/api/dashboard/brief").json()["pending_approvals"] == 0
+    assert client.get("/api/dashboard").json()["incident_summary"]["urgent"] == 0
+    session.get(Incident, "other").severity = "critical"
+    session.commit()
+    assert client.get("/api/dashboard").json()["incident_summary"]["urgent"] == 1
+
+
+@pytest.mark.parametrize("problem", [
+    "never_finished", "clock_skew", "missed_cycle", "bad_schedule", "scope_changed", "no_results", "failed_asset",
+])
+def test_brief_never_counts_stale_or_ambiguous_success_as_completed(center, problem):
+    client, session = center
+    now = datetime.now(timezone.utc)
+    job = CollectionJob(job_id="job", name="Linux", asset_ids=["one"], template_id="linux_basic_collect",
+                        schedule="*/5 * * * *", next_run_at=now + timedelta(minutes=4))
+    run = CollectionRun(run_id="r", job_id="job", trigger_source="schedule", status="success",
+                        created_at=now - timedelta(minutes=12), total_assets=1, success_assets=1, ended_at=now,
+                        asset_results=[{"asset_id": "one", "status": "success"}])
+    if problem == "never_finished":
+        run.ended_at = None
+    elif problem == "clock_skew":
+        run.ended_at = now + timedelta(minutes=2)
+    elif problem == "missed_cycle":
+        # A skipped firing can advance next_run_at without new evidence.
+        run.ended_at = now - timedelta(minutes=10)
+    elif problem == "bad_schedule":
+        job.schedule = "invalid"
+    elif problem == "scope_changed":
+        run.asset_results = [{"asset_id": "different", "status": "success"}]
+    elif problem == "no_results":
+        run.asset_results = []
+    elif problem == "failed_asset":
+        run.asset_results = [{"asset_id": "one", "status": "failed"}]
+    session.add_all([job, run, Asset(asset_id="one", hostname="host", ip="192.0.2.1", asset_type="host_linux")])
+    session.commit()
+    coverage = client.get("/api/dashboard/brief").json()["coverage"]
+    assert coverage["completed"] == 0 and coverage["incomplete"] == 1
 
 
 def test_brief_limits_evidence_to_counts_and_current_final_summary(center):
@@ -158,6 +221,7 @@ def test_brief_limits_evidence_to_counts_and_current_final_summary(center):
             evidence={"event_ids": ["a", "b"], "details": "private-debug"},
         )
     )
+    session.flush()
     for key, revision, final, text in [
         ("first", 1, True, "private-debug"),
         ("pending", 2, False, "private-debug"),

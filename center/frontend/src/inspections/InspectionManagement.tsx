@@ -52,7 +52,7 @@ type Props = {
   jobs: CollectionJobRow[];
   runs: CollectionRunRow[];
   templates: CollectionTemplate[];
-  healthPercent: number;
+  healthPercent: number | null;
   role: 'system_admin' | 'operations_user';
   loading: boolean;
   working: boolean;
@@ -125,7 +125,8 @@ export function InspectionManagement({ jobs, runs, templates, healthPercent, rol
       <Card size="small" loading={loading}><Statistic title={translate('inspectionRuns')} value={runs.length} /></Card>
       <Card size="small" loading={loading}><Statistic title={translate('queuedOrRunning')} value={runs.filter((run) => run.status === 'queued' || run.status === 'running').length} /></Card>
       <Card size="small" loading={loading}><Statistic title={translate('failedInspections')} value={runs.filter((run) => run.status === 'failed' || run.status === 'partial_failure').length} /></Card>
-      <Card size="small" loading={loading}><Statistic title={translate('inspectionHealth')} value={healthPercent} suffix="%" /></Card>
+      <Card size="small" loading={loading}><Statistic title={translate('inspectionHealth')}
+        value={healthPercent ?? translate('unknown')} suffix={healthPercent === null ? undefined : '%'} /></Card>
     </div>
     <section className="workbench">
       <Card title={translate('inspectionsLabel')} size="small" loading={loading}>

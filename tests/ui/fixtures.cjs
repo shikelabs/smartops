@@ -58,7 +58,10 @@ async function mockServices(page, service) {
       running: 0,
       next_at: '2026-12-28T15:00:00Z',
     },
-    identity_security: { recent_assets: 3, open_incidents: 1, window_minutes: 30, continuity_warnings: 1 },
+    identity_security: {
+      recent_assets: 3, open_incidents: 1, window_minutes: 30, continuity_warnings: 1,
+      applicable: 6, incomplete: 1, stale: 1, unassigned: 1, not_applicable: 6,
+    },
     priority: {
       incident_id: incident.incident_id,
       evidence_revision: incident.evidence_revision,
@@ -72,7 +75,12 @@ async function mockServices(page, service) {
       analysis: null,
     },
     open_incidents: 1,
-    pending_approvals: 0,
+    urgent_incidents: 1,
+    investigations: {
+      active: 1, observing: 1, blocked: 0,
+      focus: { incident_id: incident.incident_id, evidence_revision: incident.evidence_revision },
+    },
+    pending_approvals: 1,
     uncertain_actions: 0,
     last_im_delivery: null,
     activity: [
@@ -507,7 +515,10 @@ async function mockServices(page, service) {
             evaluated: 3, skipped: 0,
             files: {
               supporting: 1, counter: 1, unknown: 1, gaps: { unassigned: 1 },
-              citations: [{ relation: 'supporting', observed_at: now, evidence_ids: ['evt_' + '1'.repeat(60), 'evt_' + '2'.repeat(60)] }],
+              citations: [
+                { relation: 'supporting', observed_at: now, evidence_ids: ['evt_' + '1'.repeat(60), 'evt_' + '2'.repeat(60)] },
+                { relation: 'counter', observed_at: now, evidence_ids: ['evt_' + '5'.repeat(60), 'evt_' + '6'.repeat(60)] },
+              ],
             },
             listeners: {
               supporting: 0, counter: 1, unknown: 2, gaps: { incomplete: 1, outside_window: 1 },
@@ -527,6 +538,7 @@ async function mockServices(page, service) {
   return {
     now,
     brief,
+    dashboard,
     review,
     baseline,
     channel,

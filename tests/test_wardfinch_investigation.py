@@ -252,12 +252,14 @@ def test_brief_shows_security_evidence_separately_from_health(database, tmp_path
     def brief():
         return build_operations_brief(database, LicenseState("active", "test", frozenset()))
 
-    assert brief()["identity_security"] == {"recent_assets": 0, "open_incidents": 0, "window_minutes": 30, "continuity_warnings": 0}
+    common = {"window_minutes": 30, "continuity_warnings": 0, "applicable": 1,
+              "stale": 0, "unassigned": 0, "not_applicable": 0}
+    assert brief()["identity_security"] == {**common, "recent_assets": 0, "open_incidents": 0, "incomplete": 1}
     persist_collection_result(database, "job", _collect(tmp_path, "run", "a", _lines()))
     summary = brief()
     assert summary["priority"]["rule_id"] == "ssh_failed_password"
     assert summary["priority"]["login_finding"] == "privilege_change_after_login"
-    assert summary["identity_security"] == {"recent_assets": 1, "open_incidents": 1, "window_minutes": 30, "continuity_warnings": 0}
+    assert summary["identity_security"] == {**common, "recent_assets": 1, "open_incidents": 1, "incomplete": 0}
     assert "192.0.2.5" not in str(summary) and "alice" not in str(summary)
     database.get(CollectionJob, "job").asset_ids = []
     database.commit()

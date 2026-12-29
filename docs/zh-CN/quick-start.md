@@ -133,6 +133,8 @@ sudo "$bundle" mfa-enable --lang zh-CN
 
 ![四种群通知通道（示例配置）](../images/wardfinch-notifications-zh-CN.png)
 
+![管理员查看单个通道的投递记录与处理建议](../images/wardfinch-deliveries-zh-CN.png)
+
 [查看手机端 Telegram 配置表单](../images/wardfinch-notification-form-zh-CN.png)
 
 ### 试点前检查

@@ -3,12 +3,15 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import case, func, select
+from sqlalchemy import String, case, cast, func, or_, select
 from sqlalchemy.orm import Session
 
 from aiops_common.license import LicenseClaims, LicenseState
 from aiops_common.rules import default_rules
 from aiops_common.safe_text import redact_secret_material
+from center.backend.app.action.authority import REVIEW_TTL
+from center.backend.app.services.collection_jobs import validate_collection_schedule
+from center.backend.app.services.diagnosis_requests import investigation_summary
 from center.backend.app.services.host_baselines import baseline_summary
 from center.backend.app.services.listener_scope import listener_summary
 from center.backend.app.services.login_investigation import review_for_evidence
@@ -35,11 +38,14 @@ def build_center_dashboard(
     last_heartbeat_at: datetime | None,
 ) -> dict[str, Any]:
     asset_total = _count(session, Asset)
-    collection_total = _count(session, CollectionRun)
-    collection_failed = _count_where(session, CollectionRun, CollectionRun.status != "success")
-    collection_success = max(0, collection_total - collection_failed)
+    runs = _count_by(session, CollectionRun.status)
+    collection_total = sum(runs.values())
+    completed = collection_total - runs.get("queued", 0) - runs.get("running", 0)
+    collection_success = runs.get("success", 0)
+    collection_failed = completed - collection_success
     incident_total = _count(session, Incident)
-    pending_approvals = _count_where(session, ApprovalRequest, ApprovalRequest.status == "pending")
+    open_count, urgent_count = _open_incidents(session)
+    pending_approvals = _pending_approvals(session, datetime.now(timezone.utc))
     action_total = _count(session, ActionRun)
     successful_actions = _count_where(session, ActionRun, ActionRun.status == "success")
     verified_actions = _count_where(session, ActionRun, ActionRun.exit_code.is_not(None))
@@ -66,11 +72,12 @@ def build_center_dashboard(
             "total_runs": collection_total,
             "success_runs": collection_success,
             "failed_runs": collection_failed,
-            "health_percent": _percent(collection_success, collection_total, default=100),
+            "health_percent": _percent(collection_success, completed) if completed else None,
         },
         "incident_summary": {
             "total": incident_total,
-            "open": _count_where(session, Incident, Incident.status == "open"),
+            "open": open_count,
+            "urgent": urgent_count,
             "by_severity": _count_by(session, Incident.severity),
             "by_status": _count_by(session, Incident.status),
         },
@@ -178,9 +185,9 @@ def _count_by(session: Session, column: Any) -> dict[str, int]:
     return {str(value or "unknown"): int(count) for value, count in rows}
 
 
-def _percent(part: int, total: int, default: int = 0) -> int:
+def _percent(part: int, total: int) -> int:
     if total == 0:
-        return default
+        return 0
     return round(part / total * 100)
 
 
@@ -210,17 +217,33 @@ def _missing_logs(run_id: Any):
     )
 
 
+def _current_success(row: Any, now: datetime, targets: set[str]) -> bool:
+    # A skipped firing advances next_run_at without creating a new run.
+    if not row.ended_at or not row.created_at or not _utc(row.created_at) <= _utc(row.ended_at) <= now:
+        return False
+    try:
+        following = validate_collection_schedule(row.schedule, row.timezone, after=_utc(row.ended_at))
+    except (ValueError, OverflowError):
+        return False
+    if not following or following <= now:
+        return False
+    # A matching total alone cannot distinguish two assignments of the same size.
+    results = row.asset_results
+    if not isinstance(results, list) or len(results) != len(targets):
+        return False
+    return {
+        item["asset_id"] for item in results
+        if isinstance(item, dict) and isinstance(item.get("asset_id"), str)
+        and item.get("status") == "success" and not item.get("failed_command_count")
+    } == targets
+
+
 def _schedule_coverage(session: Session, now: datetime) -> dict[str, Any]:
     # A manual run must not obscure a failed or missing scheduled check.
     ranked = (
         select(
             CollectionRun.job_id,
             CollectionRun.run_id,
-            CollectionRun.status,
-            CollectionRun.ended_at,
-            CollectionRun.success_assets,
-            CollectionRun.failed_assets,
-            CollectionRun.total_assets,
             func.row_number()
             .over(
                 partition_by=CollectionRun.job_id,
@@ -235,13 +258,23 @@ def _schedule_coverage(session: Session, now: datetime) -> dict[str, Any]:
         select(
             CollectionJob.asset_ids,
             CollectionJob.next_run_at,
-            ranked,
+            CollectionJob.schedule,
+            CollectionJob.timezone,
+            CollectionRun.status,
+            CollectionRun.ended_at,
+            CollectionRun.created_at,
+            CollectionRun.asset_results,
+            CollectionRun.success_assets,
+            CollectionRun.failed_assets,
+            CollectionRun.total_assets,
             _missing_logs(ranked.c.run_id),
         )
+        .select_from(CollectionJob)
         .outerjoin(
             ranked,
             (ranked.c.job_id == CollectionJob.job_id) & (ranked.c.position == 1),
         )
+        .outerjoin(CollectionRun, CollectionRun.run_id == ranked.c.run_id)
         .where(CollectionJob.enabled.is_(True), CollectionJob.schedule != "manual")
     )
     assets = set(session.scalars(select(Asset.asset_id)))
@@ -262,12 +295,12 @@ def _schedule_coverage(session: Session, now: datetime) -> dict[str, Any]:
             counts["running"] += 1
         elif (
             row.status == "success"
-            and row.ended_at
             and not row.missing_logs
             and not row.failed_assets
             and targets
             and targets <= assets
             and row.total_assets == row.success_assets == len(targets)
+            and _current_success(row, now, targets)
         ):
             counts["completed"] += 1
         else:
@@ -317,6 +350,8 @@ def _identity_security(session: Session, now: datetime) -> dict[str, int]:
     return {
         "window_minutes": identity["window_minutes"],
         "recent_assets": identity["counts"]["recent"],
+        "applicable": identity["applicable"],
+        **{key: identity["counts"][key] for key in ("unassigned", "stale", "incomplete", "not_applicable")},
         "continuity_warnings": identity["continuity_warnings"],
         "open_incidents": identity["open_incidents"],
     }
@@ -361,9 +396,31 @@ def _recent_inspections(session: Session, trigger: str, count: int) -> list[dict
     return results
 
 
+def _pending_approvals(session: Session, now: datetime) -> int:
+    # Approval creation timestamps are stored as UTC without a zone.
+    created_before = now.replace(tzinfo=None)
+    revision = ApprovalRequest.action_snapshot["evidence_revision"].as_string()
+    return session.scalar(
+        select(func.count()).select_from(ApprovalRequest)
+        .join(Incident, Incident.incident_id == ApprovalRequest.incident_id)
+        .where(Incident.status == "open", ApprovalRequest.status == "pending",
+               or_(revision.is_(None), cast(revision, String) == cast(Incident.evidence_revision, String)),
+               ApprovalRequest.created_at > created_before - REVIEW_TTL, ApprovalRequest.created_at <= created_before)
+    ) or 0
+
+
+def _open_incidents(session: Session) -> tuple[int, int]:
+    open_count, urgent_count = session.execute(
+        select(func.count(), func.count(case((Incident.severity.in_(("critical", "high")), 1))))
+        .select_from(Incident).where(Incident.status == "open")
+    ).one()
+    return open_count, urgent_count
+
+
 def build_operations_brief(session: Session, license_state: LicenseState) -> dict[str, Any]:
     """Never forward raw evidence, action output or approval parameters."""
     now = datetime.now(timezone.utc)
+    open_count, urgent_count = _open_incidents(session)
     priority = session.execute(
         select(
             Incident.title,
@@ -395,9 +452,11 @@ def build_operations_brief(session: Session, license_state: LicenseState) -> dic
         "identity_security": _identity_security(session, now),
         "file_integrity": baseline_summary(session, now),
         "tcp_listeners": listener_summary(session, now),
-        "open_incidents": _count_where(session, Incident, Incident.status == "open"),
+        "open_incidents": open_count,
+        "urgent_incidents": urgent_count,
+        "investigations": investigation_summary(session),
         "priority": _priority_details(session, priority) if priority else None,
-        "pending_approvals": _count_where(session, ApprovalRequest, ApprovalRequest.status == "pending"),
+        "pending_approvals": _pending_approvals(session, now),
         "uncertain_actions": _count_where(session, ActionRun, ActionRun.status == "uncertain"),
         "last_im_delivery": _utc(delivered).isoformat() if delivered else None,
         "last_manual": manual[0] if manual else None,
