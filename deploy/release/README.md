@@ -24,7 +24,7 @@ python3 -m scripts.sign_catalog
 
 仅在受控构建机上更新依赖时，用 uv 运行 `sh deploy/release/lock_backends.sh`，审核两份锁文件和基础镜像摘要。Python 3.11 的 Linux amd64 镜像只接受哈希匹配的二进制包。构建工具使用 Syft 1.58、OSV-Scanner 2.8、Cosign 3.1 或另行验证的兼容版本。运行中的 Agent 不下载这些工具。
 
-按[离线公告库说明](https://google.github.io/osv-scanner/usage/offline-mode/)为批准的软件生态准备全新缓存，例如 `osv-scalibr/PyPI/all.zip`。设定快照版本和以 Unix 秒表示的采集、到期时间，执行一次以下命令。
+按[离线公告库说明](https://google.github.io/osv-scanner/usage/offline-mode/)准备全新缓存。本轮镜像涉及 Debian、Alpine、PyPI、Go 和 npm。按大小写分别放在 `osv-scalibr/<生态名>/all.zip`。即使其他库已有命中，任一公告库加载错误仍会阻止打包。设定快照版本和以 Unix 秒表示的采集、到期时间，执行一次以下命令。
 
 ```sh
 export SMARTOPS_ADVISORY_CACHE=/secure/approved-osv
@@ -59,6 +59,8 @@ deploy/release/build_center_bundle.sh dist
 `SMARTOPS_SKIP_IMAGE_ARCH_CHECK=1` 跳过假归档检查；这些选项不得用于客户交付。正式构建如果注入预构建镜像归档，构建器仍会加载归档并逐个核对镜像架构。
 
 ## 发布前检查
+
+整包签名前核对 `inventory/index.json`。比较扫描器列出的 `packages_reported` 和可核对的 `packages_checked`。缺少名称、版本或对应公告库的条目列入 `uncovered`。`review` 表示有公告命中，`partial` 表示无命中但有覆盖缺口。逐镜像复核命中和缺口，记录处置依据并重新构建。多个标签可能重复引用同一个镜像。缺少软件包标识的文件需单独评估。完整性校验通过后仍须完成发布风险复核。
 
 由发布方通过独立 Cosign 密钥为最终的完整安装包签名，并提供相应的 Sigstore 签名文件。通过独立渠道取得可信脚本和公钥，单独分发可信的 Sigstore 根文件。先验证再运行安装包。安装包内置公钥只用于内部一致性校验。已签名部署在升级和回退时要求同一发布方签名。更换签名密钥前须单独规划信任迁移。
 

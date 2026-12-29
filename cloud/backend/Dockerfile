@@ -18,6 +18,9 @@ COPY scripts/check_release_readiness.py /app/scripts/check_release_readiness.py
 COPY scripts/migrate_database.py /app/scripts/migrate_database.py
 COPY scripts/migration_contracts.py /app/scripts/migration_contracts.py
 RUN pip install --timeout 120 --retries 10 --no-cache-dir --require-hashes --only-binary=:all: -r /app/cloud/backend/requirements.lock && pip check
+# Only the controlled builder installs packages. Check the runtime after removing its installers.
+RUN python -m pip uninstall -y setuptools wheel pip && \
+    python -c "from importlib.util import find_spec; import uvicorn; assert not any(find_spec(p) for p in ('pip', 'setuptools', 'wheel'))"
 RUN codex --version
 EXPOSE 8001
 CMD ["uvicorn", "cloud.backend.app.main:app", "--host", "0.0.0.0", "--port", "8001"]

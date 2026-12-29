@@ -10,6 +10,6 @@ COPY cloud/frontend/src cloud/frontend/src
 WORKDIR /app/cloud/frontend
 RUN corepack enable && corepack prepare pnpm@10.13.1 --activate && pnpm install --frozen-lockfile && pnpm run build
 
-FROM nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
+FROM nginx:1.30.9-alpine-slim@sha256:2192246648c6f5e77d39051cc572201eca0eb006a4bad0347eeab4768415b682
 COPY --from=build /app/cloud/frontend/dist /usr/share/nginx/html
 COPY cloud/frontend/nginx.conf /etc/nginx/conf.d/default.conf

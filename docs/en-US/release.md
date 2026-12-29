@@ -1,6 +1,6 @@
 # Build and verify WardFinch releases
 
-[Home](../../README.md) · [Installers](installation.md) · [Upgrade](upgrade.md)
+[Home](../../README.md) · [简体中文](../../deploy/release/README.md) · [Installers](installation.md) · [Upgrade](upgrade.md)
 
 Use a controlled Linux amd64 builder with Docker, OpenSSL, Git, Python 3.11+, PyYAML and cryptography. The build can contact registries for base images and packages. Review dependency provenance, digests, notices and redistribution terms before release. The [architecture review](architecture-review.md) describes additional proposed checks.
 
@@ -21,7 +21,7 @@ Review the new public pin and signatures and record the released revision. For s
 
 Use `sh deploy/release/lock_backends.sh` with uv on the controlled builder only when updating dependencies. Review both lockfiles and base image digests. The Python 3.11 Linux amd64 images require hashes and binary wheels. Use Syft 1.58, OSV-Scanner 2.8 and Cosign 3.1 or a separately verified compatible release. Keep these tools on the builder.
 
-Stage the [OSV offline databases](https://google.github.io/osv-scanner/usage/offline-mode/) for the approved ecosystems in a new cache, for example `osv-scalibr/PyPI/all.zip`. Supply a version, observation time and expiry as Unix seconds. Run the following once.
+Stage the [OSV offline databases](https://google.github.io/osv-scanner/usage/offline-mode/) in a new cache. Current images include Debian, Alpine, PyPI, Go and npm packages. Use the exact ecosystem name in `osv-scalibr/<ecosystem>/all.zip`. The builder stops on a database load error, including when another ecosystem has matches. Supply a version, observation time and expiry as Unix seconds. Run the following once.
 
 ```sh
 export SMARTOPS_ADVISORY_CACHE=/secure/approved-osv
@@ -45,6 +45,8 @@ deploy/release/build_center_bundle.sh dist
 The builder checks image architecture and packages images, Compose, configuration, the management script, bilingual quick starts, a manifest, hashes, an SPDX image list, per-image CycloneDX inventories and offline advisory reports under `inventory/`. Review matches and uncovered components, including packages without a PURL. A missing match does not imply complete coverage. It signs the checksums and self-verifies each installer. Reserve unsigned bundles, fake archives and architecture-check bypasses for isolated tests.
 
 ## Release gate
+
+Review `inventory/index.json` before signing the complete file. Compare `packages_reported` with `packages_checked`. Missing names, versions or ecosystem databases appear under `uncovered`. A `review` result indicates advisory matches. A `partial` result indicates gaps without a match. Review both counts on each image, record decisions and rerun after changes. Shared images can repeat the same advisory. File components without package identifiers require separate review. Package integrity checks alone cannot establish release readiness.
 
 Have the release issuer sign the entire final installer with its separate Cosign key and supply the corresponding Sigstore bundle. Keep the [verifier and issuer key](https://docs.sigstore.dev/cosign/verifying/verify/) in an independently trusted location. Distribute the approved Sigstore trusted root separately for offline verification. Verify before executing any part of the download. The packaged public key alone cannot establish issuer identity. Signed installations require the same publisher for upgrades and rollback. Plan a separate trust migration before changing keys.
 

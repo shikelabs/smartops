@@ -26,6 +26,15 @@ def test_backend_install_uses_hash_locked_transitive_dependencies(service):
         assert {"asyncssh", "openpyxl", "redis", "dramatiq", "python-multipart"} <= packages.keys()
 
 
+@pytest.mark.parametrize("service", ["center", "cloud"])
+def test_release_limits_runtime_tools_to_installed_applications(service):
+    web = (ROOT / service / "frontend/Dockerfile").read_text()
+    assert re.search(r"^FROM nginx:\d+\.\d+\.\d+-alpine-slim@sha256:[0-9a-f]{64}$", web, re.M)
+    api = (ROOT / service / "backend/Dockerfile").read_text()
+    assert api.index("pip check") < api.index("pip uninstall -y setuptools wheel pip")
+    assert "find_spec" in api and "uvicorn" in api
+
+
 def test_release_pins_every_base_image():
     for recipe in ROOT.glob("*/**/Dockerfile"):
         if recipe.relative_to(ROOT).parts[0] not in {"center", "cloud", "guard"} or "node_modules" in recipe.parts:
@@ -43,10 +52,12 @@ def test_offline_inventory_binds_each_image_and_validates_frozen_database(tmp_pa
 
     db = tmp_path / "database"
     db.mkdir()
-    frozen = db / "pypi.zip"
+    frozen = db / "osv-scalibr/PyPI/all.zip"
+    frozen.parent.mkdir(parents=True)
     frozen.write_bytes(b"fixture")
     sha = lambda data: hashlib.sha256(data).hexdigest()
-    snapshot = {"version": "2026-12-30", "as_of": 100, "expires": 300, "files": {"pypi.zip": sha(b"fixture")}}
+    snapshot = {"version": "2026-12-30", "as_of": 100, "expires": 300,
+                "files": {"osv-scalibr/PyPI/all.zip": sha(b"fixture")}}
     pin = sha(json.dumps(snapshot).encode())
     (db / "snapshot.json").write_text(json.dumps(snapshot))
     assert verify_snapshot(db, pin, 120) == "2026-12-30"
@@ -57,6 +68,7 @@ def test_offline_inventory_binds_each_image_and_validates_frozen_database(tmp_pa
     archive = tmp_path / "images.tar"
     images = _sample_images(archive)
     calls = []
+    diagnostic = ""
 
     def run(args, **kwargs):
         calls.append(args)
@@ -72,8 +84,15 @@ def test_offline_inventory_binds_each_image_and_validates_frozen_database(tmp_pa
         else:
             assert args[0] == "osv-scanner" and "--offline" in args and "--all-packages" in args
             assert kwargs["env"]["OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY"] == str(db)
-            report = {"results": [{"packages": [{"vulnerabilities": [{"id": "SAMPLE"}]}]}]}
-        return subprocess.CompletedProcess(args, 0 if args[0] == "syft" else 1, stdout=json.dumps(report))
+            report = {"results": [{"packages": [
+                {"package": {"name": "demo", "ecosystem": "PyPI", "version": "1"},
+                 "vulnerabilities": [{"id": "SAMPLE"}]},
+                {"package": {"name": "unavailable", "ecosystem": "Go", "version": "1"}},
+                {"package": {"name": "unknown", "ecosystem": "", "version": "1"}},
+            ]}]}
+        return subprocess.CompletedProcess(
+            args, 0 if args[0] == "syft" else 1, stdout=json.dumps(report), stderr=diagnostic,
+        )
 
     monkeypatch.setattr(subprocess, "run", run)
     result = inventory(archive, list(images), tmp_path / "inventory", db, pin, now=200)
@@ -83,7 +102,12 @@ def test_offline_inventory_binds_each_image_and_validates_frozen_database(tmp_pa
     for item in result["images"]:
         assert item["status"] == "review" and item["advisory_count"] == 1
         assert item["packages_checked"] == 1
+        assert item["packages_reported"] == 3
+        assert item["uncovered"] == {"Go": 1, "unknown": 1}
         assert (tmp_path / "inventory" / item["sbom"]).is_file()
+    diagnostic = "Error running vulnmatch/osvlocal enricher: could not load db for npm ecosystem"
+    with pytest.raises(ValueError, match="Offline advisory"):
+        inventory(archive, list(images), tmp_path / "failed", db, pin, now=200)
     for problem in ("changed", "unlisted", "missing"):
         frozen.write_bytes(b"fixture")
         if problem == "changed":
@@ -95,6 +119,43 @@ def test_offline_inventory_binds_each_image_and_validates_frozen_database(tmp_pa
             frozen.unlink()
         with pytest.raises(ValueError):
             verify_snapshot(db, pin, 200)
+
+
+def test_offline_scan_distinguishes_partial_coverage_from_a_clear_result():
+    from scripts.release_inventory import coverage
+
+    databases = {"Debian", "Alpine", "PyPI"}
+    base = [{"package": {"name": "example", "ecosystem": family, "version": "1"}}
+            for family in ("Debian:12.15", "Alpine:v3.25", "PyPI")]
+    assert coverage(base, databases, False)["status"] == "no_matches_in_snapshot"
+    gaps = [{"package": {"name": "missing", "ecosystem": "PyPI"}},
+            {"package": {"name": "unavailable", "version": "1.0", "ecosystem": "npm"}},
+            {"package": {"name": "unrecognized", "version": "1.0", "ecosystem": "bad/path"}}]
+    assert coverage(base + gaps, databases, False) == {
+        "packages_checked": 3, "packages_reported": 6, "uncovered": {"npm": 1, "unknown": 2}, "status": "partial",
+    }
+    assert coverage(base + gaps, databases, True)["status"] == "review"
+    with pytest.raises(ValueError):
+        coverage(gaps, databases, False)
+
+
+def test_builder_reports_review_and_coverage_gaps_without_dumping_inventory(tmp_path, monkeypatch, capsys):
+    from scripts import release_inventory
+
+    monkeypatch.setenv("SMARTOPS_ADVISORY_CACHE", str(tmp_path / "db"))
+    monkeypatch.setenv("SMARTOPS_ADVISORY_SHA256", "0" * 64)
+    (tmp_path / "images").mkdir()
+    entries = [
+        {"status": state, "image": "local-internal-tag", "accepted_ids": ["digest"]}
+        for state in ("review", "partial", "no_matches_in_snapshot")
+    ]
+    monkeypatch.setattr(release_inventory, "inventory", lambda *_, **kw: {
+        "advisory_expires": 4_000_000_000, "images": entries,
+    })
+    release_inventory.main(tmp_path, [])
+    output = capsys.readouterr()
+    assert "待复核" in output.err and "review=1" in output.err and "partial=1" in output.err
+    assert "local-internal-tag" not in output.err and output.out == ""
 
 
 def test_detached_signature_verified_before_running_bundle(tmp_path):

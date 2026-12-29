@@ -1,6 +1,7 @@
 """Generate per-image delivery records on the builder, never in a running Agent."""
 from __future__ import annotations
 
+from collections import Counter
 import hashlib
 import io
 import json
@@ -143,8 +144,34 @@ def _save_one(source: Path, ref: str, target: Path) -> None:
             out.addfile(member, tar.extractfile(member))
 
 
+def coverage(packages: list[dict], databases: set[str], has_matches: bool) -> dict:
+    """OSV --all-packages includes unversioned entries and ecosystems with no database."""
+    gaps = Counter()
+    for row in packages:
+        pkg = row["package"]
+        # A release suffix such as Alpine:v3.25 uses the Alpine database.
+        ecosystem = (pkg.get("ecosystem") or "").partition(":")[0]
+        if (not re.fullmatch(r"[A-Za-z0-9_.+-]{1,64}", ecosystem)
+                or not pkg.get("name") or not pkg.get("version")):
+            gaps["unknown"] += 1
+        elif ecosystem not in databases:
+            gaps[ecosystem] += 1
+    checked = len(packages) - sum(gaps.values())
+    if not checked:
+        raise ValueError("No packages could be checked against this snapshot")
+    return {
+        "packages_checked": checked, "packages_reported": len(packages), "uncovered": dict(gaps),
+        "status": "review" if has_matches else "partial" if gaps else "no_matches_in_snapshot",
+    }
+
+
 def inventory(archive: Path, refs: list[str], destination: Path, cache: Path, pin: str, *, now: int) -> dict:
     version = verify_snapshot(cache, pin, now)
+    snapshot = json.loads((cache / "snapshot.json").read_bytes())
+    databases = {
+        match[1] for name in snapshot["files"]
+        if (match := re.fullmatch(r"osv-scalibr/([A-Za-z0-9_.+-]+)/all\.zip", name))
+    }
     images = archive_identities(archive, refs)
     destination.mkdir(exist_ok=False)
     env = {key: os.environ[key] for key in ("PATH", "HOME", "LANG") if key in os.environ}
@@ -168,12 +195,13 @@ def inventory(archive: Path, refs: list[str], destination: Path, cache: Path, pi
             ["osv-scanner", "scan", "source", "--offline", "--all-packages", "--format", "json", "-L", str(sbom.resolve())],
             text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, timeout=600,
         )
-        if check.returncode not in (0, 1):
+        # A partial database error can share exit code 1 with actual matches.
+        if check.returncode not in (0, 1) or re.search(
+            r"error running vulnmatch|could not load db for", check.stderr or "", re.IGNORECASE,
+        ):
             raise ValueError("Offline advisory check unavailable")
         report = json.loads(check.stdout)
         packages = [pkg for item in report["results"] for pkg in item.get("packages", [])]
-        if not packages:
-            raise ValueError("No packages were checked")
         matches = {v["id"] for package in packages for v in package.get("vulnerabilities", [])}
         if check.returncode == 1 and not matches:
             raise ValueError("Ambiguous advisory result")
@@ -182,12 +210,11 @@ def inventory(archive: Path, refs: list[str], destination: Path, cache: Path, pi
         entries.append({
             "image": ref, "image_id": ids[0], "accepted_ids": ids, "sbom": sbom.name, "report": findings.name,
             "components": len(components), "without_purl": sum(not c.get("purl") for c in components),
-            "packages_checked": len(packages), "advisory_count": len(matches),
-            "status": "review" if matches else "no_matches_in_snapshot",
+            "advisory_count": len(matches), **coverage(packages, databases, bool(matches)),
         })
     verify_snapshot(cache, pin, now)
-    snapshot = json.loads((cache / "snapshot.json").read_bytes())
-    record = {"advisory_version": version, "snapshot_sha256": pin, "advisory_as_of": snapshot["as_of"],
+    record = {"advisory_version": version, "snapshot_sha256": pin, "databases": sorted(databases),
+              "advisory_as_of": snapshot["as_of"],
               "advisory_expires": snapshot["expires"], "images": entries}
     (destination / "index.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
     return record
@@ -199,6 +226,13 @@ def main(package: Path, refs: list[str]) -> None:
                        os.environ["SMARTOPS_ADVISORY_SHA256"], now=int(time.time()))
     if int(time.time()) >= result["advisory_expires"]:
         raise ValueError("Snapshot expired during inventory")
+    counts = Counter(entry["status"] for entry in result["images"])
+    if counts["review"] or counts["partial"]:
+        print(
+            f"发布前待复核镜像 / Inspect inventory/index.json before release "
+            f"(review={counts['review']}, partial={counts['partial']})",
+            file=sys.stderr,
+        )
     (package / "images/identities").write_text("".join(
         f"{','.join(entry['accepted_ids'])} {entry['image']}\n" for entry in result["images"]
     ))
@@ -212,5 +246,5 @@ if __name__ == "__main__":
             main(Path(sys.argv[1]), sys.argv[2:])
         else:
             sys.exit("Usage: python -m scripts.release_inventory freeze CACHE VERSION AS_OF_EPOCH EXPIRES_EPOCH")
-    except (KeyError, ValueError, OSError, tarfile.TarError, subprocess.SubprocessError) as exc:
+    except (KeyError, TypeError, AttributeError, ValueError, OSError, tarfile.TarError, subprocess.SubprocessError) as exc:
         sys.exit(f"Release inventory unavailable ({type(exc).__name__}). Check tools, image IDs and advisory snapshot.")

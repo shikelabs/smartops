@@ -21,6 +21,9 @@ COPY scripts/migrate_secrets.py /app/scripts/migrate_secrets.py
 COPY playbooks /app/playbooks
 COPY rules /app/rules
 RUN pip install --timeout 120 --retries 10 --no-cache-dir --require-hashes --only-binary=:all: -r /app/center/backend/requirements.lock && pip check
+# Only the controlled builder installs packages. Check the runtime after removing its installers.
+RUN python -m pip uninstall -y setuptools wheel pip && \
+    python -c "from importlib.util import find_spec; import uvicorn; assert not any(find_spec(p) for p in ('pip', 'setuptools', 'wheel'))"
 RUN codex --version
 EXPOSE 8000
 CMD ["uvicorn", "center.backend.app.main:app", "--host", "0.0.0.0", "--port", "8000"]
