@@ -83,7 +83,7 @@ services:
   center-worker:
     image: smartops-center-worker:${SMARTOPS_IMAGE_TAG:-latest}
     restart: unless-stopped
-    command: ["dramatiq", "center.backend.app.worker.collection"]
+    command: ["dramatiq", "center.backend.app.worker.collection", "--processes", "1", "--threads", "2", "--queues", "default"]
     environment:
       SMARTOPS_PUBLIC_BASE_URL: ${SMARTOPS_PUBLIC_BASE_URL:-}
       SMARTOPS_LICENSE_PUBLIC_KEY_FILE: /etc/wardfinch/trust/license-public.pem
@@ -117,7 +117,7 @@ services:
   center-agent-runtime:
     image: smartops-center-backend:${SMARTOPS_IMAGE_TAG:-latest}
     restart: unless-stopped
-    command: ["dramatiq", "center.backend.app.agents.worker", "--queues", "agent-runtime"]
+    command: ["dramatiq", "center.backend.app.agents.worker", "--processes", "1", "--threads", "2", "--queues", "agent-runtime"]
     volumes:
       - "${SMARTOPS_CONFIG_DIR:-./.wardfinch}/trust:/etc/wardfinch/trust:ro"
     environment:
@@ -186,7 +186,7 @@ services:
   center-agent-actions:
     image: smartops-center-backend:${SMARTOPS_IMAGE_TAG:-latest}
     restart: unless-stopped
-    command: ["dramatiq", "center.backend.app.worker.actions", "--queues", "agent-actions"]
+    command: ["dramatiq", "center.backend.app.worker.actions", "--processes", "1", "--threads", "2", "--queues", "agent-actions"]
     volumes:
       - "${SMARTOPS_CONFIG_DIR:-./.wardfinch}/trust:/etc/wardfinch/trust:ro"
     environment:

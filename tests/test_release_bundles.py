@@ -125,6 +125,15 @@ def test_cloud_and_center_bundles_contain_only_their_own_services(tmp_path: Path
         )
         assert set(compose["services"]) == expected
         assert not (set(compose["services"]) & forbidden)
+        if platform == "center":
+            for service, queue in (
+                ("center-worker", "default"),
+                ("center-agent-runtime", "agent-runtime"),
+                ("center-agent-actions", "agent-actions"),
+            ):
+                assert compose["services"][service]["command"][2:] == [
+                    "--processes", "1", "--threads", "2", "--queues", queue,
+                ]
 
 
 def test_bundle_runtime_has_fail_closed_lifecycle_and_never_echoes_secrets() -> None:

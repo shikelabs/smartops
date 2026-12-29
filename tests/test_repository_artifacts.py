@@ -7,6 +7,7 @@ import tarfile
 import shutil
 from pathlib import Path
 
+import pytest
 import yaml
 
 
@@ -409,6 +410,7 @@ def test_agent_runtime_is_an_independent_packaged_service() -> None:
         assert runtime["command"] == [
             "dramatiq",
             "center.backend.app.agents.worker",
+            "--processes", "1", "--threads", "2",
             "--queues",
             "agent-runtime",
         ]
@@ -498,6 +500,7 @@ def test_agent_actions_has_a_dedicated_packaged_consumer() -> None:
         assert worker["command"] == [
             "dramatiq",
             "center.backend.app.worker.actions",
+            "--processes", "1", "--threads", "2",
             "--queues",
             "agent-actions",
         ]
@@ -669,14 +672,22 @@ def test_online_release_rejects_runtime_compose_missing_from_manifest(tmp_path) 
     assert "Release manifest is missing deploy/docker-compose/docker-compose.center.yaml" in result.stderr
 
 
-def test_online_release_rejects_runtime_queue_outside_runtime_service(tmp_path) -> None:
+@pytest.mark.parametrize(("module", "queue", "label"), [
+    ("worker.collection", "default", "Collection worker"),
+    ("agents.worker", "agent-runtime", "Runtime"),
+    ("worker.actions", "agent-actions", "Action worker"),
+])
+def test_online_release_rejects_queue_outside_its_service(tmp_path, module, queue, label) -> None:
     fixture_root = _agent_runtime_release_fixture(tmp_path)
     compose_path = fixture_root / "deploy/docker-compose/docker-compose.center.yaml"
-    expected_command = 'command: ["dramatiq", "center.backend.app.agents.worker", "--queues", "agent-runtime"]'
+    expected_command = (
+        f'command: ["dramatiq", "center.backend.app.{module}", '
+        f'"--processes", "1", "--threads", "2", "--queues", "{queue}"]'
+    )
+    assert expected_command in compose_path.read_text()
     compose_source = compose_path.read_text().replace(
         expected_command,
-        f'command: ["dramatiq", "center.backend.app.agents.worker", "--queues", "wrong-queue"]'
-        f"\n    # {expected_command}",
+        expected_command.replace(queue, "wrong-queue") + f"\n    # {expected_command}",
     )
     compose_path.write_text(compose_source)
 
@@ -688,7 +699,7 @@ def test_online_release_rejects_runtime_queue_outside_runtime_service(tmp_path) 
     )
 
     assert result.returncode != 0
-    assert "Runtime command is invalid in docker-compose.center.yaml" in result.stderr
+    assert f"{label} command is invalid in docker-compose.center.yaml" in result.stderr
 
 
 def test_demo_delivery_guide_documents_image_tar_deployment_flow() -> None:
@@ -744,12 +755,16 @@ def test_release_documentation_points_to_package_and_deployment_flow() -> None:
 
 
 def test_compose_runs_center_collection_worker() -> None:
-    compose = yaml.safe_load((ROOT / "deploy/docker-compose/docker-compose.yaml").read_text())
-
-    worker = compose["services"]["center-worker"]
-    assert worker["build"]["dockerfile"] == "center/backend/Dockerfile"
-    assert "redis" in worker["depends_on"]
-    assert worker["command"] == ["dramatiq", "center.backend.app.worker.collection"]
+    for name in ("docker-compose.yaml", "docker-compose.center.yaml"):
+        compose = yaml.safe_load((ROOT / "deploy/docker-compose" / name).read_text())
+        worker = compose["services"]["center-worker"]
+        if name == "docker-compose.yaml":
+            assert worker["build"]["dockerfile"] == "center/backend/Dockerfile"
+        assert "redis" in worker["depends_on"]
+        assert worker["command"] == [
+            "dramatiq", "center.backend.app.worker.collection",
+            "--processes", "1", "--threads", "2", "--queues", "default",
+        ]
 
 
 def test_compose_runs_center_scheduler_for_automatic_cloud_heartbeat() -> None:

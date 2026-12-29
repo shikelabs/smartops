@@ -45,55 +45,35 @@ if [ "$agent_runtime_service" = "" ] || [ "$agent_runtime_queue" = "" ] || [ "$a
   exit 1
 fi
 
+# Keep the service, module and queue in the same Compose block. A comment
+# or another worker mentioning the queue does not supply a consumer.
+verify_consumer() {
+  expected_command="command: [\"dramatiq\", \"$2\", \"--processes\", \"1\", \"--threads\", \"2\", \"--queues\", \"$3\"]"
+  if ! awk -v service="$1" -v expected="$expected_command" '
+    $0 == "  " service ":" {in_service = 1; next}
+    in_service && /^  [[:alnum:]_-]+:/ {exit}
+    in_service {
+      sub(/^[[:space:]]+/, "")
+      sub(/[[:space:]]+$/, "")
+      if ($0 == expected) found++
+    }
+    END {exit found != 1}
+  ' "$compose_path"; then
+    echo "$4 command is invalid in $compose_file." >&2
+    exit 1
+  fi
+}
+
 for compose_file in docker-compose.yaml docker-compose.center.yaml; do
   relative_compose_path="deploy/docker-compose/$compose_file"
   if ! manifest_includes "$relative_compose_path"; then
     echo "Release manifest is missing $relative_compose_path." >&2
     exit 1
   fi
-  compose_path="$ROOT_DIR/deploy/docker-compose/$compose_file"
-  if ! grep -q "^  $agent_runtime_service:" "$compose_path"; then
-    echo "Compose file is missing $agent_runtime_service: $compose_file" >&2
-    exit 1
-  fi
-  expected_runtime_command="command: [\"dramatiq\", \"center.backend.app.agents.worker\", \"--queues\", \"$agent_runtime_queue\"]"
-  if ! awk -v service="$agent_runtime_service" -v expected="$expected_runtime_command" '
-    $0 == "  " service ":" {in_service = 1; found_service = 1; next}
-    in_service && /^  [[:alnum:]_-]+:/ {exit}
-    in_service {
-      candidate = $0
-      sub(/^[[:space:]]+/, "", candidate)
-      sub(/[[:space:]]+$/, "", candidate)
-      if (candidate == expected) {
-        found_command = 1
-      }
-    }
-    END {exit !(found_service && found_command)}
-  ' "$compose_path"; then
-    echo "Runtime command is invalid in $compose_file." >&2
-    exit 1
-  fi
-  if ! grep -q "^  $agent_actions_service:" "$compose_path"; then
-    echo "Compose file is missing $agent_actions_service: $compose_file" >&2
-    exit 1
-  fi
-  expected_actions_command="command: [\"dramatiq\", \"center.backend.app.worker.actions\", \"--queues\", \"$agent_actions_queue\"]"
-  if ! awk -v service="$agent_actions_service" -v expected="$expected_actions_command" '
-    $0 == "  " service ":" {in_service = 1; found_service = 1; next}
-    in_service && /^  [[:alnum:]_-]+:/ {exit}
-    in_service {
-      candidate = $0
-      sub(/^[[:space:]]+/, "", candidate)
-      sub(/[[:space:]]+$/, "", candidate)
-      if (candidate == expected) {
-        found_command = 1
-      }
-    }
-    END {exit !(found_service && found_command)}
-  ' "$compose_path"; then
-    echo "Action worker command is invalid in $compose_file." >&2
-    exit 1
-  fi
+  compose_path="$ROOT_DIR/$relative_compose_path"
+  verify_consumer center-worker center.backend.app.worker.collection default "Collection worker"
+  verify_consumer "$agent_runtime_service" center.backend.app.agents.worker "$agent_runtime_queue" "Runtime"
+  verify_consumer "$agent_actions_service" center.backend.app.worker.actions "$agent_actions_queue" "Action worker"
 done
 
 (cd "$ROOT_DIR" && python3 -m scripts.sign_catalog >&2)

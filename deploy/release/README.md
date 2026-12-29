@@ -58,6 +58,12 @@ deploy/release/build_center_bundle.sh dist
 `SMARTOPS_BUNDLE_IMAGES_ARCHIVE` 注入测试镜像归档。只有无签名自动化测试还可设置
 `SMARTOPS_SKIP_IMAGE_ARCH_CHECK=1` 跳过假归档检查；这些选项不得用于客户交付。正式构建如果注入预构建镜像归档，构建器仍会加载归档并逐个核对镜像架构。
 
+## 采集容量
+
+Center 的 `center-worker`、`center-agent-runtime`、`center-agent-actions` 每个容器各启动一个 Dramatiq 工作进程，配两个任务线程，只消费各自队列。升级后也使用此配置。采集和通知共用 `default`，需同时观察两类任务的排队情况。
+
+100 台试点先用 `SMARTOPS_COLLECTION_CONCURRENCY=1`。并发按单次巡检计算，两个重叠任务最多同时读取两倍的主机。每个进程最多同时进行 8 次 SSH 握手。提高并发或增加副本前，核对数据库连接、内存与[连续 24 轮验收结果](../../docs/zh-CN/quick-start.md)。
+
 ## 发布前检查
 
 整包签名前核对 `inventory/index.json`。比较扫描器列出的 `packages_reported` 和可核对的 `packages_checked`。缺少名称、版本或对应公告库的条目列入 `uncovered`。`review` 表示有公告命中，`partial` 表示无命中但有覆盖缺口。逐镜像复核命中和缺口，记录处置依据并重新构建。多个标签可能重复引用同一个镜像。缺少软件包标识的文件需单独评估。完整性校验通过后仍须完成发布风险复核。
