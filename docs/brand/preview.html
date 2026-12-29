@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>玄雀 WardFinch · 品牌标志 / Brand mark</title>
+<link rel="icon" href="../../frontend_shared/wardfinch.svg">
+<style>
+  :root { color-scheme: light; font: 16px/1.55 system-ui, "PingFang SC", sans-serif; background: #f6f8f6; color: #092333; }
+  * { box-sizing: border-box; }
+  body, h1, h2, p, figure { margin: 0; }
+  main { width: min(1120px, 90%); margin: 5vh auto; }
+  header, footer, .sizes { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 24px; }
+  header, footer { padding: 20px 0; }
+  h1 { font-size: clamp(24px, 3.1vw, 38px); letter-spacing: -0.035em; }
+  h2 { font-size: 18px; margin: 2.2rem 0 1rem; }
+  small { color: #47606b; font: 500 14px/1.6 system-ui, sans-serif; }
+  a { color: #0a615c; font-weight: 620; text-underline-offset: 5px; }
+  nav { display: flex; gap: 22px; flex-wrap: wrap; }
+  .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); overflow: hidden; border-radius: 18px; }
+  .mark { background: #092333; color: #f3fffb; display: flex; align-items: center; justify-content: center; gap: .4em;
+    padding: 2.6em .75em; font-size: clamp(22px, 3vw, 38px); font-weight: 720; letter-spacing: -.045em; }
+  .mark img { width: 1.5em; }
+  .light { background: white; color: #092333; }
+  .sizes { background: white; padding: 2rem 6%; align-items: end; border-radius: 14px; }
+  figure { display: grid; justify-items: center; gap: 12px; }
+  figcaption { color: #47606b; font: 14px ui-monospace, monospace; }
+  .colors { display: flex; border-radius: 12px; overflow: hidden; }
+  .colors code { padding: 1.2rem 2.5%; text-align: center; font: 600 14px ui-monospace, monospace; flex: 1; }
+  footer { margin-top: 28px; border-top: 1px solid #c9d8d7; align-items: start; }
+  @media (max-width: 720px) { .grid { grid-template-columns: 1fr; } .mark { font-size: clamp(21px,6.5vw,34px); padding-block: 1.8em; } }
+</style>
+<main>
+  <header>
+    <h1>玄雀 WardFinch <small>标志规范 / Brand mark</small></h1>
+    <nav aria-label="下载 / Downloads">
+      <a href="../../frontend_shared/wardfinch.svg" download="wardfinch.svg">SVG ↓</a>
+      <a href="wardfinch.png" download="wardfinch.png">PNG ↓</a>
+    </nav>
+  </header>
+  <div class="grid">
+    <div class="mark"><img alt="" src="../../frontend_shared/wardfinch.svg">玄雀 WardFinch</div>
+    <div class="mark light" lang="en"><img alt="" src="../../frontend_shared/wardfinch.svg">WardFinch</div>
+  </div>
+  <h2>图标尺寸 <small lang="en">Icon sizes</small></h2>
+  <div class="sizes">
+    <figure><img width="16" alt="" src="../../frontend_shared/wardfinch.svg"><figcaption>16 px</figcaption></figure>
+    <figure><img width="24" alt="" src="../../frontend_shared/wardfinch.svg"><figcaption>24 px</figcaption></figure>
+    <figure><img width="32" alt="" src="../../frontend_shared/wardfinch.svg"><figcaption>32 px</figcaption></figure>
+    <figure><img width="64" alt="" src="../../frontend_shared/wardfinch.svg"><figcaption>64 px</figcaption></figure>
+    <figure><img width="128" alt="玄雀标志 / WardFinch mark" src="../../frontend_shared/wardfinch.svg"><figcaption>128 px</figcaption></figure>
+  </div>
+  <h2>品牌色 <small lang="en">Brand colors</small></h2>
+  <div class="colors">
+    <code style="background:#70e1c1">#70E1C1</code>
+    <code style="background:#092333;color:white">#092333</code>
+    <code style="background:#ffcb47">#FFCB47</code>
+  </div>
+  <footer>
+    <p>保持正方形，四周至少留出标志宽度的 ¼。<br>
+      <small lang="en">Keep the mark square. Leave at least ¼ of its width clear on every side.</small></p>
+    <nav aria-label="设计评审 / Design review">
+      <a href="../zh-CN/design-review.md">设计评审</a>
+      <a href="../en-US/design-review.md" lang="en">Design review</a>
+    </nav>
+  </footer>
+</main>
+</html>

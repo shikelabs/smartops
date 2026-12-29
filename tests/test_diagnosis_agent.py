@@ -43,10 +43,13 @@ class FakeDiagnosisModel:
 
 
 @pytest.fixture
-def session() -> Session:
+def session(monkeypatch: pytest.MonkeyPatch, install_execution_license) -> Session:
+    monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_MODE", "diagnosis")
+    monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE", "diagnosis")
     engine = create_engine("sqlite+pysqlite:///:memory:")
     Base.metadata.create_all(engine)
     with Session(engine) as database_session:
+        install_execution_license(database_session)
         database_session.add(
             Asset(
                 asset_id="asset_diag",
@@ -278,3 +281,134 @@ def test_diagnosis_rejects_unregistered_playbook_and_invalid_params(
     with pytest.raises(ToolExecutionError, match="diagnosis_policy_violation") as error:
         DiagnosisAgent(session, model_client=FakeDiagnosisModel(result)).run(task)
     assert error.value.retryable is False
+
+
+def test_replaying_diagnosis_does_not_spend_another_call(session: Session) -> None:
+    task = _claimed_task(session)
+    model = FakeDiagnosisModel(_actionable_result())
+    agent = DiagnosisAgent(session, model_client=model)
+    initial = agent.run(task)
+    model.result = model.result.model_copy(update={"severity": "low"})
+
+    replay = agent.run(task)
+
+    assert len(model.calls) == 1
+    assert replay.output_summary == initial.output_summary
+    assert session.scalar(select(func.count()).select_from(AIAnalysisRecord)) == 1
+    assert session.scalar(select(func.count()).select_from(AgentEvent)) == 1
+
+
+@pytest.mark.parametrize("change", ["context", "policy", "prompt", "response", "provenance"])
+def test_diagnosis_replay_fails_closed_on_changed_inputs(session: Session, change: str) -> None:
+    task = _claimed_task(session)
+    model = FakeDiagnosisModel(_actionable_result())
+    agent = DiagnosisAgent(session, model_client=model)
+    agent.run(task)
+    record = session.scalar(select(AIAnalysisRecord))
+    if change == "context":
+        session.get(Asset, "asset_diag").health_status = "offline"
+    elif change == "policy":
+        task.input_refs["data_policy"] = "controlled_raw"
+    elif change == "prompt":
+        record.prompt_version = "other"
+    elif change == "provenance":
+        record.request_audit = {}
+    else:
+        record.response_payload = {**record.response_payload, "evidence": [{"evidence_id": "invented", "summary": "x"}]}
+    session.commit()
+
+    with pytest.raises(ToolExecutionError):
+        agent.run(task)
+    assert len(model.calls) == 1
+
+
+@pytest.mark.parametrize("change", ["lease", "stage", "revoked", "revision", "closed"])
+def test_diagnosis_rechecks_authority_before_persisting(
+    session: Session, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    task = _claimed_task(session)
+    available = True
+
+    class ChangingModel(FakeDiagnosisModel):
+        def call(self, **kwargs: Any) -> DiagnosisResult:
+            nonlocal available
+            if change == "lease":
+                session.get(AgentTask, task.task_id).lease_token = "agtc_replaced"
+            elif change == "stage":
+                monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE", "shadow")
+            elif change == "revision":
+                session.get(Incident, "inc_diag").evidence_revision = 3
+            elif change == "closed":
+                session.get(Incident, "inc_diag").status = "resolved"
+            else:
+                available = False
+            session.commit()
+            return super().call(**kwargs)
+
+    model = ChangingModel(_actionable_result())
+    agent = DiagnosisAgent(session, model_client=lambda _: model if available else None)
+    with pytest.raises(ToolExecutionError):
+        agent.run(task)
+    assert len(model.calls) == 1
+    assert session.scalar(select(AIAnalysisRecord)) is None
+    assert session.scalar(select(AgentEvent)) is None
+
+
+def test_diagnosis_cannot_run_after_rollout_downgrade(session: Session, monkeypatch: pytest.MonkeyPatch) -> None:
+    task = _claimed_task(session)
+    model = FakeDiagnosisModel(_actionable_result())
+    monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE", "shadow")
+    with pytest.raises(ValueError, match="disabled"):
+        DiagnosisAgent(session, model_client=model).run(task)
+    assert model.calls == []
+
+
+def test_completed_diagnosis_is_available_to_the_console_without_requeueing(
+    session: Session,
+) -> None:
+    from center.backend.app.main import analyze_incident
+    from center.backend.app.schemas import AIAnalyzeRequest
+
+    model = FakeDiagnosisModel(_actionable_result())
+    task = _claimed_task(session)
+    output = DiagnosisAgent(session, model_client=model).run(task)
+    result = analyze_incident("inc_diag", AIAnalyzeRequest(data_policy="strict"), session, None)
+    assert result["analysis_id"] == output.output_summary["analysis_id"]
+    assert result["approval_required"] is True
+    assert len(model.calls) == 1
+    assert session.scalar(select(func.count()).select_from(AgentTask)) == 1
+
+@pytest.mark.parametrize("when", ["before", "during", "replay"])
+def test_diagnosis_revalidates_license_scope_without_storing_customer_identity(session, when):
+    from center.backend.app.models import LicenseStatus
+
+    task = _claimed_task(session)
+    license_row = session.scalar(select(LicenseStatus))
+
+    def change_customer():
+        license_row.token_payload = {**license_row.token_payload, "customer_id": "different_company"}
+        session.commit()
+
+    class SwitchingModel(FakeDiagnosisModel):
+        def call(self, **kwargs):
+            if when == "during":
+                change_customer()
+            return super().call(**kwargs)
+
+    model = SwitchingModel(_actionable_result())
+    agent = DiagnosisAgent(session, model_client=model)
+    if when == "before":
+        license_row.status = "revoked"
+        session.commit()
+    if when == "replay":
+        agent.run(task)
+        change_customer()
+    with pytest.raises(ToolExecutionError):
+        agent.run(task)
+    assert len(model.calls) == (0 if when == "before" else 1)
+    record = session.scalar(select(AIAnalysisRecord))
+    if when == "replay":
+        assert len(record.request_audit["license_scope"]) == 64
+        assert "customer_test" not in str(record.request_audit)
+    else:
+        assert record is None

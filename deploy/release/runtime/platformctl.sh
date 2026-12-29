@@ -1,23 +1,53 @@
 #!/bin/sh
 set -eu
+umask 077
+. "$(dirname "$0")/preflight.sh"
+SMARTOPS_LANG="${SMARTOPS_LANG:-zh-CN}"
 
 command_name="${1:-}"
-[ -n "$command_name" ] || { echo "缺少平台管理命令。" >&2; exit 2; }
+[ -n "$command_name" ] || { wardfinch_message "缺少平台管理命令。" "A platform command is required." >&2; exit 2; }
 shift
 
 payload=""
 config_source=""
+cloud_url=""
+public_url=""
 install_root=""
 purge_data=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --payload) payload="${2:-}"; shift 2 ;;
+    --lang) SMARTOPS_LANG="${2:-}"; shift 2 ;;
+    --payload)
+      if [ -n "$payload" ]; then
+        wardfinch_message "安装包载荷已指定。" "A package payload is already selected." >&2
+        exit 2
+      fi
+      payload="${2:-}"; shift 2 ;;
     --config) config_source="${2:-}"; shift 2 ;;
+    --cloud-url|--public-url)
+      case "$1" in
+        --cloud-url) existing="$cloud_url" ;;
+        --public-url) existing="$public_url" ;;
+      esac
+      if [ -n "$existing" ] || [ -z "${2:-}" ]; then
+        wardfinch_message "每个地址只能指定一次，且不能为空。" "Specify each address once with a nonempty value." >&2
+        exit 2
+      fi
+      case "$1" in
+        --cloud-url) cloud_url="$2" ;;
+        --public-url) public_url="$2" ;;
+      esac
+      shift 2 ;;
     --install-root) install_root="${2:-}"; shift 2 ;;
     --purge-data) purge_data=1; shift ;;
-    *) echo "不支持的参数：$1" >&2; exit 2 ;;
+    *) wardfinch_message "参数无效，请查看 --help。" "Invalid option. See --help." >&2; exit 2 ;;
   esac
 done
+
+case "$SMARTOPS_LANG" in
+  zh-CN|en-US) ;;
+  *) echo "语言 / Language: zh-CN | en-US" >&2; exit 2 ;;
+esac
 
 manifest_value() {
   awk -v key="$1" '$1 == key ":" {print $2; exit}' "$payload/manifest.yaml"
@@ -34,7 +64,10 @@ else
   platform="${SMARTOPS_PLATFORM:-}"
   version=""
 fi
-[ -n "$platform" ] || { echo "无法识别 SmartOps 平台。" >&2; exit 1; }
+case "$platform" in
+  center|cloud) ;;
+  *) wardfinch_message "无法识别玄雀平台。" "Unknown WardFinch platform." >&2; exit 1 ;;
+esac
 
 install_root="${install_root:-/opt/smartops/$platform}"
 config_dir="${SMARTOPS_CONFIG_DIR:-/etc/smartops}"
@@ -43,37 +76,65 @@ current="$install_root/current"
 releases="$install_root/releases"
 backups="$install_root/backups"
 
+# Shortcuts accept public HTTPS origins only. Never accept credentials, paths or query strings.
+https_origin() {
+  case "$1" in https://*) ;; *) return 1 ;; esac
+  address="${1#https://}"
+  address="${address%/}"
+  case "$address" in ""|*[!a-zA-Z0-9.:-]*) return 1 ;; esac
+  printf '%s\n' "$address" | LC_ALL=C awk -F: '
+    NF > 2 || (NF == 2 && ($2 !~ /^[0-9]+$/ || length($2) > 5 || $2 < 1 || $2 > 65535)) {exit 1}
+    !length($1) || length($1) > 253 {exit 1}
+    {
+      n = split($1, labels, /[.]/)
+      for (i = 1; i <= n; i++)
+        if (!length(labels[i]) || length(labels[i]) > 63 || labels[i] ~ /^-|-$/) exit 1
+    }'
+}
+
+if [ -n "$cloud_url$public_url" ]; then
+  if [ "$platform" != center ] || [ -n "$config_source" ] || [ -e "$env_file" ] || [ -L "$current" ] ||
+      { [ "$command_name" != check ] && [ "$command_name" != install ]; }; then
+    wardfinch_message "--cloud-url 仅用于全新安装本地中心，不能与 --config 同用。已有部署请直接升级。" \
+      "--cloud-url is for new Center installations only. Omit --config. Use upgrade for an existing installation." >&2
+    exit 2
+  fi
+  if ! https_origin "$cloud_url" || { [ -n "$public_url" ] && ! https_origin "$public_url"; }; then
+    wardfinch_message "请指定 --cloud-url 和可选的 --public-url，只允许 HTTPS 主机名和端口。" \
+      "Use --cloud-url and optional --public-url with an HTTPS host and optional port only." >&2
+    exit 2
+  fi
+  # Compose uses exported values for read-only preflight. Persist only on a fresh install.
+  SMARTOPS_CLOUD_URL="${cloud_url%/}"
+  export SMARTOPS_CLOUD_URL
+  if [ -n "$public_url" ]; then
+    SMARTOPS_PUBLIC_BASE_URL="${public_url%/}"
+    export SMARTOPS_PUBLIC_BASE_URL
+  fi
+fi
+
 require_root() {
   if [ "$(id -u)" -ne 0 ] && [ "${SMARTOPS_ALLOW_NON_ROOT:-0}" != "1" ]; then
-    echo "该操作需要 root 权限，请使用 sudo。" >&2
+    wardfinch_message "该操作需要 root 权限，请使用 sudo。" "Use sudo for this operation." >&2
     exit 1
   fi
 }
 
 require_runtime() {
-  command -v docker >/dev/null 2>&1 || { echo "未安装 Docker Engine。" >&2; exit 1; }
-  docker compose version >/dev/null 2>&1 || { echo "未安装 Docker Compose v2。" >&2; exit 1; }
-  docker info >/dev/null 2>&1 || { echo "Docker 服务不可用。" >&2; exit 1; }
-  arch="$(uname -m)"
-  case "$arch" in x86_64|amd64) ;; *) echo "仅支持 linux/amd64，当前架构：$arch" >&2; exit 1 ;; esac
+  wardfinch_check_runtime "$platform"
 }
 
-random_value() {
-  openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n'
+check_package() {
+  check_config="${config_source:-$payload/bundle.env}"
+  if [ -f "$env_file" ]; then check_config="$env_file"; fi
+  if [ "$(manifest_value signed)" = false ]; then
+    wardfinch_message "这是未签名的测试包，请勿用于生产环境。" "This unsigned test build is for testing only."
+  fi
+  wardfinch_preflight "$platform" "$payload/compose.yaml" "$check_config"
 }
 
 replace_setting() {
-  key="$1"
-  value="$2"
-  temp="$env_file.tmp"
-  awk -F= -v key="$key" -v value="$value" '
-    BEGIN {done=0}
-    $1 == key {print key "=" value; done=1; next}
-    {print}
-    END {if (!done) print key "=" value}
-  ' "$env_file" > "$temp"
-  chmod 600 "$temp"
-  mv "$temp" "$env_file"
+  wardfinch_replace_setting "$env_file" "$1" "$2"
 }
 
 prepare_config() {
@@ -83,17 +144,24 @@ prepare_config() {
       cp "$config_source" "$env_file"
     else
       cp "$payload/bundle.env" "$env_file"
+      if [ "$platform" = center ]; then replace_setting SMARTOPS_DIAGNOSIS_LOCALE "$SMARTOPS_LANG"; fi
+      if [ -n "$cloud_url" ]; then replace_setting SMARTOPS_CLOUD_URL "$SMARTOPS_CLOUD_URL"; fi
+      if [ -n "$public_url" ]; then replace_setting SMARTOPS_PUBLIC_BASE_URL "$SMARTOPS_PUBLIC_BASE_URL"; fi
     fi
+  elif [ -n "$cloud_url" ]; then
+    wardfinch_message "已检测到现有配置，停止首次安装。" "An existing configuration was detected. First installation stopped." >&2
+    exit 1
   elif [ -n "$config_source" ]; then
-    echo "配置已存在，升级时不会用 --config 覆盖：$env_file" >&2
+    wardfinch_message "保留已有配置 ${env_file}，已忽略 --config。" "Keeping $env_file and ignoring --config." >&2
   fi
   chmod 600 "$env_file"
   for key in POSTGRES_PASSWORD SMARTOPS_CLOUD_ENCRYPTION_KEY SMARTOPS_CENTER_ENCRYPTION_KEY SMARTOPS_IM_BRIDGE_TOKEN SMARTOPS_CLOUD_ADMIN_PASSWORD SMARTOPS_CENTER_ADMIN_PASSWORD SMARTOPS_CENTER_OPERATOR_PASSWORD; do
-    if grep -q "^$key=generate-on-install$" "$env_file"; then
-      replace_setting "$key" "$(random_value)"
+    if [ "$(wardfinch_config_value "$env_file" "$key" || true)" = "generate-on-install" ]; then
+      generated="$(wardfinch_random_value)" || exit 1
+      replace_setting "$key" "$generated"
     fi
   done
-  if grep -q '^SMARTOPS_MACHINE_FINGERPRINT_HASH=generate-on-install$' "$env_file"; then
+  if [ "$(wardfinch_config_value "$env_file" SMARTOPS_MACHINE_FINGERPRINT_HASH || true)" = "generate-on-install" ]; then
     fingerprint="$(hostname 2>/dev/null):$(cat /etc/machine-id 2>/dev/null || uname -n)"
     replace_setting SMARTOPS_MACHINE_FINGERPRINT_HASH "$(printf '%s' "$fingerprint" | sha256sum | awk '{print $1}')"
   fi
@@ -107,22 +175,20 @@ compose() {
   docker compose --env-file "$env_file" -f "$current/compose.yaml" "$@"
 }
 
-stop_consumers() {
-  [ "$platform" = center ] || return 0
-  compose stop center-worker center-scheduler center-agent-runtime center-codex-runtime center-agent-actions center-im-gateway >/dev/null 2>&1 || true
+stop_writers() {
+  if [ "$platform" = center ]; then
+    set -- center-worker center-scheduler center-agent-runtime center-codex-runtime center-agent-actions center-im-gateway center-backend
+  else
+    set -- cloud-backend
+  fi
+  if ! compose stop "$@" >/dev/null 2>&1; then
+    wardfinch_message "无法停止写入服务。请检查 Docker 状态后再重试。" "Cannot stop services that write data. Check Docker before retrying." >&2
+    return 1
+  fi
 }
 
 backup_database() {
-  mkdir -p "$backups"
-  timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
-  backup="$backups/$platform-$timestamp.dump"
-  if ! compose exec -T postgres sh -c 'exec pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" --format=custom' > "$backup"; then
-    rm -f "$backup"
-    echo "数据库备份失败，已停止升级。" >&2
-    exit 1
-  fi
-  [ -s "$backup" ] || { rm -f "$backup"; echo "数据库备份为空，已停止升级。" >&2; exit 1; }
-  echo "数据库备份完成：$backup"
+  wardfinch_pg_dump "$backups" "$platform"
 }
 
 migrate_database() {
@@ -137,51 +203,55 @@ migrate_database() {
 wait_for_health() {
   if [ "$platform" = cloud ]; then
     service=cloud-backend
-    port="$(awk -F= '$1=="CLOUD_BACKEND_PORT" {print $2; exit}' "$env_file")"
+    port="$(wardfinch_config_value "$env_file" CLOUD_BACKEND_PORT || true)"
     port="${port:-8001}"
   else
     service=center-backend
-    port="$(awk -F= '$1=="CENTER_BACKEND_PORT" {print $2; exit}' "$env_file")"
+    port="$(wardfinch_config_value "$env_file" CENTER_BACKEND_PORT || true)"
     port="${port:-8000}"
   fi
   attempt=1
   while [ "$attempt" -le 30 ]; do
     if curl -fsS "http://127.0.0.1:$port/health" >/dev/null 2>&1; then
-      echo "SmartOps $platform 健康检查通过。"
+      wardfinch_message "玄雀 WardFinch $platform 健康检查通过。" "WardFinch $platform is healthy."
       return 0
     fi
     attempt=$((attempt + 1))
     sleep 2
   done
   compose ps >&2 || true
-  compose logs --tail=80 "$service" >&2 || true
-  echo "服务未能在规定时间内通过健康检查。" >&2
+  wardfinch_message "请在本机查看 $service 日志并隐去敏感信息。" "Inspect $service logs locally and redact sensitive information." >&2
+  wardfinch_message "服务健康检查超时。" "Service health check timed out." >&2
   return 1
 }
 
 activate_license() {
   [ "$platform" = center ] || return 0
-  license_key="$(awk -F= '$1=="SMARTOPS_LICENSE_KEY" {sub(/^[^=]*=/, ""); print; exit}' "$env_file")"
-  fingerprint="$(awk -F= '$1=="SMARTOPS_MACHINE_FINGERPRINT_HASH" {sub(/^[^=]*=/, ""); print; exit}' "$env_file")"
-  center_version="$(awk -F= '$1=="SMARTOPS_CENTER_VERSION" {sub(/^[^=]*=/, ""); print; exit}' "$env_file")"
-  backend_port="$(awk -F= '$1=="CENTER_BACKEND_PORT" {sub(/^[^=]*=/, ""); print; exit}' "$env_file")"
+  license_key="$(wardfinch_config_value "$env_file" SMARTOPS_LICENSE_KEY || true)"
+  fingerprint="$(wardfinch_config_value "$env_file" SMARTOPS_MACHINE_FINGERPRINT_HASH || true)"
+  center_version="$(wardfinch_config_value "$env_file" SMARTOPS_CENTER_VERSION || true)"
+  backend_port="$(wardfinch_config_value "$env_file" CENTER_BACKEND_PORT || true)"
   case "$license_key" in ""|replace-with-license-key) return 0 ;; esac
-  curl -fsS -H 'Content-Type: application/json' \
-    -d "{\"license_key\":\"$license_key\",\"machine_fingerprint_hash\":\"$fingerprint\",\"center_version\":\"$center_version\",\"asset_count\":0}" \
-    "http://127.0.0.1:${backend_port:-8000}/api/license/activate-key" >/dev/null
-  echo "许可证激活完成。"
+  wardfinch_activate "$license_key" "$fingerprint" "$center_version" \
+    "http://127.0.0.1:${backend_port:-8000}/api/license/activate-key"
+  wardfinch_message "许可证激活完成。" "License activation complete."
 }
 
 install_release() {
-  [ -n "$payload" ] || { echo "安装或升级需要安装包载荷。" >&2; exit 1; }
+  [ -n "$payload" ] || { wardfinch_message "缺少安装包载荷。" "Missing package payload." >&2; exit 1; }
   release_dir="$releases/$version"
   if [ ! -d "$release_dir" ]; then
     mkdir -p "$release_dir"
     cp -R "$payload/." "$release_dir/"
   fi
   previous=""
-  [ ! -L "$current" ] || previous="$(readlink "$current")"
-  printf '%s\n' "$previous" > "$install_root/previous-release"
+  if [ -L "$current" ]; then
+    previous="$(readlink "$current")"
+    stop_writers
+  fi
+  if [ "$previous" != "$release_dir" ]; then
+    printf '%s\n' "$previous" > "$install_root/previous-release"
+  fi
   ln -sfn "$release_dir" "$current"
   prepare_config
   docker load -i "$current/images/images.tar" >/dev/null
@@ -201,44 +271,60 @@ fail_closed() {
   status=$?
   trap - EXIT
   if [ "$status" -ne 0 ] && [ -f "$env_file" ] && [ -L "$current" ]; then
-    stop_consumers
-    echo "安装或升级失败；任务消费者保持停止，请根据上方错误修复后重试。" >&2
+    stop_writers || true
+    wardfinch_message "安装或升级失败，请根据上方错误修复后重试。" "Installation failed. Resolve the error before retrying." >&2
   fi
   exit "$status"
 }
 
 case "$command_name" in
+  check)
+    check_package
+    ;;
   install|upgrade)
     require_root
-    require_runtime
-    command -v openssl >/dev/null 2>&1 || { echo "未安装 openssl。" >&2; exit 1; }
+    check_package
     mkdir -p "$releases" "$backups"
-    trap fail_closed EXIT HUP INT TERM
+    trap fail_closed EXIT
+    trap 'exit 1' HUP INT TERM
     install_release
     trap - EXIT HUP INT TERM
-    echo "SmartOps $platform $version $command_name 完成。"
+    wardfinch_message "玄雀 WardFinch $platform $version 已就绪。" "WardFinch $platform $version is ready."
+    wardfinch_next_steps "$platform" "$env_file"
     ;;
   health)
     require_runtime
-    [ -L "$current" ] && [ -f "$env_file" ] || { echo "SmartOps $platform 尚未安装。" >&2; exit 1; }
+    [ -L "$current" ] && [ -f "$env_file" ] || { wardfinch_message "玄雀 $platform 尚未安装。" "WardFinch $platform is not installed." >&2; exit 1; }
     wait_for_health
     compose ps
+    ;;
+  mfa-enable|mfa-rotate|mfa-disable)
+    require_root
+    require_runtime
+    [ -L "$current" ] && [ -f "$env_file" ] || { wardfinch_message "玄雀 $platform 尚未安装。" "WardFinch $platform is not installed." >&2; exit 1; }
+    compose exec "$platform-backend" python -m scripts.manage_mfa "$platform" "${command_name#mfa-}" --lang "$SMARTOPS_LANG"
     ;;
   rollback)
     require_root
     require_runtime
     previous="$(cat "$install_root/previous-release" 2>/dev/null || true)"
-    [ -n "$previous" ] && [ -d "$previous" ] || { echo "没有可回滚的上一版本。" >&2; exit 1; }
-    stop_consumers
+    [ -n "$previous" ] && [ -d "$previous" ] || { wardfinch_message "没有可回滚的上一版本。" "No previous release is available." >&2; exit 1; }
     rollback_version="$(manifest_value_from "$previous/manifest.yaml" version)"
-    [ -n "$rollback_version" ] || { echo "上一版本清单损坏，拒绝回滚。" >&2; exit 1; }
+    [ -n "$rollback_version" ] || { wardfinch_message "上一版本清单损坏，拒绝回滚。" "The previous manifest is invalid. Rollback stopped." >&2; exit 1; }
+    if [ "$(manifest_value_from "$previous/manifest.yaml" platform)" != "$platform" ] ||
+       [ "$(manifest_value_from "$previous/manifest.yaml" authorization_contract)" != "wardfinch-v1" ]; then
+      wardfinch_message "上一版本与当前平台、登录或审批保护不兼容。服务未停止。" \
+        "The previous release is incompatible with this platform or its sign-in and approval checks. Services are still running." >&2
+      exit 1
+    fi
+    stop_writers
     docker load -i "$previous/images/images.tar" >/dev/null
     replace_setting SMARTOPS_IMAGE_TAG "$rollback_version"
     if [ "$platform" = center ]; then replace_setting SMARTOPS_CENTER_VERSION "$rollback_version"; fi
     ln -sfn "$previous" "$current"
     compose up -d --no-build
     wait_for_health
-    echo "应用版本已回滚；数据库未执行降级。"
+    wardfinch_message "已回滚应用版本。数据库保持当前版本。" "Application rolled back. Database schema unchanged."
     ;;
   uninstall)
     require_root
@@ -249,10 +335,10 @@ case "$command_name" in
     if [ "$purge_data" -eq 1 ]; then
       rm -rf "$install_root"
       rm -f "$env_file"
-      echo "程序、配置和数据卷已删除。"
+      wardfinch_message "程序、配置和数据卷已删除。" "Application, configuration and volumes removed."
     else
-      echo "服务已停止；配置、发布版本、备份和数据卷均已保留。"
+      wardfinch_message "已停止服务。已保留配置、版本、备份和数据卷。" "Services stopped. Configuration, releases, backups and volumes are retained."
     fi
     ;;
-  *) echo "未知平台管理命令：$command_name" >&2; exit 2 ;;
+  *) wardfinch_message "未知平台管理命令。" "Unknown platform command." >&2; exit 2 ;;
 esac

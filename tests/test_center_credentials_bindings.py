@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from aiops_common.license import LicenseClaims
+from center.backend.app.services.licenses import LicenseStatusRepository
 from aiops_common.secret_envelope import open_secret, seal_secret
 from center.backend.app import main as center_main
 from center.backend.app.collector.runner import CommandOutput
@@ -45,6 +46,8 @@ def center_client() -> Iterator[tuple[TestClient, Any]]:
         grace_period_days=7,
     )
     state.last_heartbeat_at = datetime.now(timezone.utc)
+    with session_factory() as session:
+        LicenseStatusRepository(session).upsert(state.license_claims, "active", state.last_heartbeat_at)
     try:
         yield TestClient(app), session_factory
     finally:

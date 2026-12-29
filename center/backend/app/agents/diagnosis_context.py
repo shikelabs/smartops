@@ -7,14 +7,16 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from aiops_common.ai_context import AIDataPolicy, build_incident_context
-from aiops_common.diagnosis_instructions import DIAGNOSIS_PROMPT_VERSION
+from aiops_common.ai_context import AIDataPolicy, build_incident_context, evidence_time_fields
+from aiops_common.diagnosis_instructions import DIAGNOSIS_PROMPT_VERSION, DIAGNOSIS_VERSIONS
 from aiops_common.rules import LogEvent as RuleLogEvent
 from aiops_common.safe_text import assert_no_secret_material, redact_secret_material
 from center.backend.app.action.playbook_executor import list_playbook_metadata
 from center.backend.app.agents.memory import AssetMemoryRepository
 from center.backend.app.collector.templates import default_collection_templates
 from center.backend.app.models import Asset, Incident, LogEvent
+from center.backend.app.services.licenses import LicenseStatusRepository
+from center.backend.app.services.login_investigation import review_for_evidence
 
 
 Identifier = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")]
@@ -30,7 +32,7 @@ class DiagnosisRequest(BaseModel):
     evidence_revision: int = Field(ge=1)
     diagnosis_round: int = Field(ge=0, le=2)
     prior_observation_event_id: Identifier | None = None
-    data_policy: Literal["strict", "controlled_raw", "full_raw_authorized"] = "controlled_raw"
+    data_policy: Literal["strict", "controlled_raw", "full_raw_authorized"] = "strict"
 
 
 class DiagnosisContext(BaseModel):
@@ -50,7 +52,7 @@ class DiagnosisContextBuilder:
         self,
         request: DiagnosisRequest,
         *,
-        data_policy: AIDataPolicy = AIDataPolicy.CONTROLLED_RAW,
+        data_policy: AIDataPolicy | None = None,
     ) -> DiagnosisContext:
         incident = self.session.get(Incident, request.incident_id)
         if incident is None:
@@ -58,6 +60,8 @@ class DiagnosisContextBuilder:
         if incident.evidence_revision != request.evidence_revision:
             raise ValueError("incident evidence revision is stale")
 
+        data_policy = data_policy or AIDataPolicy(request.data_policy)
+        strict = data_policy == AIDataPolicy.STRICT
         asset_ids = list(dict.fromkeys(incident.asset_ids or []))
         assets = self._load_assets(asset_ids)
         events = self._load_events(incident, data_policy=data_policy)
@@ -66,12 +70,13 @@ class DiagnosisContextBuilder:
                 asset_id=item.asset_id,
                 source_type=item.source_type,
                 timestamp=item.timestamp,
+                occurred_at=item.occurred_at,
                 severity=item.severity,
                 message=item.message,
             )
             for item in events
         ]
-        raw_context, audit = build_incident_context(
+        _, audit = build_incident_context(
             incident_id=incident.incident_id,
             title=incident.title,
             asset_ids=asset_ids,
@@ -87,17 +92,19 @@ class DiagnosisContextBuilder:
                     "evidence_id": event.event_id,
                     "asset_id": event.asset_id,
                     "source_type": event.source_type,
-                    "timestamp": event.timestamp.isoformat() if event.timestamp is not None else None,
+                    **evidence_time_fields(event.occurred_at, event.timestamp),
                     "severity": event.severity,
-                    "message_excerpt": redact_secret_material(message[:MAX_LOG_EXCERPT_CHARS]),
+                    "message_excerpt": redact_secret_material(message)[:MAX_LOG_EXCERPT_CHARS],
                     "fingerprint": event.fingerprint,
                     "trust": "untrusted_evidence",
                 }
             )
 
-        memory = AssetMemoryRepository(self.session).build_context(asset_ids)
+        facts = [] if strict else AssetMemoryRepository(self.session).build_context(asset_ids).facts
         context = DiagnosisContext(
-            prompt_version=DIAGNOSIS_PROMPT_VERSION,
+            prompt_version=DIAGNOSIS_VERSIONS.get(
+                LicenseStatusRepository(self.session).diagnosis_locale() or "", DIAGNOSIS_PROMPT_VERSION,
+            ),
             capabilities=self._capabilities(assets),
             dynamic_evidence={
                 "trust": "untrusted_evidence",
@@ -113,12 +120,12 @@ class DiagnosisContextBuilder:
                 "assets": [
                     {
                         "asset_id": item.asset_id,
-                        "name": redact_secret_material(item.hostname[:255]),
-                        "address": item.ip,
+                        "name": "" if strict else redact_secret_material(item.hostname)[:255],
+                        "address": "" if strict else item.ip,
                         "asset_type": item.asset_type,
                         "os_type": item.os_type,
                         "health_status": item.health_status,
-                        "tags": [redact_secret_material(str(tag)[:100]) for tag in (item.tags or [])[:20]],
+                        "tags": [] if strict else [redact_secret_material(str(tag)[:100]) for tag in (item.tags or [])[:20]],
                     }
                     for item in assets
                 ],
@@ -134,11 +141,16 @@ class DiagnosisContextBuilder:
                         "created_at": item.created_at.isoformat(),
                         "trust": "untrusted_evidence",
                     }
-                    for item in memory.facts
+                    for item in facts
                 ],
             },
             outbound_audit=asdict(audit),
         )
+        review = review_for_evidence(incident.evidence)
+        if review:
+            available = {item["evidence_id"] for item in event_items}
+            if all(step["evidence_id"] in available for step in review["timeline"]):
+                context.dynamic_evidence["login_investigation"] = review
         assert_no_secret_material(context.model_dump(), path="diagnosis_context")
         return context
 
@@ -161,9 +173,8 @@ class DiagnosisContextBuilder:
         evidence = incident.evidence if isinstance(incident.evidence, dict) else {}
         raw_ids = evidence.get("event_ids") if isinstance(evidence.get("event_ids"), list) else []
         event_ids = list(dict.fromkeys(str(item) for item in raw_ids if item))
-        # The twenty-record evidence cap applies only to the default controlled
-        # policy; full-raw authorization sends every referenced event.
-        if data_policy == AIDataPolicy.CONTROLLED_RAW:
+        # Only explicit full-raw authorization expands the evidence window.
+        if data_policy != AIDataPolicy.FULL_RAW_AUTHORIZED:
             event_ids = event_ids[:MAX_DIAGNOSIS_EVIDENCE]
         if not event_ids:
             return []
@@ -181,6 +192,8 @@ class DiagnosisContextBuilder:
         asset_types = {item.asset_type for item in assets}
         templates = []
         for template in default_collection_templates():
+            if template.get("requires_explicit_job"):
+                continue
             target_types = [str(item) for item in template.get("target_asset_types", [])]
             if not asset_types.intersection(target_types):
                 continue

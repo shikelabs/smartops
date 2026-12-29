@@ -1,12 +1,14 @@
-# SmartOps Agent 架构设计
+# 玄雀 WardFinch Agent 架构设计
 
-SmartOps 本地中心是面向运维的垂直多 Agent 系统。它不是通用 Agent 编排平台，而是把观测、检测、诊断、审批、执行验证和交互组织为安全、可审计的产品闭环。
+[分支架构评审](zh-CN/design-review.md) · [English review](en-US/design-review.md) · [实施计划](zh-CN/implementation-plan.md)
+
+玄雀本地中心以多 Agent 协同支撑运维和防御性安全调查。角色通过持久化任务和证据协作，执行权限来自本地策略、有效授权与人工审批。ARTEX 仅为调查组织方式的参考。当前实现没有引入 ARTEX 组件。
 
 本文先说明现有七个逻辑 Agent 的职责，再给出[专项检测 Agent 架构设计](#专项检测-agent-架构设计)。专项检测是待实施方案。早期设计背景见[垂直多 Agent 架构规格](superpowers/specs/2026-07-28-smartops-multi-agent-architecture-design.md)。
 
 ## 架构基线
 
-SmartOps 使用 7 个逻辑 Agent：
+[生产调度器](../center/backend/app/agents/worker.py)组织 7 个逻辑 Agent。
 
 1. Ops 总控 Agent。
 2. 观测 Agent。
@@ -22,11 +24,13 @@ SmartOps 使用 7 个逻辑 Agent：
 Observe -> Detect -> Diagnose -> Approve -> Execute -> Verify -> Observe
 ```
 
+`GET /api/agent/runtime/status` 报告请求阶段、已验收阶段、实际阶段、可注册角色和任务数。实际阶段取 `SMARTOPS_AGENT_RUNTIME_MODE` 与 `SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE` 中较低值，默认 `off`。注册条件与进程健康分别核验。只有会话和当前部署都处于 `active`，审批、授权签发和动作执行才可由 Agent 接管。动作关联会话与任务，按 `queued` 原子领取，重复投递不能重新执行终态动作。
+
 本文中的架构闭环统一表述为观测、检测、诊断、审批、执行、验证、再观测。
 
 ## Agent
 
-SmartOps 保持 7 个逻辑 Agent 的职责边界：Ops 总控 Agent 负责任务编排与状态推进，观测 Agent 采集上下文，检测 Agent 触发规则判断，诊断 Agent 生成受控分析，审批 Agent 管理风险确认，执行验证 Agent 负责动作后的结果核验，交互 Agent 负责把自然语言请求转成受控任务。
+玄雀保留 7 个逻辑 Agent。Ops 总控 Agent 负责任务编排与状态推进，观测 Agent 采集上下文，检测 Agent 触发规则判断，诊断 Agent 生成受控分析，审批 Agent 管理风险确认，执行验证 Agent 负责动作后的结果核验，交互 Agent 负责把自然语言请求转成受控任务。
 
 微信、QQ、飞书、钉钉和企业微信不是 Agent。它们只把消息送入交互 Agent，再由 Ops 总控、诊断和审批等 Agent 接续处理。每位运维人员的单聊对应独立 AgentSession，但不会创建新的 Agent 类型或运行实例。
 
@@ -40,7 +44,7 @@ SmartOps 保持 7 个逻辑 Agent 的职责边界：Ops 总控 Agent 负责任�
 
 ## Tool
 
-Tool 是 SmartOps 对外部能力的有界封装，具有类型化输入输出、风险等级、超时和审计分类。Agent 只通过 Tool 触达主机、规则、审批、通知和验证能力，不直接持有自由 Shell 权限，也不生成并执行开放式命令，v1 does not expose open-ended shell autonomy。
+Tool 是玄雀 对外部能力的有界封装，具有类型化输入输出、风险等级、超时和审计分类。Agent 只通过 Tool 触达主机、规则、审批、通知和验证能力，不直接持有自由 Shell 权限，也不生成并执行开放式命令，v1 does not expose open-ended shell autonomy。
 
 所有有副作用的 Tool 调用必须通过风险分类、身份校验、审批、Guard 和执行后验证。模型不能直接获得 Shell 权限，也不能生成并执行自由命令。
 
@@ -50,11 +54,27 @@ Tool 是 SmartOps 对外部能力的有界封装，具有类型化输入输出�
 
 本地中心已提供独立的 `center-agent-runtime` 和 `center-agent-actions` 服务。实际接管范围受运行阶段限制。现有 Incident、ApprovalRequest、ActionRun、CollectionRun 和审计记录继续作为业务事实来源。
 
+## 玄雀分支的首个登录调查
+
+在有效阶段为 `diagnosis` 或 `active` 时，采集与 Detection 通过 `services/findings.py` 归并每台资产的独立事件。按带时区的日志前缀取得发生时间，保留独立的采集时间。只有采集前 30 分钟内、来源和账号相同、先后次序明确的 SSH 失败和成功记录才能形成登录链。后续同账号加入 sudo 或 wheel 组可提升风险，仍需人工确认。
+
+同一主机未关闭的调查可引用同一任务成功批次里的至多两条前序证据。关联主机数仅限最初失败批次、当前仍获授权且实际存在的资产。Center 的 PostgreSQL 连接统一使用 UTC，日志中的原始时区另行保存。`/api/security/coverage` 按主机统计最近 30 分钟的身份可见性，缺失、过期、未分配和不适用单独列出。
+
+调查卡片使用时间、类别和证据编号，不向模型转发账号和来源地址。Supervisor 投递键绑定事件和证据版本。旧批次、已解决事件及无权限的任务不能重复触发调查。详见[双语实施计划](zh-CN/implementation-plan.md)。
+
+## 主机基线
+
+独立的 `linux_file_integrity` 任务明确绑定已授权 Linux 资产，不扩大原有模板的读取范围。Observation 只接收与既有任务匹配的请求。Supervisor 和 Diagnosis 的补采路径不能创建此类任务。执行前核验任务、许可、目标端点和资产创建时间。固定路径输出经过严格校验后才存入本地证据。
+
+`/api/security/baselines` 使用最新完成批次比对。24 小时内的完整结果才允许复核。管理员确认时，服务端核对证据引用、资产版本和当前许可，追加基线及审计。恢复上一版会新增版本并保留来源，不向主机下发变更。`/api/dashboard/brief` 仅返回按资产去重的统计。
+
 ## Worker
 
 Worker 是异步执行载体，负责执行已经被 Agent 和 Tool 编排好的后台任务，例如采集、动作投递、回执处理和执行后验证。Worker 不自行制定策略，不改变风险分级，只消费明确的任务定义并回写结果。
 
 ## Guard
+
+Center 的 [GuardClient](../center/backend/app/license/guard_client.py) 在请求和任务中读取持久许可。审批、派发、托管 AI 和执行运行时复核当前状态。页面显示或进程内暂存的许可不提供授权。过期证据、缺失或被篡改的快照需要重新申请。该逻辑为本地 Python 校验，不能据此假定每次请求都调用了独立 Rust 服务。
 
 Guard 是许可证、额度、签名和动作许可的安全边界，不承担 Agent 编排。它只对将要发生的动作做准入控制，并把允许、拒绝和原因沉淀为可审计记录，确保高风险动作始终经过明确授权。
 
@@ -164,12 +184,12 @@ flowchart TD
 | `diagnosis` | 允许授权范围内的只读检测与诊断。总控和诊断均不能创建审批或执行任务。 |
 | `active` | 允许审批和执行验证 Agent 按现有准入规则接管。专项本身始终只有 R0 权限。 |
 
-**安全边界。** 日志、消息和模型输出均视为不可信数据。原始日志和客户凭据留在本地中心，供应商密钥留在云端。凭据不得进入 Agent 状态、审计、缓存、记忆、提示词或 API 响应。模型建议不能改变授权范围。执行前必须核对持久许可证、审批身份、不可变快照、签名 Playbook、资产租约和超时。旧审批缺少快照的兼容路径须在扩大自动处置范围前单独整改和验收。
+**安全边界。** 日志、消息和模型输出均视为不可信数据。原始日志和客户凭据留在本地中心，供应商密钥留在云端。凭据不得进入 Agent 状态、审计、缓存、记忆、提示词或 API 响应。模型建议不能改变授权范围。执行前必须核对持久许可证、审批身份、不可变快照、签名 Playbook、资产租约和超时。历史审批缺少快照时保留查询和拒绝能力，批准与执行均拒绝，必须重新申请。
 
 **部署与恢复。** 复用 PostgreSQL 持久状态和现有队列。采集由 `default` 投递给 `center-worker`，专项任务拟通过 `agent-runtime` 交给 `center-agent-runtime`，获准的写操作继续由 `agent-actions` 交给 `center-agent-actions`。每个专项无需独立容器。新增持久字段时保持迁移链单一并覆盖 PostgreSQL 与 SQLite。
 
 **分步验收。**
 
-1. 先以身份安全、网络安全和容器安全验证只读契约。在影子阶段回放脱敏样本，检查同一证据能否复现同一结果，确认既有规则和新专项不会重复告警。
+1. 按[玄雀 V2.0 计划](zh-CN/implementation-plan.md)先以身份、主机安全验证 Linux 登录调查，再接入网络、日志关联。容器安全移至 P1。在影子阶段回放脱敏样本，检查同一证据能否复现同一结果，确认既有规则和新专项不会重复告警。
 2. 再验证多专项协作。覆盖同一事件重复投递、单项超时、证据过期、模型不可用、跨资产关联和任务恢复。关闭某一专项后，其余专项仍应正常运行。
 3. 最后验证处置与复核。确认诊断阶段无写入副作用，审批后证据变化须重新评估，结果不确定时保留隔离，复核失败时不得报告风险已解除。

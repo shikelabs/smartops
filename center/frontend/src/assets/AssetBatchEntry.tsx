@@ -1,3 +1,4 @@
+import { translate } from '../i18n';
 import { Button, Form, Input, InputNumber, Space, Tooltip, Typography } from 'antd';
 import { Plus, Trash2 } from 'lucide-react';
 
@@ -44,7 +45,7 @@ export function AssetBatchEntry({ working, request, runAction, onCreated, onClos
       initialValues={{ items: [{ login_port: 22 }] }}
       onFinish={async (values) => {
         const result = await runAction(
-          `已保存 ${values.items.length} 台资产，正在探测登录方式`,
+          translate('savedAssetsCheckingSignInMethods', { v0: values.items.length }),
           () => request<BatchCreateResult>('/api/assets/batch', jsonRequest(values)),
           false,
         );
@@ -55,12 +56,12 @@ export function AssetBatchEntry({ working, request, runAction, onCreated, onClos
       }}
     >
       <div className="asset-batch-heading" aria-hidden="true">
-        <span>资产名称</span>
-        <span>IP 地址</span>
-        <span>登录端口</span>
-        <span>登录账号</span>
-        <span>登录密码</span>
-        <span>操作</span>
+        <span>{translate('assetName')}</span>
+        <span>{translate('ipAddress')}</span>
+        <span>{translate('signInPort')}</span>
+        <span>{translate('signInAccount')}</span>
+        <span>{translate('signInPassword')}</span>
+        <span>{translate('actions')}</span>
       </div>
       <Form.List name="items">
         {(fields, { add, remove }) => (
@@ -70,24 +71,24 @@ export function AssetBatchEntry({ working, request, runAction, onCreated, onClos
                 <Form.Item
                   {...field}
                   name={[field.name, 'hostname']}
-                  rules={[{ required: true, whitespace: true, message: '请输入资产名称' }]}
+                  rules={[{ required: true, whitespace: true, message: translate('enterTheAssetName') }]}
                 >
-                  <Input aria-label={`第 ${index + 1} 行资产名称`} placeholder="例如：生产应用服务器" autoComplete="off" />
+                  <Input aria-label={translate('assetNameRow', { v0: index + 1 })} placeholder={translate('exampleProductionAppServer')} autoComplete="off" />
                 </Form.Item>
                 <Form.Item
                   {...field}
                   name={[field.name, 'ip']}
-                  rules={[{ required: true, whitespace: true, message: '请输入 IP 地址' }]}
+                  rules={[{ required: true, whitespace: true, message: translate('enterTheIpAddress') }]}
                 >
-                  <Input aria-label={`第 ${index + 1} 行 IP 地址`} placeholder="例如：192.168.1.10" inputMode="decimal" autoComplete="off" />
+                  <Input aria-label={translate('ipAddressRow', { v0: index + 1 })} placeholder={translate('example192168110')} inputMode="decimal" autoComplete="off" />
                 </Form.Item>
                 <Form.Item
                   {...field}
                   name={[field.name, 'login_port']}
-                  rules={[{ required: true, message: '请输入登录端口' }]}
+                  rules={[{ required: true, message: translate('enterTheSignInPort') }]}
                 >
                   <InputNumber
-                    aria-label={`第 ${index + 1} 行登录端口`}
+                    aria-label={translate('signInPortRow', { v0: index + 1 })}
                     min={1}
                     max={65535}
                     precision={0}
@@ -98,19 +99,19 @@ export function AssetBatchEntry({ working, request, runAction, onCreated, onClos
                 <Form.Item
                   {...field}
                   name={[field.name, 'username']}
-                  rules={[{ required: true, whitespace: true, message: '请输入登录账号' }]}
+                  rules={[{ required: true, whitespace: true, message: translate('enterTheSignInAccount') }]}
                 >
-                  <Input aria-label={`第 ${index + 1} 行登录账号`} placeholder="例如：root" autoComplete="off" />
+                  <Input aria-label={translate('signInAccountRow', { v0: index + 1 })} placeholder={translate('exampleRoot')} autoComplete="off" />
                 </Form.Item>
                 <Form.Item
                   {...field}
                   name={[field.name, 'password']}
-                  rules={[{ required: true, message: '请输入登录密码' }]}
+                  rules={[{ required: true, message: translate('enterTheSignInPassword') }]}
                 >
-                  <Input.Password aria-label={`第 ${index + 1} 行登录密码`} placeholder="登录密码" autoComplete="new-password" />
+                  <Input.Password aria-label={translate('signInPasswordRow', { v0: index + 1 })} placeholder={translate('signInPassword')} autoComplete="new-password" />
                 </Form.Item>
                 <div className="asset-batch-remove">
-                  <Tooltip title="删除此行">
+                  <Tooltip title={translate('removeRow')}>
                     <Button
                       type="text"
                       danger
@@ -122,15 +123,15 @@ export function AssetBatchEntry({ working, request, runAction, onCreated, onClos
                 </div>
               </div>
             ))}
-            <Button icon={<Plus size={16} />} onClick={() => add({ login_port: 22 })} disabled={fields.length >= 500}>添加一行</Button>
+            <Button icon={<Plus size={16} />} onClick={() => add({ login_port: 22 })} disabled={fields.length >= 500}>{translate('addRow')}</Button>
           </div>
         )}
       </Form.List>
       <div className="asset-batch-footer">
-        <Typography.Text type="secondary">共 {items.length} 台</Typography.Text>
+        <Typography.Text type="secondary">{translate('total')} {items.length} {translate('assetUnit')}</Typography.Text>
         <Space>
-          <Button onClick={onClose}>取消</Button>
-          <Button type="primary" htmlType="submit" loading={working}>保存并自动探测</Button>
+          <Button onClick={onClose}>{translate('cancel')}</Button>
+          <Button type="primary" htmlType="submit" loading={working}>{translate('saveAndDetect')}</Button>
         </Space>
       </div>
     </Form>

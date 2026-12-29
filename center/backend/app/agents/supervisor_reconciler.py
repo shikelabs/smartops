@@ -3,8 +3,9 @@ from __future__ import annotations
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from center.backend.app.agents.modes import configured_agent_runtime_mode, effective_session_runtime_mode
 from center.backend.app.agents.repository import AgentRuntimeRepository
-from center.backend.app.models import AgentEvent, AgentSupervisorState, AgentTask
+from center.backend.app.models import AgentEvent, AgentSession, AgentSupervisorState, AgentTask
 
 
 SUPERVISOR_RELEVANT_EVENTS = frozenset(
@@ -32,6 +33,9 @@ def route_supervisor_event(session: Session, event_id: str) -> AgentTask | None:
     event = session.get(AgentEvent, event_id)
     if event is None or event.event_type not in SUPERVISOR_RELEVANT_EVENTS:
         return None
+    runtime = session.get(AgentSession, event.session_id)
+    if runtime is None or effective_session_runtime_mode(runtime.runtime_mode) not in {"diagnosis", "active"}:
+        return None
     if event.event_type != "detection.completed":
         state = session.get(AgentSupervisorState, event.session_id)
         if state is None:
@@ -58,6 +62,8 @@ def reconcile_supervisor_events(session: Session) -> list[str]:
     events are excluded so the Supervisor cannot trigger itself indefinitely.
     Safe to repeat after process termination: routing is idempotent by key.
     """
+    if configured_agent_runtime_mode() not in {"diagnosis", "active"}:
+        return []
     events = list(
         session.scalars(
             select(AgentEvent)

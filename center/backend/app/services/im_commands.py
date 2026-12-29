@@ -6,6 +6,8 @@ from typing import Any, Callable
 from sqlalchemy.orm import Session
 
 from center.backend.app.action.playbook_executor import PlaybookCommandExecutor, execute_playbook, unavailable_playbook_executor
+from center.backend.app.agents.modes import configured_agent_runtime_mode
+from center.backend.app.services.diagnosis_requests import request_diagnosis
 from center.backend.app.analyzer.provider import AIAnalysisProvider, AIProviderError
 from center.backend.app.auth.service import AuthenticatedCenterUser
 from center.backend.app.schemas import ApprovalRequestCreate, IMCommandRequest
@@ -86,7 +88,20 @@ def _reply_analyze_incident(session: Session, text: str, ai_provider: AIAnalysis
         return {"intent": "analyze_incident", "reply_text": "请指定事件 ID，例如：分析 inc_xxx。", "data": {}}
     if ai_provider is None:
         return {"intent": "analyze_incident", "reply_text": "托管 AI 服务未启用，暂时无法分析。", "data": {"incident_id": incident_id}}
-    analysis = IncidentRepository(session).create_analysis(incident_id, "controlled_raw", ai_provider)
+    repository = IncidentRepository(session)
+    incident = repository.get(incident_id)
+    if incident is None:
+        return {"intent": "analyze_incident", "reply_text": "未找到指定事件。", "data": {}}
+    try:
+        if configured_agent_runtime_mode() in {"diagnosis", "active"}:
+            analysis = request_diagnosis(session, incident, source="im")
+            if analysis.get("status") == "queued":
+                return {"intent": "analyze_incident", "reply_text": analysis["message"], "data": analysis}
+        else:
+            analysis = repository.create_analysis(incident_id, "strict", ai_provider)
+    except AIProviderError:
+        return {"intent": "analyze_incident", "reply_text": "暂无新分析，请在事件详情核对进度、证据与授权。", "data": {}}
+
     playbooks = analysis.get("recommended_playbooks") or []
     playbook_text = "、".join(str(item.get("playbook_id")) for item in playbooks if isinstance(item, dict) and item.get("playbook_id")) or "暂无"
     approval_hint = (
@@ -142,7 +157,9 @@ def _reply_request_playbook_approval(
     if not incident_id or not playbook_id:
         return {"intent": "request_playbook_approval", "reply_text": "请使用：执行 nginx_config_test inc_xxx。", "data": {}}
     incident_repository = IncidentRepository(session)
+    repository = ApprovalRepository(session)
     try:
+        repository.require_execution_license()
         incident_repository.ensure_approval_is_actionable(incident_id, playbook_id)
     except ApprovalEligibilityError as exc:
         return {
@@ -152,7 +169,6 @@ def _reply_request_playbook_approval(
         }
     incident = incident_repository.get_or_create_manual(incident_id)
     params = {"asset_id": incident.asset_ids[0]} if incident.asset_ids else {}
-    repository = ApprovalRepository(session)
     approval_id = repository.next_approval_id()
     approval = repository.create(
         approval_id,
@@ -190,7 +206,16 @@ def _reply_decide_approval(
     existing = repository.get(approval_id)
     if actor is not None and existing is not None and existing.requested_by_user_id == actor.id:
         return {"intent": intent, "reply_text": "申请人不能审批自己的请求，请由其他系统管理员处理。", "data": {"approval_request_id": approval_id}}
-    approval = repository.set_status(approval_id, status)
+    if existing is not None and status == "approved":
+        if existing.plan_id:
+            return {"intent": intent, "reply_text": "请在本地中心审批执行计划。", "data": {}}
+        try:
+            repository.verify_pending(existing)
+        except ApprovalEligibilityError as exc:
+            return {"intent": intent, "reply_text": str(exc), "data": {}}
+    approval, applied = repository.set_status_if_pending(approval_id, status)
+    if approval is not None and not applied:
+        return {"intent": intent, "reply_text": "审批已处理，不能重复处理。", "data": {}}
     if approval is None:
         return {"intent": intent, "reply_text": f"未找到审批 {approval_id}。", "data": {"approval_request_id": approval_id}}
     verb = "已批准" if status == "approved" else "已拒绝"
@@ -214,7 +239,7 @@ def _reply_decide_approval(
 
 
 def _normalize_text(text: str) -> str:
-    return re.sub(r"@SmartOps\s*", "", text, flags=re.IGNORECASE).strip()
+    return re.sub(r"@(?:SmartOps|WardFinch|玄雀)\s*", "", text, flags=re.IGNORECASE).strip()
 
 
 def _detect_intent(text: str) -> str:

@@ -7,7 +7,13 @@ from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
 from aiops_common.license import LicenseClaims, LicenseState
+from aiops_common.rules import default_rules
 from aiops_common.safe_text import redact_secret_material
+from center.backend.app.services.host_baselines import baseline_summary
+from center.backend.app.services.listener_scope import listener_summary
+from center.backend.app.services.login_investigation import review_for_evidence
+from center.backend.app.services.security_coverage import identity_coverage
+from center.backend.app.services.incidents import IncidentRepository
 from center.backend.app.models import (
     AIAnalysisRecord,
     ActionRun,
@@ -82,7 +88,7 @@ def build_center_dashboard(
         "loop_summary": {
             "collection_runs": collection_total,
             "detected_incidents": incident_total,
-            "ai_analyses": _count(session, AIAnalysisRecord),
+            "ai_analyses": _count_where(session, AIAnalysisRecord, AIAnalysisRecord.is_final.is_(True)),
             "pending_approvals": pending_approvals,
             "executed_actions": action_total,
             "verified_actions": verified_actions,
@@ -95,7 +101,7 @@ def build_center_dashboard(
 def _recent_items(session: Session) -> list[dict[str, Any]]:
     incidents = list(session.scalars(select(Incident)))
     incidents.sort(key=lambda item: (-_severity_rank(item.severity), item.incident_id))
-    analyses_by_incident = _latest_analysis_by_incident(session)
+    analyses_by_incident = IncidentRepository(session).latest_analyses_by_incident()
     approvals_by_incident = _latest_approval_by_incident(session)
     actions_by_approval = _latest_action_by_approval(session)
 
@@ -134,14 +140,6 @@ def _recent_incident_item(
             "verification_status": verification_result.get("status"),
             "verification_summary": verification_result.get("summary"),
     }
-
-
-def _latest_analysis_by_incident(session: Session) -> dict[str, AIAnalysisRecord]:
-    result: dict[str, AIAnalysisRecord] = {}
-    records = session.scalars(select(AIAnalysisRecord).order_by(AIAnalysisRecord.created_at.desc(), AIAnalysisRecord.analysis_id.desc()))
-    for record in records:
-        result.setdefault(record.incident_id, record)
-    return result
 
 
 def _latest_approval_by_incident(session: Session) -> dict[str, ApprovalRequest]:
@@ -298,7 +296,13 @@ def _priority_details(session: Session, priority: Any) -> dict[str, Any]:
     summary = analysis.get("summary") if isinstance(analysis, dict) else None
     evidence = priority.evidence if isinstance(priority.evidence, dict) else {}
     events = evidence.get("event_ids")
+    rule_id = evidence.get("rule_id")
+    review = review_for_evidence(evidence)
     return {
+        "incident_id": priority.incident_id,
+        "evidence_revision": priority.evidence_revision,
+        **({"login_finding": review["finding"]} if review else {}),
+        **({"rule_id": rule_id} if rule_id in [rule.id for rule in default_rules()] else {}),
         "title": redact_secret_material(priority.title)[:160],
         "severity": priority.severity,
         "asset_count": len(set(priority.asset_ids or [])),
@@ -306,6 +310,55 @@ def _priority_details(session: Session, priority: Any) -> dict[str, Any]:
         "evidence_count": len(events) if isinstance(events, list) else 0,
         "analysis": redact_secret_material(summary)[:240] if isinstance(summary, str) else None,
     }
+
+
+def _identity_security(session: Session, now: datetime) -> dict[str, int]:
+    identity = identity_coverage(session, now)
+    return {
+        "window_minutes": identity["window_minutes"],
+        "recent_assets": identity["counts"]["recent"],
+        "continuity_warnings": identity["continuity_warnings"],
+        "open_incidents": identity["open_incidents"],
+    }
+
+
+def _recent_inspections(session: Session, trigger: str, count: int) -> list[dict[str, Any]]:
+    """Return only aggregate outcomes. Manual feedback must not change scheduled coverage."""
+    recent = (
+        select(
+            CollectionRun.run_id,
+            CollectionRun.status,
+            CollectionRun.created_at,
+            CollectionRun.ended_at,
+            CollectionRun.success_assets,
+            CollectionRun.total_assets,
+            CollectionRun.failed_assets,
+        )
+        .where(CollectionRun.trigger_source == trigger)
+        .order_by(CollectionRun.created_at.desc(), CollectionRun.run_id.desc())
+        .limit(count)
+        .subquery()
+    )
+    activity = session.execute(
+        select(recent, _missing_logs(recent.c.run_id)).order_by(
+            recent.c.created_at.desc(), recent.c.run_id.desc()
+        )
+    ).all()
+    results = []
+    for run in activity:
+        status = run.status
+        if status == "success":
+            if run.missing_logs:
+                status = "missing_logs"
+            elif not run.ended_at or not run.total_assets or run.failed_assets or run.total_assets != run.success_assets:
+                status = "partial_failure"
+        results.append({
+            "status": status,
+            "at": _utc(run.ended_at or run.created_at).isoformat(),
+            "successful": run.success_assets,
+            "total": run.total_assets,
+        })
+    return results
 
 
 def build_operations_brief(session: Session, license_state: LicenseState) -> dict[str, Any]:
@@ -329,25 +382,7 @@ def build_operations_brief(session: Session, license_state: LicenseState) -> dic
         )
         .limit(1)
     ).first()
-    recent = (
-        select(
-            CollectionRun.run_id,
-            CollectionRun.status,
-            CollectionRun.created_at,
-            CollectionRun.ended_at,
-            CollectionRun.success_assets,
-            CollectionRun.total_assets,
-        )
-        .where(CollectionRun.trigger_source == "schedule")
-        .order_by(CollectionRun.created_at.desc(), CollectionRun.run_id.desc())
-        .limit(3)
-        .subquery()
-    )
-    activity = session.execute(
-        select(recent, _missing_logs(recent.c.run_id)).order_by(
-            recent.c.created_at.desc(), recent.c.run_id.desc()
-        )
-    ).all()
+    manual = _recent_inspections(session, "manual", 1)
     delivered = session.scalar(
         select(func.max(NotificationOutboxDelivery.delivered_at)).where(
             NotificationOutboxDelivery.status == "delivered"
@@ -357,18 +392,14 @@ def build_operations_brief(session: Session, license_state: LicenseState) -> dic
         "as_of": now.isoformat(),
         "license_status": license_state.status,
         "coverage": _schedule_coverage(session, now),
+        "identity_security": _identity_security(session, now),
+        "file_integrity": baseline_summary(session, now),
+        "tcp_listeners": listener_summary(session, now),
         "open_incidents": _count_where(session, Incident, Incident.status == "open"),
         "priority": _priority_details(session, priority) if priority else None,
         "pending_approvals": _count_where(session, ApprovalRequest, ApprovalRequest.status == "pending"),
         "uncertain_actions": _count_where(session, ActionRun, ActionRun.status == "uncertain"),
         "last_im_delivery": _utc(delivered).isoformat() if delivered else None,
-        "activity": [
-            {
-                "status": "missing_logs" if run.missing_logs and run.status == "success" else run.status,
-                "at": _utc(run.ended_at or run.created_at).isoformat(),
-                "successful": run.success_assets,
-                "total": run.total_assets,
-            }
-            for run in activity
-        ],
+        "last_manual": manual[0] if manual else None,
+        "activity": _recent_inspections(session, "schedule", 3),
     }

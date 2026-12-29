@@ -27,11 +27,12 @@ from center.backend.app.action.execution_capabilities import (
     list_execution_capability_metadata,
 )
 from center.backend.app.agents.execution import ExecutionAgent
-from center.backend.app.agents.repository import AgentRuntimeRepository, ClaimedAgentTask
+from center.backend.app.agents.modes import effective_session_runtime_mode
+from center.backend.app.agents.repository import TERMINAL_SESSION_STATUSES, AgentRuntimeRepository, ClaimedAgentTask
 from center.backend.app.db.session import SessionLocal
 from center.backend.app.models import (
-    ApprovalRequest,
     ActionRun,
+    AgentSession,
     AgentStep,
     AgentTask,
     Asset,
@@ -104,6 +105,8 @@ class SmartOpsMCPGateway:
         )
         tools: list[dict[str, Any]] = []
         for qualified_name in list(grant.allowed_tools or []):
+            if grant.status == "consumed" and qualified_name != "execution.verify.v1":
+                continue
             mcp_name = QUALIFIED_TO_MCP_TOOL.get(str(qualified_name))
             if mcp_name is None:
                 continue
@@ -171,7 +174,8 @@ class SmartOpsMCPGateway:
         return tools
 
     def call_tool(self, mcp_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        grant = self._active_grant(allow_consumed=True)
+        verify_only = mcp_name == "execution_verify_v1"
+        grant = self._active_grant(allow_consumed=verify_only)
         if arguments and mcp_name != "host_shell_v1":
             self._queue_scope_replan(grant, reason="model_defined_arguments")
             raise ValueError("SmartOps MCP tools do not accept model-defined execution parameters")
@@ -182,7 +186,7 @@ class SmartOpsMCPGateway:
         if qualified_name not in set(grant.allowed_tools or []):
             self._queue_scope_replan(grant, reason="tool_outside_grant")
             raise ValueError("MCP tool is outside the ExecutionGrant scope")
-        self._reserve_tool_call(grant)
+        self._reserve_tool_call(grant, verify_only=verify_only)
         self._append_tool_event("tool.started", grant, qualified_name)
         try:
             if qualified_name == CODEX_SHELL_TOOL_NAME:
@@ -226,7 +230,10 @@ class SmartOpsMCPGateway:
         grant: ExecutionGrant,
         arguments: dict[str, Any],
     ) -> dict[str, Any]:
-        self._claimed_task()
+        claimed = self._claimed_task()
+        _, plan, grant, approval = self.execution_agent.validate_grant(claimed)
+        if grant.status != "active" or CODEX_SHELL_TOOL_NAME not in (grant.allowed_tools or []):
+            raise ValueError("delegated execution grant is no longer active")
         if set(arguments) - {"command", "timeout_seconds"}:
             raise ValueError("Codex Shell 参数包含未授权字段")
         if len(grant.asset_ids or []) != 1:
@@ -240,15 +247,14 @@ class SmartOpsMCPGateway:
             asset_platform_id=asset.platform_id,
             asset_os_type=asset.os_type,
         )
-        if not self.execution_agent.guard_client.check_feature("active", "playbook_execution"):
-            raise ValueError("license does not permit controlled agent execution")
-        approval = self.session.get(ApprovalRequest, grant.approval_request_id)
-        if approval is None or approval.status != "approved":
-            raise ValueError("Codex Shell 执行授权无效")
+        snapshot = dict(approval.action_snapshot or {})
+        plan_hash = plan.plan_hash
+        asset_id = str(grant.asset_ids[0])
+        privilege = grant.max_privilege
         timeout = int(arguments.get("timeout_seconds") or 60)
         timeout = max(1, min(timeout, grant.timeout_seconds, 300))
         action_run_id = f"act_{grant.grant_id.removeprefix('grant_')[:48]}"
-        action = self.session.get(ActionRun, action_run_id)
+        action = self.session.get(ActionRun, action_run_id, populate_existing=True, with_for_update=True)
         if action is None:
             action = ActionRun(
                 action_run_id=action_run_id,
@@ -262,30 +268,81 @@ class SmartOpsMCPGateway:
                 started_at=datetime.now(timezone.utc),
             )
             self.session.add(action)
-            self.session.commit()
-        elif action.status not in {"running", "success", "failed"}:
+            self.session.flush()
+        elif (
+            action.status != "running"
+            or action.approval_request_id != approval.approval_request_id
+            or action.session_id != self.context.session_id
+            or action.agent_task_id != self.context.task_id
+            or action.plan_id != self.context.plan_id
+            or action.grant_id != grant.grant_id
+        ):
             raise ValueError("Codex Shell 执行记录当前不可继续")
 
-        from center.backend.app.worker.actions import _acquire_asset_leases, _release_leases
+        from center.backend.app.worker.actions import (
+            _acquire_asset_leases, _finish_action, _lock_running_action, _owned_leases, _renew_leases,
+        )
 
         acquired = _acquire_asset_leases(
-            self.session,
-            action.action_run_id,
-            [str(grant.asset_ids[0])],
-            ttl_seconds=min(grant.timeout_seconds, 300),
+            self.session, action_run_id, [asset_id], ttl_seconds=min(grant.timeout_seconds, 300),
         )
+        dispatched = False
         try:
-            if self.shell_executor is not None:
-                output = self.shell_executor(str(grant.asset_ids[0]), command, timeout)
+            # The lease commit released the previous locks. Re-read all authority
+            # and the specific attempt before permitting an external effect.
+            action = _lock_running_action(self.session, action_run_id)
+            current = self._claimed_task()
+            _, plan, grant, approval = self.execution_agent.validate_grant(current)
+            if (
+                current.step_id != claimed.step_id
+                or current.lease_token != claimed.lease_token
+                or grant.status != "active"
+                or grant.max_privilege != privilege
+                or grant.asset_ids != [asset_id]
+                or plan.plan_hash != plan_hash
+                or approval.action_snapshot != snapshot
+                or approval.approval_request_id != action.approval_request_id
+                or grant.timeout_seconds < timeout
+            ):
+                raise ValueError("delegated authority changed during dispatch")
+            _renew_leases(self.session, acquired)
+            self.session.commit()
+            executor = self.shell_executor or DatabaseSSHCommandExecutor(self.session, self.ssh_runner)
+            dispatched = True
+            output = executor(asset_id, command, timeout)
+            action = _lock_running_action(self.session, action_run_id)
+            _renew_leases(self.session, acquired)
+            result = self._record_output(action, command, output)
+            # The result and the release must be visible together.
+            self.session.execute(_owned_leases(acquired.leases, acquired.lease_token).values(state="released"))
+            self.session.commit()
+            return result
+        except Exception:
+            self.session.rollback()
+            action = self.session.get(ActionRun, action_run_id, populate_existing=True, with_for_update=True)
+            if action is not None and action.status == "running":
+                if dispatched:
+                    task = self.session.get(ExecutionTask, self.context.execution_task_id, with_for_update=True)
+                    grant = self.session.get(ExecutionGrant, self.context.grant_id, with_for_update=True)
+                    if task is not None and task.active_plan_id == self.context.plan_id:
+                        task.status = "uncertain"
+                        task.current_phase = "completed"
+                        task.failure_category = "delegated_result_unknown"
+                        task.version += 1
+                    if grant is not None and grant.status == "active":
+                        grant.status = "consumed"
+                        grant.consumed_at = datetime.now(timezone.utc)
+                _finish_action(self.session, action, acquired, "uncertain" if dispatched else "failed", [])
             else:
-                output = DatabaseSSHCommandExecutor(self.session, self.ssh_runner)(
-                    str(grant.asset_ids[0]),
-                    command,
-                    timeout,
+                self.session.execute(
+                    _owned_leases(acquired.leases, acquired.lease_token)
+                    .values(state="uncertain" if dispatched else "released")
                 )
-        finally:
-            _release_leases(self.session, acquired.leases, acquired.lease_token)
+                self.session.commit()
+            raise ValueError("delegated result unknown" if dispatched else "delegated dispatch rejected") from None
 
+    @staticmethod
+    def _record_output(action: ActionRun, command: str, output: Any) -> dict[str, Any]:
         stdout = _safe_codex_output(output.stdout)
         stderr = _safe_codex_output(output.stderr)
         result_status = "success" if output.exit_code == 0 else "failed"
@@ -325,7 +382,6 @@ class SmartOpsMCPGateway:
                 }
             ],
         }
-        self.session.commit()
         return {
             "status": result_status,
             "action_run_id": action.action_run_id,
@@ -422,7 +478,7 @@ class SmartOpsMCPGateway:
         )
 
     def _active_grant(self, *, allow_consumed: bool) -> ExecutionGrant:
-        grant = self.session.get(ExecutionGrant, self.context.grant_id)
+        grant = self.session.get(ExecutionGrant, self.context.grant_id, populate_existing=True)
         if grant is None:
             raise ValueError("ExecutionGrant does not exist")
         expires_at = grant.expires_at
@@ -440,12 +496,16 @@ class SmartOpsMCPGateway:
             raise ValueError("ExecutionGrant does not match the bound MCP context")
         return grant
 
-    def _reserve_tool_call(self, grant: ExecutionGrant) -> None:
+    def _reserve_tool_call(self, grant: ExecutionGrant, *, verify_only: bool) -> None:
+        statuses = ("active", "consumed") if verify_only else ("active",)
         reserved = self.session.execute(
             update(ExecutionGrant)
             .where(
                 ExecutionGrant.grant_id == grant.grant_id,
-                ExecutionGrant.status.in_(("active", "consumed")),
+                ExecutionGrant.status.in_(statuses),
+                ExecutionGrant.expires_at > datetime.now(timezone.utc),
+                ExecutionGrant.plan_id == self.context.plan_id,
+                ExecutionGrant.execution_task_id == self.context.execution_task_id,
                 ExecutionGrant.tool_call_count < ExecutionGrant.max_tool_calls,
             )
             .values(tool_call_count=ExecutionGrant.tool_call_count + 1)
@@ -459,9 +519,10 @@ class SmartOpsMCPGateway:
         self.session.refresh(grant)
 
     def _claimed_task(self) -> ClaimedAgentTask:
-        task = self.session.get(AgentTask, self.context.task_id)
+        task = self.session.get(AgentTask, self.context.task_id, populate_existing=True)
+        runtime = self.session.get(AgentSession, self.context.session_id, populate_existing=True)
         step = self.session.scalar(
-            select(AgentStep)
+            select(AgentStep).execution_options(populate_existing=True)
             .where(
                 AgentStep.task_id == self.context.task_id,
                 AgentStep.status == "running",
@@ -471,13 +532,40 @@ class SmartOpsMCPGateway:
         )
         if (
             task is None
+            or runtime is None
+            or runtime.status in TERMINAL_SESSION_STATUSES
+            or effective_session_runtime_mode(runtime.runtime_mode) != "active"
             or step is None
+            or step.session_id != self.context.session_id
+            or step.agent_type != "execution_verification"
+            or task.agent_type != step.agent_type
             or task.status != "running"
             or task.session_id != self.context.session_id
             or not task.lease_token
             or task.lease_expires_at is None
         ):
             raise ValueError("bound Agent execution step is not running")
+        expires_at = task.lease_expires_at
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+        refs = {
+            "workflow_kind": "operator_execution",
+            "execution_task_id": self.context.execution_task_id,
+            "plan_id": self.context.plan_id,
+            "grant_id": self.context.grant_id,
+        }
+        record = self.session.get(ExecutionTask, self.context.execution_task_id, populate_existing=True)
+        if (
+            expires_at <= datetime.now(timezone.utc)
+            or any((source or {}).get(key) != value
+                   for source in (task.input_refs, step.input_summary) for key, value in refs.items())
+            or record is None
+            or record.status != "execution_queued"
+            or record.agent_session_id != self.context.session_id
+            or record.active_plan_id != self.context.plan_id
+            or not self.execution_agent.guard_client.check_persisted_feature(self.session, "ai_analysis")
+        ):
+            raise ValueError("bound Agent execution authority expired or changed")
         return ClaimedAgentTask(
             task_id=task.task_id,
             session_id=task.session_id,

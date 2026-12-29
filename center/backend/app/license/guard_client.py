@@ -1,11 +1,22 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy.orm import Session
 
-from aiops_common.license import LicenseClaims, LicensePolicy
+from aiops_common.crypto import canonical_json, sha256_hex
+from aiops_common.license import LicenseClaims, LicensePolicy, LicenseState
 from center.backend.app.services.licenses import LicenseStatusRepository
+
+
+@dataclass(frozen=True)
+class InstallationLicense:
+    """One request-local decision. Never hold a signed token or a database row."""
+
+    state: LicenseState
+    claims: LicenseClaims | None = None
+    heartbeat_at: datetime | None = None
 
 
 class GuardClient:
@@ -20,19 +31,50 @@ class GuardClient:
         return feature_name == "read"
 
     def check_persisted_feature(self, session: Session, feature_name: str) -> bool:
+        return self.authorized_claims(session, feature_name) is not None
+
+    def authorized_claims(
+        self, session: Session, feature_name: str, *additional: str,
+    ) -> LicenseClaims | None:
+        current = self.current(session)
+        if all(
+            current.state.can(name) and self.check_feature(current.state.status, name)
+            for name in (feature_name, *additional)
+        ):
+            return current.claims
+        return None
+
+    def authorization_scope(self, session: Session, capability: str) -> str | None:
+        """Bind a cached decision to a licensed installation without persisting credentials."""
+        claims = self.authorized_claims(session, capability)
+        if claims is None:
+            return None
+        return sha256_hex(canonical_json([
+            claims.customer_id, claims.partner_id, claims.installation_id, claims.license_id,
+        ]))
+
+    @staticmethod
+    def current(session: Session) -> InstallationLicense:
         record = LicenseStatusRepository(session).latest()
-        if record is None or record.status != "active":
-            return False
+        read = frozenset({"read"})
+        if record is None:
+            return InstallationLicense(LicenseState("unlicensed", "license_missing", read))
+        invalid = InstallationLicense(LicenseState("read_only", "license_invalid", read))
         try:
             claims = LicenseClaims.from_payload(record.token_payload)
-        except (KeyError, TypeError, ValueError):
-            return False
-        last_heartbeat_at = _as_utc(record.last_heartbeat_at)
-        license_state = LicensePolicy(
-            now=datetime.now(timezone.utc),
-            heartbeat_timeout=timedelta(hours=24),
-        ).evaluate(claims, last_heartbeat_at)
-        return license_state.can(feature_name)
+            heartbeat_at = _as_utc(record.last_heartbeat_at)
+            policy = LicensePolicy(now=datetime.now(timezone.utc), heartbeat_timeout=timedelta(hours=24))
+            evaluated = policy.evaluate(claims, heartbeat_at)
+        except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
+            return invalid
+        if claims.installation_id != record.installation_id or claims.license_id != record.license_id:
+            return invalid
+        # An explicit Cloud restriction is an upper bound, even with a fresh local heartbeat.
+        if record.status not in {"active", "grace"}:
+            evaluated = LicenseState("read_only", "license_inactive", read)
+        elif record.status == "grace" and evaluated.status == "active":
+            evaluated = LicenseState("grace", "license_grace", frozenset({"read", "collection", "weekly_report"}))
+        return InstallationLicense(evaluated, claims, heartbeat_at)
 
 
 def _as_utc(value: datetime | None) -> datetime | None:

@@ -97,7 +97,7 @@ class DirectIMRepository:
             raise DirectIMError("消息连接不存在")
         user = self.session.get(User, payload.user_id)
         if user is None or not user.is_active:
-            raise DirectIMError("SmartOps 用户不存在或已停用")
+            raise DirectIMError("玄雀 WardFinch 用户不存在或已停用")
         binding = self.session.scalar(
             select(DirectIMUserBinding).where(
                 DirectIMUserBinding.connection_id == payload.connection_id,
@@ -234,7 +234,7 @@ class DirectIMRepository:
         if binding is None:
             code = _parse_bind_code(payload.text)
             if not code:
-                return {"intent": "binding_required", "reply_text": "请先在 SmartOps 本地中心获取绑定口令，并发送“绑定 口令”。", "data": {}}
+                return {"intent": "binding_required", "reply_text": "请先在 玄雀 WardFinch 本地中心获取绑定口令，并发送“绑定 口令”。", "data": {}}
             binding = self.session.scalar(
                 select(DirectIMUserBinding).where(
                     DirectIMUserBinding.connection_id == connection.connection_id,
@@ -244,7 +244,7 @@ class DirectIMRepository:
                 )
             )
             if binding is None:
-                return {"intent": "binding_failed", "reply_text": "绑定口令无效或已过期，请回到 SmartOps 本地中心重新生成。", "data": {}}
+                return {"intent": "binding_failed", "reply_text": "绑定口令无效或已过期，请回到 玄雀 WardFinch 本地中心重新生成。", "data": {}}
             occupied = self.session.scalar(
                 select(DirectIMUserBinding.binding_id).where(
                     DirectIMUserBinding.connection_id == connection.connection_id,
@@ -254,18 +254,18 @@ class DirectIMRepository:
                 )
             )
             if occupied:
-                return {"intent": "binding_failed", "reply_text": "当前聊天账号已绑定其他 SmartOps 用户。", "data": {}}
+                return {"intent": "binding_failed", "reply_text": "当前聊天账号已绑定其他 玄雀 WardFinch 用户。", "data": {}}
             binding.external_user_id = payload.sender_id
             binding.external_display_name = payload.sender_name
             binding.activated_at = datetime.utcnow()
             binding.last_seen_at = datetime.utcnow()
             binding.last_context_token_encrypted = seal_secret(payload.context_token) if payload.context_token else None
             record_audit(self.session, "direct_im_user_bound", {"connection_id": connection.connection_id, "binding_id": binding.binding_id, "user_id": binding.user_id}, source="im")
-            return {"intent": "binding_success", "reply_text": "已绑定 SmartOps 身份。可发送“查看异常”或“分析 inc_xxx”。", "data": {"binding_id": binding.binding_id}}
+            return {"intent": "binding_success", "reply_text": "已绑定 玄雀 WardFinch 身份。可发送“查看异常”或“分析 inc_xxx”。", "data": {"binding_id": binding.binding_id}}
 
         user = self.session.get(User, binding.user_id)
         if user is None or not user.is_active:
-            return {"intent": "binding_inactive", "reply_text": "绑定的 SmartOps 用户已停用，请联系系统管理员。", "data": {}}
+            return {"intent": "binding_inactive", "reply_text": "绑定的 玄雀 WardFinch 用户已停用，请联系系统管理员。", "data": {}}
         binding.last_seen_at = datetime.utcnow()
         if payload.context_token:
             binding.last_context_token_encrypted = seal_secret(payload.context_token)
@@ -429,7 +429,7 @@ def queue_admin_approval_notifications(
                 connection_id=connection_id,
                 binding_id=binding.binding_id,
                 text=(
-                    f"SmartOps 待审批：{approval_id}\n"
+                    f"玄雀 WardFinch 待审批：{approval_id}\n"
                     f"事件：{approval.get('incident_id', '-') }\n"
                     f"处理：{approval.get('playbook_id', '-') }\n"
                     f"请回复“批准 {approval_id}”或“拒绝 {approval_id}”。"

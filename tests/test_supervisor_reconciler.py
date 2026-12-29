@@ -24,7 +24,7 @@ from center.backend.app.models import (
 
 
 @pytest.fixture
-def session() -> Session:
+def session(active_agent_stage) -> Session:
     engine = create_engine("sqlite+pysqlite:///:memory:")
     Base.metadata.create_all(engine)
     with Session(engine) as database_session:
@@ -245,3 +245,17 @@ def test_reconciler_recovers_detection_for_existing_incident_revision(session: S
     assert routed == [event_id]
     supervisor_task = session.scalar(select(AgentTask).where(AgentTask.agent_type == "supervisor"))
     assert supervisor_task is not None
+
+
+@pytest.mark.parametrize("mode", ["off", "shadow"])
+def test_reconciler_defers_events_when_stage_was_lowered(session: Session, monkeypatch, mode):
+    runtime = _runtime_session(session)
+    event_id = _append_event(session, runtime.session_id, "detection.completed", {
+        "incident_id": "inc_rec", "evidence_revision": 1, "severity": "high", "outcome": "created",
+    })
+    monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE", mode)
+    assert reconcile_supervisor_events(session) == []
+    assert route_supervisor_event(session, event_id) is None
+    monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE", "diagnosis")
+    assert reconcile_supervisor_events(session) == [event_id]
+    assert reconcile_supervisor_events(session) == []

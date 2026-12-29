@@ -93,6 +93,25 @@ The phase-three HTTP MCP adapter exposes only grant-scoped tools. Initialization
 - Asset Memory is bounded, expirable, supersedable, and rejects common token/key formats.
 - API responses expose only configured state and masks, never ciphertext or plaintext secrets.
 
+## WardFinch investigation and delivery
+
+- Keep the seven registered roles and existing three queues. Use the shared finding projection for both collection and Detection. Store collection time in UTC, separately from trusted occurrence time and source offset. Preserve immutable citations during replay.
+- Reuse only cited precursors from a successful run in the same job, asset and open investigation. Check the current authorization before counting related hosts. Missing, incomplete, expired and inapplicable evidence must remain distinct from a successful check.
+- Require a current installation decision at approval and dispatch boundaries. Recheck the server-built snapshot, current final evidence revision, capability, target, risk and parameter binding. Historical approvals without a valid snapshot can be read but require a fresh request to execute.
+- File and TCP listener checks require independent, template-bound Linux assignments. Neither is a diagnosis capability. Check the assignment and effective permission before and after a read. Keep socket addresses and ports on the host. Compare only adjacent, complete TCP scope counts for the same job and host within 24 hours. Never infer reachability from counts.
+- File integrity requires an explicit Linux inspection job bound to the authorized asset and endpoint. Reject diagnostic follow-ups for this template. Recheck scope before reading, accept only complete current evidence and append one reviewed version with an audit entry. Restoring a reference must leave host files untouched.
+- Keep locale a rendering preference. Explicitly persist the delivery language before retries. Flush outbox events before dependent rows in one transaction. Existing channels and emails default to Simplified Chinese.
+- Check the current deployment stage again when consuming queued work. Budget reservations, partial results and expired leases cannot authorize actions. Match the incident, revision, task, policy, prompt version and safe context before reusing a diagnosis. Keep raw logs and lease tokens out of analysis metadata and public progress.
+- Risk reviews append one decision for the expected review version and evidence revision. Reassess exceptions on expiry or material evidence change. Closing a finding requires a newer positive check of the same authorized target and rule. Never treat missing evidence, partial collection or an uncertain action as recovery.
+- Run the WardFinch investigation, coverage, baseline, risk review, analysis and notification tests on SQLite with foreign keys, and against a migrated, disposable PostgreSQL database when available. Verify both offline bundles, read-only preflight, empty backup failure and shutdown failure before migration.
+
+- Keep authentication checkpoints local to each run and asset. Compare only adjacent batches of the same job, asset generation and endpoint. An ambiguous or missing anchor cannot prove continuity. Revalidate assignments and endpoint identity before using new sign-in findings in diagnoses, reports, decisions or execution. After replacement require fresh evidence, even for identical lines.
+- Recheck current customer, partner, validity and signed capabilities in Cloud for both heartbeat and managed inference. Center shares one heartbeat path. Explicit denial forces read-only mode. Preserve offline rules on connection failures and reject stale responses.
+- Negotiate the diagnosis language through heartbeat capabilities. Pin the trusted installation locale in the prompt version and context digest. A viewer preference cannot change a model request.
+- Export sign-in reports only after rechecking evidence fingerprints, ordered citations, incident version and current asset scope. Keep account names, addresses and raw lines out of customer exports.
+- For delegated execution, validate the current session, step, task lease, immutable plan, grant, license and asset lease. Preserve an uncertain outcome after dispatch, even if the runtime then rejects the request. Validate response fields before recording success.
+- Stop all database writers and verify every archive before migration. Use a disposable PostgreSQL instance to restore both services and verify encrypted records separately with the corresponding keys.
+
 ## Verification
 
 1. Run `python .agents/skills/smartops-development/scripts/check_agent_invariants.py`.

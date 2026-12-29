@@ -79,7 +79,7 @@ def send_incident_notification(
             adapter(
                 channel.channel_type,
                 open_webhook_url(channel.webhook_url_encrypted),
-                _incident_message(incident, event.severity, delivery_id),
+                _incident_message(incident, event.severity, delivery_id, delivery.locale),
                 open_signing_secret(channel.signing_secret_encrypted),
             )
         except Exception as exc:
@@ -140,10 +140,11 @@ def enqueue_incident_notification(delivery_id: str) -> None:
     send(delivery_id)
 
 
-def _incident_message(incident: Incident, severity: str, delivery_id: str) -> dict[str, str]:
+def _incident_message(incident: Incident, severity: str, delivery_id: str, locale: str = "zh-CN") -> dict[str, str]:
     base_url = os.getenv("SMARTOPS_PUBLIC_BASE_URL", "").rstrip("/")
     return {
-        "title": f"SmartOps 事件告警：{incident.title}",
+        **({"locale": locale} if locale == "en-US" else {}),
+        "title": f"WardFinch Incident · {incident.incident_id}" if locale == "en-US" else f"玄雀 WardFinch 事件告警：{incident.title}",
         "risk_level": severity,
         "approval_url": f"{base_url}/incidents/{incident.incident_id}",
         "delivery_id": delivery_id,

@@ -7,6 +7,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from aiops_common.crypto import sha256_hex
+from aiops_common.license import LicenseClaims
 
 from cloud.backend.app.models import CloudAuditLog, Installation, InstallationHeartbeat, License
 from cloud.backend.app.schemas import InstallationActivate, InstallationHeartbeat as InstallationHeartbeatPayload
@@ -84,22 +85,44 @@ class InstallationRepository:
         self.session.refresh(installation)
         return installation
 
-    def heartbeat(self, installation_id: str, payload: InstallationHeartbeatPayload) -> Installation | None:
-        installation = self.get(installation_id)
-        if installation is None:
+    def current_license(self, claims: LicenseClaims) -> License | None:
+        """A valid signature cannot preserve authority removed at the issuer."""
+        installation = self.get(claims.installation_id)
+        license = self.session.get(License, claims.license_id, populate_existing=True)
+        if (
+            installation is None or license is None
+            or installation.license_id != claims.license_id
+            or installation.customer_id != claims.customer_id or license.customer_id != claims.customer_id
+            or installation.partner_id != claims.partner_id or license.partner_id != claims.partner_id
+            or license.status != "active" or not license.expires_at
+            or _as_utc(license.expires_at) <= datetime.now(timezone.utc)
+            or claims.max_assets > license.max_assets
+            or not set(claims.enabled_features).issubset(license.enabled_features or [])
+            or not set(claims.allowed_modes).issubset(license.allowed_modes or [])
+        ):
             return None
+        return license
+
+    def heartbeat(self, claims: LicenseClaims, payload: InstallationHeartbeatPayload) -> Installation | None:
+        installation_id = claims.installation_id
+        installation = self.get(installation_id)
+        if installation is None or installation.license_id != claims.license_id:
+            return None
+        allowed = self.current_license(claims) is not None
+        enabled = [feature for feature in payload.enabled_features if feature in claims.enabled_features] if allowed else []
         now = datetime.now(timezone.utc)
         installation.last_heartbeat_at = now
-        installation.heartbeat_status = "active"
+        installation.heartbeat_status = "active" if allowed else "read_only"
+        installation.license_status = installation.heartbeat_status
         installation.asset_count = payload.asset_count
         installation.center_version = payload.center_version
-        installation.enabled_features = payload.enabled_features
+        installation.enabled_features = enabled
         self.session.add(
             InstallationHeartbeat(
                 installation_id=installation_id,
                 asset_count=payload.asset_count,
                 center_version=payload.center_version,
-                enabled_features=payload.enabled_features,
+                enabled_features=enabled,
                 created_at=now,
             )
         )
@@ -112,7 +135,7 @@ class InstallationRepository:
         return list(self.session.scalars(select(Installation).order_by(Installation.first_activated_at, Installation.installation_id)))
 
     def get(self, installation_id: str) -> Installation | None:
-        return self.session.get(Installation, installation_id)
+        return self.session.get(Installation, installation_id, populate_existing=True)
 
     def count(self) -> int:
         return int(self.session.scalar(select(func.count()).select_from(Installation)) or 0)

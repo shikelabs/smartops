@@ -21,6 +21,9 @@ from center.backend.app.collector.templates import default_collection_templates
 from center.backend.app.models import AgentEvent, AgentSession, AgentSupervisorState, AgentTask, Asset, Incident
 
 
+MAX_FOLLOWUP_ROUNDS = 2
+
+
 class SupervisorStateRepository:
     """Durable projection of the incident-diagnosis workflow state.
 
@@ -94,7 +97,7 @@ class SupervisorStateRepository:
             workflow_kind="incident_diagnosis",
             stage="detected",
             diagnosis_round=0,
-            max_diagnosis_rounds=2,
+            max_diagnosis_rounds=MAX_FOLLOWUP_ROUNDS,
             last_consumed_event_sequence=0,
             version=1,
         )
@@ -215,6 +218,8 @@ class SupervisorStateRepository:
         )
         if template is None:
             raise SupervisorTransitionError(f"observation template is not registered: {template_id}")
+        if template.get("requires_explicit_job"):
+            raise SupervisorTransitionError("this observation requires an explicit inspection job")
         allowed_types = set(template.get("target_asset_types") or [])
         scoped_assets = set(runtime_session.asset_ids or [])
         if incident_id:
@@ -300,7 +305,7 @@ def ensure_supervisor_state(
         workflow_kind="incident_diagnosis",
         stage=stage,
         diagnosis_round=0,
-        max_diagnosis_rounds=2,
+        max_diagnosis_rounds=MAX_FOLLOWUP_ROUNDS,
         last_consumed_event_sequence=0,
         version=1,
     )

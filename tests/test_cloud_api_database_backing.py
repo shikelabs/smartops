@@ -399,3 +399,60 @@ def test_cloud_managed_ai_gateway_never_uses_plaintext_environment_provider_fall
             assert "provider.smartops.test" not in str(audit.payload)
     finally:
         app.dependency_overrides.clear()
+
+
+def test_heartbeat_rechecks_customer_license_and_expires_stale_authority(monkeypatch):
+    engine, factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+
+    def override():
+        with factory() as db:
+            yield db
+
+    monkeypatch.setitem(app.dependency_overrides, get_session, override)
+    client = TestClient(app)
+    created = client.post("/api/cloud/licenses", json={
+        "customer_id": "cust_wf", "partner_id": "partner_wf", "max_assets": 3,
+        "enabled_features": ["collection", "ai_analysis", "playbook_execution"],
+        "allowed_modes": ["playbook"], "expires_in_days": 30,
+    }).json()
+    activation = {
+        "license_key": created["license_key"], "machine_fingerprint_hash": "fixture",
+        "center_version": "0.1", "asset_count": 1,
+    }
+    active = client.post("/api/cloud/installations/activate", json=activation).json()
+    headers = {"Authorization": "Bearer " + active["signed_license_token"]}
+    url = f"/api/cloud/installations/{active['installation_id']}/heartbeat"
+    payload = {"asset_count": 1, "center_version": "0.1", "enabled_features": ["collection", "unknown"]}
+
+    def send():
+        response = client.post(url, headers=headers, json=payload)
+        assert response.status_code == 200
+        return response.json()["heartbeat_status"]
+
+    def change(**kwargs):
+        with factory() as db:
+            license = db.get(License, created["license_id"])
+            for key, value in kwargs.items():
+                setattr(license, key, value)
+            db.commit()
+
+    assert send() == "active"
+    with factory() as db:
+        assert db.get(Installation, active["installation_id"]).enabled_features == ["collection"]
+    change(status="suspended")
+    assert send() == "read_only"
+    assert client.get("/api/cloud/dashboard").json()["active_installation_count"] == 0
+    change(status="active", enabled_features=["collection", "ai_analysis"])
+    assert send() == "read_only"
+    change(enabled_features=["collection", "ai_analysis", "playbook_execution"])
+    assert send() == "active"
+    change(expires_at=datetime.now(timezone.utc) - timedelta(hours=1))
+    assert send() == "read_only"
+    assert client.post("/api/cloud/installations/activate", json=activation).status_code == 403
+    assert client.post("/api/cloud/ai/analyze", headers=headers, json={"context": {}}).status_code == 403
+    assert client.post("/v1/responses", headers=headers, json={"input": "hello"}).status_code == 403
+    change(customer_id="cust_other", expires_at=datetime.now(timezone.utc) + timedelta(days=90))
+    assert send() == "read_only"
+    assert client.post("/api/cloud/ai/analyze", headers=headers, json={"context": {}}).status_code == 403
+    engine.dispose()

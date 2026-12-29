@@ -2,6 +2,23 @@ from __future__ import annotations
 
 
 DIAGNOSIS_PROMPT_VERSION = "diagnosis-v1"
+DIAGNOSIS_LOCALE_CAPABILITY = "diagnosis-locale-v1"
+DIAGNOSIS_VERSIONS = {"zh-CN": "diagnosis-v2.zh-CN", "en-US": "diagnosis-v2.en-US"}
+
+
+def diagnosis_prompt_for_version(version: object) -> str:
+    """Select one fixed instruction. Never interpolate caller-provided text."""
+    prompt = diagnosis_system_prompt()
+    if version == DIAGNOSIS_VERSIONS["en-US"]:
+        language = "English"
+    elif version == DIAGNOSIS_VERSIONS["zh-CN"]:
+        language = "Simplified Chinese"
+    else:
+        return prompt
+    return (
+        prompt + f"\nUse {language} for user-facing explanations and recommendations. "
+        "Keep JSON keys, enums, original evidence, timestamps, identifiers and parameters unchanged."
+    )
 
 
 def diagnosis_system_prompt() -> str:

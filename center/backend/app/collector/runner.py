@@ -3,6 +3,8 @@ from __future__ import annotations
 import gzip
 import os
 import re
+import tempfile
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -11,6 +13,7 @@ from typing import Any
 
 from aiops_common.crypto import sha256_hex
 from aiops_common.rules import LogEvent
+from center.backend.app.collector import integrity, listeners
 
 
 @dataclass(frozen=True)
@@ -24,7 +27,6 @@ class CommandOutput:
 class CollectedLogEvent(LogEvent):
     asset_type: str = ""
     raw_block_path: str = ""
-    fingerprint: str = ""
     collection_run_id: str = ""
 
 
@@ -48,6 +50,48 @@ class RawLogCleanupResult:
 SSHCommandExecutor = Callable[[str, str, int], CommandOutput]
 
 
+_SOURCE_TIME = re.compile(
+    r"^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?)(Z|[+-]\d{2}:?\d{2})(?=\s|$)"
+)
+
+
+def _source_time(line: str) -> tuple[datetime | None, str | None]:
+    """Only trust a timestamp prefix with an explicit UTC offset."""
+    match = _SOURCE_TIME.match(line)
+    if not match:
+        return None, None
+    value, offset = match.groups()
+    if offset in {"-00:00", "-0000"} or (offset != "Z" and int(offset[-2:]) >= 60):
+        return None, None
+    try:
+        instant = datetime.fromisoformat(value + offset)
+        utc = instant.astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        return None, None
+    return utc, instant.isoformat()[-6:]
+
+
+def _store_raw_block(path: Path, content: str) -> Path:
+    """Publish a complete block once, keeping existing evidence intact on retries."""
+    data = content.encode("utf-8")
+    with tempfile.NamedTemporaryFile(dir=path.parent) as staging:
+        with gzip.GzipFile(filename="", mode="wb", fileobj=staging) as archive:
+            archive.write(data)
+        staging.flush()
+        # Preserve the existing path convention for the first observation.
+        for candidate in (path, path.with_suffix(f".{sha256_hex(content)}.gz")):
+            try:
+                os.link(staging.name, candidate)
+            except FileExistsError:
+                if candidate.is_symlink() or not candidate.is_file():
+                    raise ValueError("Invalid raw evidence path") from None
+                with gzip.open(candidate, "rb") as existing:
+                    if existing.read(len(data) + 1) != data:
+                        continue
+            return candidate
+    raise ValueError("Conflicting raw evidence block")
+
+
 class FileRawLogStore:
     def __init__(self, root: Path) -> None:
         self.root = root
@@ -65,17 +109,21 @@ class FileRawLogStore:
         run_dir.mkdir(parents=True, exist_ok=True)
         raw_path = run_dir / f"{_safe_path_segment(source_type)}.gz"
         raw_payload = _combine_output(stdout, stderr)
-        with gzip.open(raw_path, "wt", encoding="utf-8") as raw_file:
-            raw_file.write(raw_payload)
+        raw_path = _store_raw_block(raw_path, raw_payload)
 
-        fingerprint = sha256_hex(f"{asset_id}:{source_type}:{raw_payload}")
         timestamp = datetime.now(timezone.utc)
         lines = [line for line in raw_payload.splitlines() if line.strip()]
         if not lines:
             lines = [""]
-        return [
-            CollectedLogEvent(
-                event_id=f"evt_{sha256_hex(f'{collection_run_id}:{asset_id}:{source_type}:{index}')[:60]}",
+        events = []
+        occurrences: Counter[str] = Counter()
+        for line in lines:
+            fingerprint = sha256_hex(f"{asset_id}:{source_type}:{line}")
+            occurrences[fingerprint] += 1
+            identity = f"{collection_run_id}:{fingerprint}:{occurrences[fingerprint]}"
+            occurred_at, source_timezone = _source_time(line)
+            events.append(CollectedLogEvent(
+                event_id=f"evt_{sha256_hex(identity)[:60]}",
                 asset_id=asset_id,
                 asset_type=asset_type,
                 source_type=source_type,
@@ -84,10 +132,11 @@ class FileRawLogStore:
                 message=line,
                 raw_block_path=str(raw_path),
                 fingerprint=fingerprint,
+                occurred_at=occurred_at,
+                source_timezone=source_timezone,
                 collection_run_id=collection_run_id,
-            )
-            for index, line in enumerate(lines, start=1)
-        ]
+            ))
+        return events
 
     def cleanup_expired(self, retention_days: int, now: datetime | None = None) -> RawLogCleanupResult:
         root = self.root.absolute()
@@ -124,6 +173,14 @@ class StaticTemplateCollector:
             timeout = int(command_spec.get("timeout", 30))
             source_type = str(command_spec["source_type"])
             output = self.executor(asset_id, command, timeout)
+            if source_type in {integrity.SOURCE, listeners.SOURCE}:
+                # Reject unexpected stdout and stderr before they reach raw storage or logs.
+                if (output.exit_code != 0 or output.stderr.strip() or len(output.stdout) > 512
+                        or (source_type == integrity.SOURCE and not integrity.parse_digests(output.stdout.splitlines()))
+                        or (source_type == listeners.SOURCE and listeners.parse_counts(output.stdout) is None)):
+                    failed_command_count += 1
+                    continue
+                output = CommandOutput(output.stdout, "", 0)
             if output.exit_code != 0:
                 failed_command_count += 1
             events.extend(

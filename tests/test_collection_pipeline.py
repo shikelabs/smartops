@@ -59,7 +59,7 @@ def test_file_raw_log_store_writes_gzip_block_and_indexes_lines(tmp_path) -> Non
     assert events[0].asset_id == "nginx-01"
     assert events[0].source_type == "nginx_error_log"
     assert events[0].raw_block_path.endswith(".gz")
-    assert events[0].fingerprint == events[1].fingerprint
+    assert events[0].fingerprint != events[1].fingerprint
     assert all(len(event.event_id or "") <= 64 for event in events)
 
     raw_path = Path(events[0].raw_block_path)
@@ -1199,7 +1199,7 @@ def test_notification_actor_loads_database_records_and_uses_configured_webhook_a
             "channel_type": "feishu",
             "webhook_url": "https://im.example.test/hook/actor-secret",
             "message": {
-                "title": "SmartOps 事件告警：Nginx service inactive",
+                "title": "玄雀 WardFinch 事件告警：Nginx service inactive",
                 "risk_level": "high",
                 "approval_url": "/incidents/inc_real",
                 "delivery_id": delivery_id,
@@ -1477,3 +1477,42 @@ def _nginx_5xx_result(run_id: str, asset_id: str, tmp_path):
         asset_type="nginx",
         template=NGINX_BASIC_COLLECT,
     )
+
+
+def test_auth_evidence_preserves_times_and_revisions_across_batches(tmp_path) -> None:
+    store = FileRawLogStore(tmp_path)
+    line = "2026-01-02T11:04:05+08:00 host sshd[4]: Failed password for alice from 192.0.2.2"
+
+    def collect(run, body):
+        events = store.write_command_output(run, "a", "host_linux", "auth_log", body, "")
+        return CollectionResult(run, "a", "success", events, 1, 0)
+
+    first = collect("r1", line + "\nJan 02 11:14:05 host sshd: no time zone")
+    second = collect("r2", "unrelated\n" + line)
+    changed = collect("r3", line + "\n" + line.replace("11:04", "11:05"))
+    assert first.events[0].occurred_at == datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+    assert first.events[0].source_timezone == "+08:00"
+    assert first.events[1].occurred_at is None
+    assert first.events[0].fingerprint == second.events[1].fingerprint
+    assert first.events[0].event_id != second.events[1].event_id
+    engine, factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    with factory() as session:
+        for result, expected in [(first, 1), (second, 1), (changed, 2), (changed, 2)]:
+            [incident] = persist_collection_result(session, "job1", result)
+            assert incident.evidence_revision == expected
+        session.expire_all()
+        row = session.get(LogEventModel, first.events[0].event_id)
+        assert row.occurred_at.replace(tzinfo=timezone.utc) == first.events[0].occurred_at
+        assert row.source_timezone == "+08:00"
+        assert row.timestamp != row.occurred_at
+
+
+def test_separate_ssh_findings_for_assets_in_shared_run(tmp_path) -> None:
+    store = FileRawLogStore(tmp_path)
+    events = [store.write_command_output("run1", asset, "host_linux", "auth_log",
+                                         "Failed password for user", "")[0] for asset in ("a", "b")]
+    findings = build_incidents_from_log_events(events)
+    assert {item.incident_id: item.asset_ids for item in findings} == {
+        "inc_ssh_failed_password_a": ["a"], "inc_ssh_failed_password_b": ["b"]
+    }

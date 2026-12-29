@@ -1,10 +1,13 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.orm import Session
 
 from center.backend.app.agents.contracts import AgentSessionStatus
-from center.backend.app.agents.modes import configured_agent_runtime_mode
+from center.backend.app.agents.model_factory import eligible_agent_types
+from center.backend.app.agents.modes import (
+    action_agents_take_over, configured_runtime_stages, resolve_approved_agent_runtime_mode,
+)
 from center.backend.app.agents.repository import (
     AgentRuntimeRepository,
     AgentSessionTransitionError,
@@ -25,17 +28,29 @@ from center.backend.app.agents.schemas import (
 from center.backend.app.auth.service import AuthenticatedCenterUser, require_system_admin
 from center.backend.app.db.session import get_session
 from center.backend.app.models import AgentEvent, AgentSession, AgentStep, AgentTask, AgentToolCall
+from center.backend.app.agents.model_client import MAX_CALLS_PER_SESSION
+from center.backend.app.agents.supervisor_repository import MAX_FOLLOWUP_ROUNDS
 from center.backend.app.services.audit import record_audit
+from center.backend.app.services.licenses import LicenseStatusRepository
 
 
 router = APIRouter(prefix="/api/agent", tags=["Agent Runtime"])
 
 
 @router.get("/runtime/status", response_model=AgentRuntimeStatusResponse)
-def runtime_status(session: Session = Depends(get_session)) -> AgentRuntimeStatusResponse:
+def runtime_status(response: Response, session: Session = Depends(get_session)) -> AgentRuntimeStatusResponse:
+    response.headers["Cache-Control"] = "no-store"
     session_counts, task_counts = AgentRuntimeRepository(session).runtime_counts()
-    runtime_mode = configured_agent_runtime_mode()
+    requested, approved = configured_runtime_stages()
+    runtime_mode = resolve_approved_agent_runtime_mode(requested, approved)
     return AgentRuntimeStatusResponse(
+        requested_mode=requested,
+        approved_stage=approved,
+        action_stage=action_agents_take_over(runtime_mode),
+        eligible_handlers=list(eligible_agent_types(session)),
+        max_model_calls=MAX_CALLS_PER_SESSION,
+        diagnosis_locale=LicenseStatusRepository(session).diagnosis_locale(),
+        max_followup_rounds=MAX_FOLLOWUP_ROUNDS,
         runtime_mode=runtime_mode,
         enabled=runtime_mode != "off",
         session_counts=session_counts,

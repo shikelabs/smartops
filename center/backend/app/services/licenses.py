@@ -1,14 +1,16 @@
 from __future__ import annotations
 
 import json
+import os
 from datetime import datetime
 from typing import Protocol
 from urllib import request
 from urllib.error import HTTPError, URLError
 
 from sqlalchemy.orm import Session
-from sqlalchemy import select
+from sqlalchemy import select, update
 
+from aiops_common.diagnosis_instructions import DIAGNOSIS_VERSIONS
 from aiops_common.license import LicenseClaims
 
 from center.backend.app.models import LicenseStatus
@@ -71,6 +73,8 @@ class LicenseStatusRepository:
         status: str,
         last_heartbeat_at: datetime | None,
         signed_license_token: str | None = None,
+        *,
+        supports_diagnosis_locale: bool = False,
     ) -> LicenseStatus:
         record = self.session.get(LicenseStatus, claims.installation_id)
         if record is None:
@@ -90,6 +94,7 @@ class LicenseStatusRepository:
             record.token_payload = claims.to_payload()
             if signed_license_token:
                 record.encrypted_license_token = encrypt_secret_ref(signed_license_token)
+        record.supports_diagnosis_locale = supports_diagnosis_locale and status == "active"
         record_audit(
             self.session,
             "license_status_updated",
@@ -101,6 +106,51 @@ class LicenseStatusRepository:
         self.session.refresh(record)
         return record
 
+    def apply_heartbeat(
+        self, claims: LicenseClaims, *, previous_status: str, previous_time: datetime | None,
+        status: str, heartbeat_at: datetime | None, supports_diagnosis_locale: bool,
+    ) -> bool:
+        """Update only the installation that initiated this call. Leave its signed claims untouched."""
+        latest_id = (
+            select(LicenseStatus.installation_id)
+            .order_by(LicenseStatus.last_heartbeat_at.desc().nullslast(), LicenseStatus.installation_id)
+            .limit(1).correlate(None).scalar_subquery()
+        )
+        saved = self.session.scalar(
+            update(LicenseStatus)
+            .where(
+                LicenseStatus.installation_id == latest_id,
+                LicenseStatus.installation_id == claims.installation_id,
+                LicenseStatus.license_id == claims.license_id,
+                LicenseStatus.status == previous_status,
+                LicenseStatus.last_heartbeat_at == previous_time,
+            )
+            .values(status=status, last_heartbeat_at=heartbeat_at,
+                    supports_diagnosis_locale=supports_diagnosis_locale and status == "active")
+            .execution_options(synchronize_session=False)
+            .returning(LicenseStatus.installation_id)
+        )
+        if saved is None:
+            self.session.rollback()
+            return False
+        record_audit(
+            self.session, "license_status_updated",
+            {"license_id": claims.license_id, "installation_id": claims.installation_id, "status": status},
+            object_type="license", object_id=claims.license_id,
+        )
+        self.session.commit()
+        return True
+
+    def diagnosis_locale(self) -> str | None:
+        """One installation language for new diagnoses, independent of the viewer."""
+        locale = os.getenv("SMARTOPS_DIAGNOSIS_LOCALE", "")
+        if locale not in DIAGNOSIS_VERSIONS:
+            return None
+        record = self.latest()
+        if record is None or record.status != "active" or not record.supports_diagnosis_locale:
+            return None
+        return locale
+
     def get_signed_license_token(self, installation_id: str) -> str | None:
         record = self.session.get(LicenseStatus, installation_id)
         if record is None or not record.encrypted_license_token:
@@ -108,4 +158,10 @@ class LicenseStatusRepository:
         return decrypt_secret_ref(record.encrypted_license_token)
 
     def latest(self) -> LicenseStatus | None:
-        return self.session.scalar(select(LicenseStatus).order_by(LicenseStatus.last_heartbeat_at.desc().nullslast()))
+        # A scheduler heartbeat can revoke a record already in a long-lived worker session.
+        return self.session.scalar(
+            select(LicenseStatus)
+            .order_by(LicenseStatus.last_heartbeat_at.desc().nullslast(), LicenseStatus.installation_id)
+            .limit(1)
+            .execution_options(populate_existing=True)
+        )

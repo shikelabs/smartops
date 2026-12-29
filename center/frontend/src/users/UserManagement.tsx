@@ -1,3 +1,4 @@
+import { translate } from '../i18n';
 import { useEffect, useState } from 'react';
 import {
   Alert,
@@ -42,10 +43,10 @@ type Props = {
   runAction: (successMessage: string, action: () => Promise<unknown>, refresh?: boolean) => Promise<unknown>;
 };
 
-const roleOptions = [
-  { value: 'system_admin', label: '系统管理员' },
-  { value: 'operations_user', label: '运维人员' },
-];
+const roleOptions = () => ([
+  { value: 'system_admin', label: translate('administrator') },
+  { value: 'operations_user', label: translate('operator') },
+]);
 
 function jsonRequest(method: 'POST' | 'PATCH', body: unknown): RequestInit {
   return { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
@@ -55,7 +56,7 @@ function passwordConfirmation(field: string) {
   return ({ getFieldValue }: { getFieldValue: (name: string) => unknown }) => ({
     validator(_: unknown, value: string) {
       if (!value || getFieldValue(field) === value) return Promise.resolve();
-      return Promise.reject(new Error('两次输入的密码不一致'));
+      return Promise.reject(new Error(translate('passwordsDoNotMatch')));
     },
   });
 }
@@ -78,7 +79,7 @@ export function UserManagement({ role, working, request, runAction }: Props) {
       setUsers(response.items);
       setLoadError(null);
     } catch (error) {
-      setLoadError(error instanceof Error ? error.message : '用户列表加载失败');
+      setLoadError(error instanceof Error ? error.message : translate('couldNotLoadUsers'));
     } finally {
       setLoading(false);
     }
@@ -102,7 +103,7 @@ export function UserManagement({ role, working, request, runAction }: Props) {
 
   async function createUser(values: CreateValues) {
     const result = await runAction(
-      '用户已创建',
+      translate('userCreated'),
       () => request<UserRow>('/api/users', jsonRequest('POST', {
         username: values.username,
         password: values.password,
@@ -119,7 +120,7 @@ export function UserManagement({ role, working, request, runAction }: Props) {
   async function updateUser(values: EditValues) {
     if (!selected) return;
     const result = await runAction(
-      '用户信息已更新',
+      translate('userUpdated'),
       () => request<UserRow>(`/api/users/${selected.id}`, jsonRequest('PATCH', values)),
       false,
     );
@@ -131,7 +132,7 @@ export function UserManagement({ role, working, request, runAction }: Props) {
   async function resetPassword(values: ResetValues) {
     if (!selected) return;
     const result = await runAction(
-      '密码已重置，该用户的现有会话已退出',
+      translate('passwordResetExistingSessionsHaveBeenSigned'),
       () => request<UserRow>(`/api/users/${selected.id}/reset-password`, jsonRequest('POST', { password: values.password })),
       false,
     );
@@ -143,7 +144,7 @@ export function UserManagement({ role, working, request, runAction }: Props) {
 
   async function deleteUser(user: UserRow) {
     const result = await runAction(
-      '用户已删除',
+      translate('userDeleted'),
       () => request(`/api/users/${user.id}`, { method: 'DELETE' }),
       false,
     );
@@ -154,16 +155,16 @@ export function UserManagement({ role, working, request, runAction }: Props) {
     <section className="feature-page user-management-page">
       <div className="page-heading">
         <div>
-          <Typography.Title level={3}>用户管理</Typography.Title>
-          <Typography.Paragraph type="secondary">管理本地中心登录账号、身份和启用状态。密码和密钥不会在列表中显示。</Typography.Paragraph>
+          <Typography.Title level={3}>{translate('users')}</Typography.Title>
+          <Typography.Paragraph type="secondary">{translate('manageCenterAccountsRolesAndAccessPasswords')}</Typography.Paragraph>
         </div>
         <Space wrap>
-          <Button icon={<RefreshCcw size={16} />} loading={loading} onClick={() => void load()}>刷新</Button>
-          {canManage ? <Button type="primary" icon={<Plus size={16} />} onClick={() => setDialog('create')}>新增用户</Button> : null}
+          <Button icon={<RefreshCcw size={16} />} loading={loading} onClick={() => void load()}>{translate('refresh')}</Button>
+          {canManage ? <Button type="primary" icon={<Plus size={16} />} onClick={() => setDialog('create')}>{translate('addUser')}</Button> : null}
         </Space>
       </div>
 
-      {!canManage ? <Alert type="info" showIcon message="只有系统管理员可以管理用户。" /> : null}
+      {!canManage ? <Alert type="info" showIcon message={translate('onlyAdministratorsCanManageUsers')} /> : null}
       {loadError ? <Alert type="warning" showIcon message={loadError} /> : null}
 
       <Table<UserRow>
@@ -174,40 +175,40 @@ export function UserManagement({ role, working, request, runAction }: Props) {
         pagination={{ pageSize: 10, showSizeChanger: false }}
         columns={[
           {
-            title: '用户名',
+            title: translate('username'),
             dataIndex: 'username',
             render: (value: string, user) => (
               <Space size={6} wrap>
                 <Typography.Text strong>{value}</Typography.Text>
-                {user.is_current ? <Tag color="blue">当前账号</Tag> : null}
-                {user.is_builtin ? <Tag>初始账号</Tag> : null}
+                {user.is_current ? <Tag color="blue">{translate('currentAccount')}</Tag> : null}
+                {user.is_builtin ? <Tag>{translate('initialAccount')}</Tag> : null}
               </Space>
             ),
           },
-          { title: '身份', dataIndex: 'role_label', render: (value: string, user) => <Tag color={user.role === 'system_admin' ? 'green' : 'gold'}>{value}</Tag> },
-          { title: '状态', dataIndex: 'is_active', render: (active: boolean) => <Tag color={active ? 'green' : 'default'}>{active ? '已启用' : '已停用'}</Tag> },
-          { title: '创建时间', dataIndex: 'created_at', render: formatChinaTime },
+          { title: translate('roleLabel'), dataIndex: 'role_label', render: (value: string, user) => <Tag color={user.role === 'system_admin' ? 'green' : 'gold'}>{value}</Tag> },
+          { title: translate('status'), dataIndex: 'is_active', render: (active: boolean) => <Tag color={active ? 'green' : 'default'}>{active ? translate('enabledLabel') : translate('disabled')}</Tag> },
+          { title: translate('created'), dataIndex: 'created_at', render: formatChinaTime },
           {
-            title: '操作',
+            title: translate('actions'),
             key: 'actions',
             width: 260,
             render: (_, user) => canManage ? (
               <Space size={4} wrap>
-                <Tooltip title={user.is_current ? '当前账号不能修改自己的身份或停用状态' : '修改身份和启用状态'}>
-                  <Button type="text" icon={<Pencil size={15} />} disabled={user.is_current} onClick={() => openEdit(user)}>编辑</Button>
+                <Tooltip title={user.is_current ? translate('youCannotChangeYourOwnRoleOr') : translate('changeRoleAndAccess')}>
+                  <Button type="text" icon={<Pencil size={15} />} disabled={user.is_current} onClick={() => openEdit(user)}>{translate('edit')}</Button>
                 </Tooltip>
-                <Button type="text" icon={<KeyRound size={15} />} onClick={() => openReset(user)}>重置密码</Button>
+                <Button type="text" icon={<KeyRound size={15} />} onClick={() => openReset(user)}>{translate('resetPassword')}</Button>
                 <Popconfirm
-                  title="删除用户"
-                  description="删除后该用户将无法登录，且不能恢复。"
-                  okText="删除"
-                  cancelText="取消"
+                  title={translate('deleteUser')}
+                  description={translate('thisPermanentlyDeletesTheAccountAndPrevents')}
+                  okText={translate('delete')}
+                  cancelText={translate('cancel')}
                   okButtonProps={{ danger: true }}
                   disabled={user.is_current || user.is_builtin}
                   onConfirm={() => void deleteUser(user)}
                 >
-                  <Tooltip title={user.is_builtin ? '初始账号不能删除' : user.is_current ? '不能删除当前账号' : '删除用户'}>
-                    <Button type="text" danger icon={<Trash2 size={15} />} disabled={user.is_current || user.is_builtin}>删除用户</Button>
+                  <Tooltip title={user.is_builtin ? translate('theInitialAccountCannotBeDeleted') : user.is_current ? translate('youCannotDeleteYourOwnAccount') : translate('deleteUser')}>
+                    <Button type="text" danger icon={<Trash2 size={15} />} disabled={user.is_current || user.is_builtin}>{translate('deleteUser')}</Button>
                   </Tooltip>
                 </Popconfirm>
               </Space>
@@ -216,27 +217,27 @@ export function UserManagement({ role, working, request, runAction }: Props) {
         ]}
       />
 
-      <Modal title="新增用户" open={dialog === 'create'} confirmLoading={working} okText="创建" cancelText="取消" onCancel={() => setDialog(null)} onOk={() => createForm.submit()}>
+      <Modal title={translate('addUser')} open={dialog === 'create'} confirmLoading={working} okText={translate('createLabel')} cancelText={translate('cancel')} onCancel={() => setDialog(null)} onOk={() => createForm.submit()}>
         <Form form={createForm} layout="vertical" onFinish={createUser} initialValues={{ role: 'operations_user' }}>
-          <Form.Item name="username" label="用户名" rules={[{ required: true, message: '请输入用户名' }, { min: 3, message: '用户名至少 3 个字符' }, { pattern: /^[A-Za-z0-9._-]+$/, message: '仅支持字母、数字、点、下划线和连字符' }]}><Input autoComplete="off" /></Form.Item>
-          <Form.Item name="role" label="身份" rules={[{ required: true }]}><Select options={roleOptions} /></Form.Item>
-          <Form.Item name="password" label="初始密码" rules={[{ required: true, message: '请输入初始密码' }, { min: 8, message: '密码至少 8 个字符' }]}><Input.Password autoComplete="new-password" /></Form.Item>
-          <Form.Item name="confirm_password" label="确认密码" dependencies={['password']} rules={[{ required: true, message: '请再次输入密码' }, passwordConfirmation('password')]}><Input.Password autoComplete="new-password" /></Form.Item>
+          <Form.Item name="username" label={translate('username')} rules={[{ required: true, message: translate('enterAUsername') }, { min: 3, message: translate('useAtLeast3Characters') }, { pattern: /^[A-Za-z0-9._-]+$/, message: translate('useLettersNumbersPeriodsUnderscoresAndHyphens') }]}><Input autoComplete="off" /></Form.Item>
+          <Form.Item name="role" label={translate('roleLabel')} rules={[{ required: true }]}><Select options={roleOptions()} /></Form.Item>
+          <Form.Item name="password" label={translate('initialPassword')} rules={[{ required: true, message: translate('enterTheInitialPassword') }, { min: 8, message: translate('useAtLeast8Characters') }]}><Input.Password autoComplete="new-password" /></Form.Item>
+          <Form.Item name="confirm_password" label={translate('confirmPassword')} dependencies={['password']} rules={[{ required: true, message: translate('enterThePasswordAgain') }, passwordConfirmation('password')]}><Input.Password autoComplete="new-password" /></Form.Item>
         </Form>
       </Modal>
 
-      <Modal title={`编辑用户：${selected?.username ?? ''}`} open={dialog === 'edit'} confirmLoading={working} okText="保存" cancelText="取消" onCancel={() => setDialog(null)} onOk={() => editForm.submit()}>
+      <Modal title={translate('editUser', { v0: selected?.username ?? '' })} open={dialog === 'edit'} confirmLoading={working} okText={translate('save')} cancelText={translate('cancel')} onCancel={() => setDialog(null)} onOk={() => editForm.submit()}>
         <Form form={editForm} layout="vertical" onFinish={updateUser}>
-          <Form.Item name="role" label="身份" rules={[{ required: true }]}><Select options={roleOptions} /></Form.Item>
-          <Form.Item name="is_active" label="账号状态" valuePropName="checked"><Switch checkedChildren="启用" unCheckedChildren="停用" /></Form.Item>
+          <Form.Item name="role" label={translate('roleLabel')} rules={[{ required: true }]}><Select options={roleOptions()} /></Form.Item>
+          <Form.Item name="is_active" label={translate('accountStatus')} valuePropName="checked"><Switch checkedChildren={translate('enabled')} unCheckedChildren={translate('disable')} /></Form.Item>
         </Form>
       </Modal>
 
-      <Modal title={`重置密码：${selected?.username ?? ''}`} open={dialog === 'reset'} confirmLoading={working} okText="重置密码" cancelText="取消" onCancel={() => setDialog(null)} onOk={() => resetForm.submit()}>
-        <Alert className="form-alert" type="warning" showIcon message="重置后，该用户在其他设备上的现有登录会话将立即退出。" />
+      <Modal title={translate('resetPasswordLabel', { v0: selected?.username ?? '' })} open={dialog === 'reset'} confirmLoading={working} okText={translate('resetPassword')} cancelText={translate('cancel')} onCancel={() => setDialog(null)} onOk={() => resetForm.submit()}>
+        <Alert className="form-alert" type="warning" showIcon message={translate('resettingThePasswordImmediatelySignsTheUser')} />
         <Form form={resetForm} layout="vertical" onFinish={resetPassword}>
-          <Form.Item name="password" label="新密码" rules={[{ required: true, message: '请输入新密码' }, { min: 8, message: '密码至少 8 个字符' }]}><Input.Password autoComplete="new-password" /></Form.Item>
-          <Form.Item name="confirm_password" label="确认新密码" dependencies={['password']} rules={[{ required: true, message: '请再次输入新密码' }, passwordConfirmation('password')]}><Input.Password autoComplete="new-password" /></Form.Item>
+          <Form.Item name="password" label={translate('newPassword')} rules={[{ required: true, message: translate('enterTheNewPassword') }, { min: 8, message: translate('useAtLeast8Characters') }]}><Input.Password autoComplete="new-password" /></Form.Item>
+          <Form.Item name="confirm_password" label={translate('confirmNewPassword')} dependencies={['password']} rules={[{ required: true, message: translate('enterTheNewPasswordAgain') }, passwordConfirmation('password')]}><Input.Password autoComplete="new-password" /></Form.Item>
         </Form>
       </Modal>
     </section>

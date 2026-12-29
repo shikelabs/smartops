@@ -36,11 +36,20 @@ def resolve_approved_agent_runtime_mode(
     return approved_mode
 
 
-def configured_agent_runtime_mode() -> AgentRuntimeMode:
-    return resolve_approved_agent_runtime_mode(
-        os.getenv("SMARTOPS_AGENT_RUNTIME_MODE"),
-        os.getenv("SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE"),
+def configured_runtime_stages() -> tuple[AgentRuntimeMode, AgentRuntimeMode]:
+    return (
+        normalize_agent_runtime_mode(os.getenv("SMARTOPS_AGENT_RUNTIME_MODE")),
+        normalize_agent_runtime_mode(os.getenv("SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE")),
     )
+
+
+def configured_agent_runtime_mode() -> AgentRuntimeMode:
+    return resolve_approved_agent_runtime_mode(*configured_runtime_stages())
+
+
+def effective_session_runtime_mode(runtime_mode: str | None) -> AgentRuntimeMode:
+    """A previously active session must not survive a rollout downgrade with write access."""
+    return resolve_approved_agent_runtime_mode(runtime_mode, configured_agent_runtime_mode())
 
 
 __all__ = [
@@ -48,6 +57,8 @@ __all__ = [
     "AgentRuntimeMode",
     "action_agents_take_over",
     "configured_agent_runtime_mode",
+    "configured_runtime_stages",
+    "effective_session_runtime_mode",
     "normalize_agent_runtime_mode",
     "observation_agent_tracks_shadow",
     "observation_agent_takes_over",

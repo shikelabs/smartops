@@ -10,6 +10,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from center.backend.app.services.baseline_scope import EXPLICIT_TEMPLATES, bind_targets
 from center.backend.app.models import (
     ACTIVE_COLLECTION_RUN_INDEX_NAME,
     AgentTask,
@@ -94,6 +95,8 @@ class CollectionJobRepository:
             name=payload.name,
             asset_ids=payload.asset_ids,
             template_id=payload.template_id,
+            baseline_targets=(bind_targets(self.session, payload.asset_ids, payload.template_id)
+                              if payload.template_id in EXPLICIT_TEMPLATES else None),
             schedule=payload.schedule,
             timezone=payload.timezone,
             next_run_at=next_run_at,

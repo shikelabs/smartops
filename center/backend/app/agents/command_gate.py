@@ -172,6 +172,12 @@ def _analyze_incident(
             data={"incident_id": incident_id},
         )
     task_id = diagnosis_waker(incident_id)
+    if not task_id:
+        return GateCommand(
+            intent="analyze_incident",
+            reply_text="未新建诊断任务，请在事件详情中查看已有结果、进度或授权状态。",
+            data={"incident_id": incident_id},
+        )
     return GateCommand(
         intent="analyze_incident",
         reply_text=f"已受理事件 {incident_id} 的分析，后台诊断进行中。",
@@ -203,7 +209,9 @@ def _request_approval(
             data={"incident_id": incident_id, "playbook_id": playbook_id},
         )
     incident_repo = incident_repository or IncidentRepository(session)
+    approval_repo = approval_repository or ApprovalRepository(session)
     try:
+        approval_repo.require_execution_license()
         incident_repo.ensure_approval_is_actionable(incident_id, playbook_id)
     except ApprovalEligibilityError as exc:
         return GateCommand(
@@ -213,7 +221,6 @@ def _request_approval(
         )
     incident = incident_repo.get_or_create_manual(incident_id)
     params = {"asset_id": incident.asset_ids[0]} if incident.asset_ids else {}
-    approval_repo = approval_repository or ApprovalRepository(session)
     approval_id = approval_repo.next_approval_id()
     approval = approval_repo.create(
         approval_id,
@@ -265,6 +272,13 @@ def _decide_approval(
     allowed, reason = _can_decide(actor_user, approval)
     if not allowed:
         return GateCommand(intent=intent, reply_text=reason, data={"approval_request_id": approval_id})
+    if status == "approved":
+        if approval.plan_id:
+            return GateCommand(intent=intent, reply_text="请在本地中心审批执行计划。", data={})
+        try:
+            approval_repo.verify_pending(approval)
+        except ApprovalEligibilityError as exc:
+            return GateCommand(intent=intent, reply_text=str(exc), data={"approval_request_id": approval_id})
     updated, applied = approval_repo.set_status_if_pending(approval_id, status)
     if updated is None:
         return GateCommand(intent=intent, reply_text=f"未找到审批 {approval_id}。", data={"approval_request_id": approval_id})

@@ -1,10 +1,14 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import datetime, timezone
 from hashlib import sha256
 from typing import Any
 
-from aiops_common.agent_contracts import AgentModelResponse, DiagnosisResult
+from pydantic import Field
+from sqlalchemy import select
+
+from aiops_common.agent_contracts import DiagnosisResult
 from aiops_common.ai_context import AIDataPolicy
 from aiops_common.safe_text import assert_no_secret_material
 from center.backend.app.agents.contracts import AgentEventEnvelope
@@ -14,17 +18,25 @@ from center.backend.app.agents.diagnosis_context import (
     DiagnosisRequest,
 )
 from center.backend.app.agents.model_client import AgentModelClient
+from center.backend.app.agents.modes import effective_session_runtime_mode
 from center.backend.app.agents.repository import AgentRuntimeRepository, ClaimedAgentTask
 from center.backend.app.agents.runtime import AgentDispatchResult
 from center.backend.app.agents.tool_registry import ToolRegistry
 from center.backend.app.agents.tools import ToolDefinition, ToolExecutionContext, ToolResult
-from center.backend.app.models import AgentSession, Incident
+from center.backend.app.license.guard_client import GuardClient
+from center.backend.app.models import AgentSession, AgentTask, Incident
+from center.backend.app.services.auth_log_windows import authentication_target_is_current
 from center.backend.app.services.diagnosis_analyses import DiagnosisAnalysisRepository
 
 
 class DiagnosisPolicyError(ValueError):
     category = "diagnosis_policy_violation"
     retryable = False
+
+
+class _DiagnosisExecutionContext(ToolExecutionContext):
+    # This worker's lease is local only, never part of tool inputs or audit.
+    lease_token: str = Field(exclude=True, repr=False)
 
 
 class DiagnosisAgent:
@@ -61,11 +73,12 @@ class DiagnosisAgent:
         if task.agent_type != "diagnosis":
             raise ValueError("diagnosis agent received a task for another agent")
         runtime_session = self.session.get(AgentSession, task.session_id)
-        if runtime_session is None or runtime_session.runtime_mode not in {"diagnosis", "active"}:
+        if runtime_session is None or effective_session_runtime_mode(runtime_session.runtime_mode) not in {"diagnosis", "active"}:
             raise ValueError("diagnosis agent takeover is disabled for this runtime mode")
         result = self.tool_registry.invoke(
             "diagnosis.analyze.v1",
-            ToolExecutionContext(
+            _DiagnosisExecutionContext(
+                lease_token=task.lease_token,
                 session_id=task.session_id,
                 task_id=task.task_id,
                 step_id=task.step_id,
@@ -83,14 +96,16 @@ class DiagnosisAgent:
 
     def _analyze(
         self,
-        context: ToolExecutionContext,
+        context: _DiagnosisExecutionContext,
         request: DiagnosisRequest,
         _timeout_seconds: int,
     ) -> dict[str, Any]:
-        incident = self.session.get(Incident, request.incident_id)
-        if incident is None:
-            raise DiagnosisPolicyError("diagnosis incident does not exist")
-        if incident.evidence_revision != request.evidence_revision:
+        self._check_claim(context, request)
+        incident = self.session.get(Incident, request.incident_id, populate_existing=True)
+        if incident is None or incident.status != "open":
+            raise DiagnosisPolicyError("diagnosis requires an open incident")
+        if (incident.evidence_revision != request.evidence_revision
+                or not authentication_target_is_current(self.session, incident)):
             return {
                 "outcome": "stale",
                 "incident_id": request.incident_id,
@@ -105,40 +120,65 @@ class DiagnosisAgent:
                 "requested_observation": None,
             }
 
+        guard = GuardClient()
+        license_scope = guard.authorization_scope(self.session, "ai_analysis")
+        if license_scope is None:
+            raise DiagnosisPolicyError("diagnosis license unavailable")
         diagnosis_context = self.context_builder.build(
             request,
             data_policy=AIDataPolicy(request.data_policy),
         )
         request_id = f"aireq:{context.task_id}"
         model_client = self._resolve_model_client(context.session_id)
-        result = model_client.call(
-            workload="incident_diagnosis",
-            request_id=request_id,
-            context=diagnosis_context.model_dump(mode="json"),
-            response_type=DiagnosisResult,
+        repository = DiagnosisAnalysisRepository(self.session)
+        analysis = repository.replay(request, diagnosis_context, context.task_id, request_id)
+        if analysis is None:
+            result = model_client.call(
+                workload="incident_diagnosis",
+                request_id=request_id,
+                context=diagnosis_context.model_dump(mode="json"),
+                response_type=DiagnosisResult,
+            )
+            if not isinstance(result, DiagnosisResult):
+                result = DiagnosisResult.model_validate(result)
+            self._validate_result(result, diagnosis_context)
+            assert_no_secret_material(result.model_dump(mode="json"), path="diagnosis_result")
+
+        # A model call can outlive the license, lease, rollout stage, or evidence.
+        # Take short locks only after the remote call has returned.
+        if callable(self.model_client):
+            self._resolve_model_client(context.session_id)
+        if license_scope != guard.authorization_scope(self.session, "ai_analysis"):
+            raise DiagnosisPolicyError("diagnosis license scope changed")
+        self._check_claim(context, request, lock=True)
+        current = self.session.scalar(
+            select(Incident.incident_id).where(
+                Incident.incident_id == request.incident_id,
+                Incident.evidence_revision == request.evidence_revision,
+                Incident.status == "open",
+            ).with_for_update()
         )
-        if not isinstance(result, DiagnosisResult):
-            result = DiagnosisResult.model_validate(result)
+        if current is None or not authentication_target_is_current(self.session, incident):
+            raise DiagnosisPolicyError("diagnosis evidence is no longer current")
+        if analysis is None:
+            analysis = repository.persist(
+                request,
+                result,
+                context=diagnosis_context,
+                task_id=context.task_id,
+                request_id=request_id,
+                is_final=result.requested_observation is None,
+                license_scope=license_scope,
+            )
+        # Even on a race, the persisted decision is the single authoritative result.
+        result = repository.result(analysis)
         self._validate_result(result, diagnosis_context)
         assert_no_secret_material(result.model_dump(mode="json"), path="diagnosis_result")
-
-        if result.requested_observation is not None:
+        is_final = analysis.is_final
+        if not is_final:
             outcome = "observation_requested"
-            is_final = False
-        elif result.needs_action:
-            outcome = "final_actionable"
-            is_final = True
         else:
-            outcome = "final_no_action"
-            is_final = True
-        analysis = DiagnosisAnalysisRepository(self.session).persist(
-            request,
-            result,
-            context=diagnosis_context,
-            task_id=context.task_id,
-            request_id=request_id,
-            is_final=is_final,
-        )
+            outcome = "final_actionable" if result.needs_action else "final_no_action"
         requested_observation = result.requested_observation
         return {
             "outcome": outcome,
@@ -162,6 +202,30 @@ class DiagnosisAgent:
                 else None
             ),
         }
+
+    def _check_claim(
+        self, context: _DiagnosisExecutionContext, request: DiagnosisRequest, *, lock: bool = False
+    ) -> None:
+        statement = (
+            select(AgentTask.input_refs, AgentSession.runtime_mode)
+            .join(AgentSession, AgentTask.session_id == AgentSession.session_id)
+            .where(
+                AgentTask.task_id == context.task_id,
+                AgentTask.session_id == context.session_id,
+                AgentTask.status == "running",
+                AgentTask.lease_token == context.lease_token,
+                AgentTask.lease_expires_at >= datetime.now(timezone.utc),
+                AgentSession.incident_id == request.incident_id,
+                AgentSession.status == "running",
+            )
+        )
+        claim = self.session.execute(statement.with_for_update() if lock else statement).one_or_none()
+        if (
+            claim is None
+            or effective_session_runtime_mode(claim.runtime_mode) not in {"diagnosis", "active"}
+            or DiagnosisRequest.model_validate(claim.input_refs) != request
+        ):
+            raise DiagnosisPolicyError("diagnosis task is no longer authorized")
 
     def _resolve_model_client(
         self,

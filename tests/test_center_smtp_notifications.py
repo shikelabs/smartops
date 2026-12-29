@@ -256,6 +256,7 @@ def test_policy_events_enqueue_business_email_once_in_the_business_transaction(m
                 "weekly_report": ["运维组"],
             },
             {"high_incident": True, "pending_approval": True, "action_result": True, "weekly_report": True},
+            event_locales={"pending_approval": "en-US", "action_result": "en-US"},
         )
 
         incident = Incident(
@@ -292,7 +293,7 @@ def test_policy_events_enqueue_business_email_once_in_the_business_transaction(m
                 risk_level="R1",
                 channel_id="console",
                 approval_group="系统管理员",
-                params={},
+                params={"asset_id": "asset_1"},
             ),
         )
         action = ActionRun(
@@ -318,6 +319,9 @@ def test_policy_events_enqueue_business_email_once_in_the_business_transaction(m
         high_incident = next(item for item in deliveries if item.event_type == "high_incident")
         assert high_incident.recipients == ["ops@example.test", "owner@example.test"]
         assert all(item.status == "pending" for item in deliveries)
+        assert "WardFinch Execution result" in deliveries[0].subject
+        assert "WardFinch Approval required" in deliveries[2].subject
+        assert "玄雀 WardFinch 运维周报" in deliveries[3].subject
 
 
 def test_policy_email_is_skipped_when_smtp_or_event_is_disabled(monkeypatch) -> None:

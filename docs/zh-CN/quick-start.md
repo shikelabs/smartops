@@ -1,0 +1,112 @@
+# 玄雀 WardFinch 快速上手
+
+简体中文 · [English](../en-US/quick-start.md)
+
+**第一次使用的目标**是在本地中心完成一台已授权 Linux 主机的巡检，并能判断认证证据是否足够。客户只需要 Center。提供授权与托管 AI 的服务商单独部署 Cloud。
+
+无需启动服务即可查看[离线界面预览](../wardfinch-preview.html#zh-CN/brief)。在本地仓库中用浏览器打开 `docs/wardfinch-preview.html`，切换语言、翻页或查看原图。截图使用模拟数据。
+
+## 1. 准备和预检
+
+在 Linux amd64 上准备 Docker Engine、Compose v2（支持 `up --wait`）、OpenSSL、curl、tar 和 sha256sum。向交付方核对安装包来源和外部校验值，再运行文件。内置签名校验不能独立证明发行方身份。未签名测试包仅用于隔离测试。
+
+如果使用 Cloud「发布包」的命令生成器，可粘贴交付方经独立可信渠道提供的 64 位 SHA-256。命令会先校验完整的 `.run` 文件，再赋予执行权限。手动安装请先运行 `sha256sum 文件名.run`，逐位核对后再继续。
+
+将版本号改成实际值。`verify --require-signed` 在解压前核对完整压缩载荷，解压后校验文件和签名，拒绝未签名包。`check` 只检查环境和 Compose 配置，不写安装配置、不启动服务。
+
+```sh
+version=1.2.3
+bundle="./smartops-center-linux-amd64-$version.run"
+chmod +x "$bundle"
+"$bundle" verify --require-signed
+```
+
+## 2. 安装本地中心
+
+**全新安装**　可在云授权后台「发布包」生成以下命令。将示例域名替换为服务方确认的 HTTPS API 地址。默认使用本机入口，登录后再激活许可。已有部署直接跳到第 4 节。
+
+```sh
+cloud_url=https://cloud.example.org
+"$bundle" check --cloud-url "$cloud_url" --lang zh-CN
+sudo "$bundle" install --cloud-url "$cloud_url" --lang zh-CN
+sudo "$bundle" health --lang zh-CN
+```
+
+如已部署 HTTPS 反向代理，可在 `check` 和 `install` 两条命令中同时加入 `--public-url https://center.example.org`，替换成实际入口。地址仅含主机和可选端口，勿填写凭据、路径或授权码。首次安装保留默认 `off` 阶段。
+
+### 自定义配置（可选的另一种安装方式）
+
+如需修改端口、绑定地址或其他设置，改用 `--config` 安装。两种安装方式只选一种。
+
+确认交付方提供的 Cloud 地址和本地访问地址。使用以下命令获取私有配置副本。
+
+```sh
+umask 077
+work="$(mktemp -d)"
+"$bundle" extract --target "$work"
+config="$work/smartops-center-$version/bundle.env"
+chmod 600 "$config"
+vi "$config"
+```
+
+核对 `SMARTOPS_CLOUD_URL` 和 `SMARTOPS_PUBLIC_BASE_URL`，生产入口使用受控 HTTPS 地址。保留 `generate-on-install` 自动生成的选项。可以留空 `SMARTOPS_LICENSE_KEY`，登录后再激活。新安装保持 `SMARTOPS_AGENT_RUNTIME_MODE=off` 和 `SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE=off`。
+
+```sh
+"$bundle" check --config "$config" --lang zh-CN
+sudo "$bundle" install --config "$config" --lang zh-CN
+sudo "$bundle" health --lang zh-CN
+```
+
+### 两种方式安装完成后
+
+在安装机打开 http://127.0.0.1:3000 或安装器显示的地址。管理员在本机私下查看 `/etc/smartops/center.env` 中的 `SMARTOPS_CENTER_ADMIN_USERNAME` 和 `SMARTOPS_CENTER_ADMIN_PASSWORD`。不要将配置、密码或授权码发给他人。妥善清理临时配置副本，分开保管加密密钥与数据库备份。
+
+首次自动建配置时，`--lang` 同时设置今后 AI 诊断的语言。使用 `--config` 时以文件中的 `SMARTOPS_DIAGNOSIS_LOCALE=zh-CN` 或 `en-US` 为准。升级保留原设置。可在「系统设置」查看当前诊断语言。Cloud 没有通过心跳确认支持时沿用原协议。个人切换界面语言不会重新计费或翻译历史结论。
+
+### 为账号启用双重验证
+
+先用账号成功登录一次。在部署机的私密交互终端中使用已核验的对应安装包，关闭录屏、终端录制和屏幕共享。远程登录控制台请使用受信任的 HTTPS 入口。Center 与 Cloud 账号分别绑定。旧账号升级后默认保持原登录方式。
+
+```sh
+sudo "$bundle" mfa-enable --lang zh-CN
+```
+
+1. 输入账号和当前密码。将终端显示的绑定密钥手动录入验证器，选择基于时间、6 位数字、30 秒、SHA-1。请将绑定密钥备份在受控位置，与账号密码、数据库和服务加密密钥分开存放。
+2. 输入新验证器的动态码以确认绑定。已有会话会退出。等待下一枚动态码，在登录页先输账号密码，再输入动态码。连续失败 5 次后需等 5 分钟。检查服务器和手机时间是否同步。
+3. 更换设备时运行 `sudo "$bundle" mfa-rotate`，用新旧验证器分别确认。移除时用 `sudo "$bundle" mfa-disable`。两项都需要密码和原验证器动态码。设备丢失时，用离线保管的绑定密钥恢复原验证器，再更换绑定。重置密码会保留双重验证。请勿把密钥或动态码放进命令、聊天或工单。
+
+## 3. 完成第一次巡检
+
+1. 登录页或右上角切换语言。管理员在「系统设置 → 许可证」确认授权已激活。运维人员遇到未激活提示时请联系管理员。
+2. 在「资产管理」新增一台已授权主机，绑定最小权限的只读账号凭据并测试连接。
+3. 在「自动巡检」选择该主机和 Linux 基础巡检模板 `linux_basic_collect`，设置频率，启用并手动运行一次。
+4. 回到「管家简报」核对最近手动巡检结果。自动巡检状态只统计计划调度。在「安全中心」按主机查看最近 30 分钟的认证证据。缺失、过期或无可信时间时，请检查任务范围、日志读取权限和主机时钟。无需人为制造异常登录。
+5. 如有事件，打开调查详情核对时间线和证据缺口。现有规则和简报可独立使用。多 Agent 登录调查需通过阶段验收后启用 `diagnosis` 或 `active`，切换语言不会授权动作。
+
+如有登录调查，从简报选择「查看调查」。核对证据时间线后，选择「下载双语调查报告」。离线打开 HTML，按需打印或另存为 PDF。界面使用上海时间，报告使用 UTC。证据变化时先刷新事件并复核。
+
+如果简报提示日志批次无法衔接，在「安全中心 → 身份安全 → 批次需核查」查看原因。检查主机时钟、日志轮转和巡检频率。模板每次读取最近 1,000 行。日志量较大时可缩短间隔。历史缺口仍需核对原日志。更换主机或 SSH 端口后请重新巡检。
+
+### 可选步骤 · 检查 Linux 文件变化
+
+在「安全中心 → 主机基线」找到一台已授权的主机，选择「添加文件巡检」。确认单独的 `linux_file_integrity` 任务范围，保存后从「管理巡检」运行。只对比 `/etc/hosts` 和 `/etc/ssh/sshd_config` 的指纹。已有基础巡检不会自动增加读取范围。
+
+首次结果需要系统管理员核对可信来源及变更记录，确认后才会作为比对标准。缺少读取权限、结果不完整或超过 24 小时，先核对授权和任务结果，再重新巡检。后续变化会显示在简报。选择「恢复上一版」只更新比对标准，不会修改主机上的文件。
+
+### 可选步骤 · 查看 TCP 监听变化
+
+在「安全中心 → 网络监听」选择已授权且安装了 ss 和 awk 的 Linux 主机，点击「添加巡检」。核对 `linux_tcp_listeners`，保存并在 24 小时内运行同一任务两次。查看各类地址的数量变化。全地址监听增加时核对服务变更和防火墙策略。该检查无法判断公网是否可达。主机或连接地址变化后需重新指定巡检目标。
+
+### 跟踪一项风险
+
+在「事件与调查」打开详情，展开「风险跟踪」。管理员核对证据后选择下一状态、确认理由并记录。整改后进入「待复核」，再运行同一巡检。Nginx 和 Caddy 的服务或配置恢复有明确证据后才可确认已解决。接受风险、误报和临时豁免需要到期时间。复核不会执行任何远程命令。
+
+## 4. 升级与恢复
+
+先核验新包并确认备份可恢复，再用新包运行 `verify --require-signed`、`check` 和 `sudo "$bundle" upgrade`。已有配置优先，`--config` 不覆盖它。升级后运行 `health`，复核授权、历史报告及巡检调度。停止后台服务或备份失败时先排障，勿跳过迁移。`rollback` 只切换应用版本，须先确认数据库兼容性。使用当前安装包操作。若上一版本的平台不同或未声明 `authorization_contract: wardfinch-v1`，脚本会在停服前拒绝回退。结果不确定的操作请人工复核，禁止直接重试。
+
+升级需要维护窗口。写入服务停止后，安装器在安装目录的 `backups/` 中生成并读取核验 `.dump` 文件。单独备份配置、原始证据和密钥，密钥与数据库归档分开保管。恢复时先在隔离空库演练，核对数据库版本、历史记录及密钥配对，再恢复服务。不要把密钥贴入工单。
+
+服务商使用 `smartops-cloud-linux-amd64-<version>.run` 及其自带模板，同样先预检再安装。默认控制台端口为 3001，管理员配置存于 `/etc/smartops/cloud.env`。先创建客户和许可，再接入 Center。模型供应商密钥仅在 Cloud 配置。
+
+从代码仓库开发时可用 `sh scripts/install.sh --check --lang zh-CN` 验证组合环境。此命令不会创建 `.env` 或执行安装。

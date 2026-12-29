@@ -11,6 +11,7 @@ from aiops_common.agent_contracts import DiagnosisResult
 from aiops_common.crypto import canonical_json
 from aiops_common.safe_text import assert_no_secret_material
 from center.backend.app.agents.diagnosis_context import DiagnosisContext, DiagnosisRequest
+from center.backend.app.license.guard_client import GuardClient
 from center.backend.app.models import AIAnalysisRecord
 from center.backend.app.services.audit import record_audit
 
@@ -18,6 +19,57 @@ from center.backend.app.services.audit import record_audit
 class DiagnosisAnalysisRepository:
     def __init__(self, session: Session) -> None:
         self.session = session
+
+    @staticmethod
+    def _context_hash(context: DiagnosisContext) -> str:
+        return sha256(canonical_json(context.model_dump(mode="json")).encode("utf-8")).hexdigest()
+
+    def replay(
+        self, request: DiagnosisRequest, context: DiagnosisContext, task_id: str, request_id: str
+    ) -> AIAnalysisRecord | None:
+        """Look up only this task's result, with the same outbound scope and evidence."""
+        record = self.session.scalar(
+            select(AIAnalysisRecord).where(
+                (AIAnalysisRecord.request_id == request_id) | (AIAnalysisRecord.agent_task_id == task_id)
+            ).execution_options(populate_existing=True)
+        )
+        if record is None:
+            return None
+        audit = record.request_audit or {}
+        if (
+            record.agent_task_id != task_id
+            or record.request_id != request_id
+            or record.incident_id != request.incident_id
+            or record.evidence_revision != request.evidence_revision
+            or record.diagnosis_round != request.diagnosis_round
+            or record.data_policy != request.data_policy
+            or record.prompt_version != context.prompt_version
+            or not audit.get("license_scope")
+            or audit["license_scope"] != GuardClient().authorization_scope(self.session, "ai_analysis")
+            or audit.get("request_id") != request_id
+            or audit.get("workload") != "incident_diagnosis"
+            or audit.get("data_policy") != request.data_policy
+            or audit.get("prompt_version") != context.prompt_version
+            or audit.get("context_hash") != self._context_hash(context)
+        ):
+            raise ValueError("diagnosis request id was reused with different provenance")
+        return record
+
+    @staticmethod
+    def result(record: AIAnalysisRecord) -> DiagnosisResult:
+        payload = dict(record.response_payload)
+        if payload.pop("incident_id", None) != record.incident_id:
+            raise ValueError("diagnosis incident mismatch")
+        approval = payload.pop("approval_required", None)
+        human = payload.pop("need_human_approval", None)
+        result = DiagnosisResult.model_validate(payload)
+        actionable = bool(record.is_final and result.needs_action and result.recommended_playbooks)
+        if (
+            record.is_final != (result.requested_observation is None)
+            or human is not actionable or approval is not actionable
+        ):
+            raise ValueError("inconsistent diagnosis result")
+        return result
 
     def persist(
         self,
@@ -28,12 +80,10 @@ class DiagnosisAnalysisRepository:
         task_id: str,
         request_id: str,
         is_final: bool,
+        license_scope: str,
     ) -> AIAnalysisRecord:
-        existing = self.session.scalar(
-            select(AIAnalysisRecord).where(AIAnalysisRecord.request_id == request_id)
-        )
+        existing = self.replay(request, context, task_id, request_id)
         if existing is not None:
-            self._assert_replay_matches(existing, request, task_id)
             return existing
 
         response_payload = result.model_dump(mode="json")
@@ -50,9 +100,8 @@ class DiagnosisAnalysisRepository:
         request_audit = {
             **context.outbound_audit,
             "request_id": request_id,
-            "context_hash": sha256(
-                canonical_json(context.model_dump(mode="json")).encode("utf-8")
-            ).hexdigest(),
+            "license_scope": license_scope,
+            "context_hash": self._context_hash(context),
             "workload": "incident_diagnosis",
             "prompt_version": context.prompt_version,
         }
@@ -95,26 +144,9 @@ class DiagnosisAnalysisRepository:
             self.session.commit()
         except IntegrityError:
             self.session.rollback()
-            existing = self.session.scalar(
-                select(AIAnalysisRecord).where(AIAnalysisRecord.request_id == request_id)
-            )
+            existing = self.replay(request, context, task_id, request_id)
             if existing is None:
                 raise
-            self._assert_replay_matches(existing, request, task_id)
             return existing
         self.session.refresh(record)
         return record
-
-    @staticmethod
-    def _assert_replay_matches(
-        record: AIAnalysisRecord,
-        request: DiagnosisRequest,
-        task_id: str,
-    ) -> None:
-        if (
-            record.agent_task_id != task_id
-            or record.incident_id != request.incident_id
-            or record.evidence_revision != request.evidence_revision
-            or record.diagnosis_round != request.diagnosis_round
-        ):
-            raise ValueError("diagnosis request id was reused with different provenance")

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 from typing import Any, Callable
 
 from sqlalchemy import func, select, update
@@ -81,6 +82,38 @@ class AgentRuntimeRepository:
         self.session.add(record)
         self.session.commit()
         self.session.refresh(record)
+        return record
+
+    def diagnosis_session(
+        self, incident_id: str, revision: int, asset_ids: list[str], mode: str, source: str
+    ) -> AgentSession:
+        """Unify simultaneous IM and console requests for one investigation."""
+        if mode not in {"diagnosis", "active"}:
+            raise ValueError("diagnosis mode required")
+        existing = self.session.scalar(
+            select(AgentSession).where(
+                AgentSession.incident_id == incident_id,
+                AgentSession.evidence_revision == revision,
+                AgentSession.runtime_mode.in_({"diagnosis", "active"}),
+            ).order_by(AgentSession.created_at.desc(), AgentSession.session_id.desc()).limit(1)
+        )
+        if existing is not None:
+            return existing
+        key = "ags_" + sha256(f"diagnosis:{incident_id}:{revision}".encode()).hexdigest()[:32]
+        record = AgentSession(
+            session_id=key, kind="incident_diagnosis", goal=f"诊断事件 {incident_id}",
+            trigger_source=source, incident_id=incident_id, asset_ids=asset_ids,
+            evidence_revision=revision, runtime_mode=mode, status="created",
+        )
+        self.session.add(record)
+        try:
+            self.session.commit()
+        except IntegrityError:
+            self.session.rollback()
+            concurrent = self.session.get(AgentSession, key)
+            if concurrent is None or concurrent.incident_id != incident_id or concurrent.evidence_revision != revision:
+                raise
+            return concurrent
         return record
 
     def enqueue_task(

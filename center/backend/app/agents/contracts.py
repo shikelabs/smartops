@@ -8,6 +8,7 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from aiops_common.runtime_constants import AGENT_TYPES, SAFE_RUNTIME_METADATA_FIELD_NAMES
+from aiops_common.safe_text import AUTHENTICATOR_FIELD, AUTHENTICATOR_MATERIAL
 
 AGENT_SESSION_STATUSES = (
     "created",
@@ -96,6 +97,8 @@ def ensure_safe_runtime_payload(value: Any, *, path: str = "payload") -> None:
     elif isinstance(value, list):
         for index, nested_value in enumerate(value):
             ensure_safe_runtime_payload(nested_value, path=f"{path}[{index}]")
+    elif isinstance(value, str) and AUTHENTICATOR_MATERIAL.search(value):
+        raise ValueError(f"authenticator data is not allowed in agent runtime data: {path}")
 
 
 def _normalize_runtime_field_name(value: object) -> str:
@@ -104,6 +107,8 @@ def _normalize_runtime_field_name(value: object) -> str:
 
 
 def _is_secret_like_field_name(normalized_key: str) -> bool:
+    if AUTHENTICATOR_FIELD.search(normalized_key):
+        return True
     return normalized_key in SECRET_FIELD_NAMES or bool(set(normalized_key.split("_")) & SECRET_FIELD_NAMES)
 
 

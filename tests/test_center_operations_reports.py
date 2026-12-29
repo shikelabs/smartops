@@ -10,6 +10,7 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from aiops_common.license import LicenseClaims
+from center.backend.app.services.licenses import LicenseStatusRepository
 from center.backend.app.db.session import create_sqlite_memory_session_factory, get_session, initialize_database
 from center.backend.app.main import app
 from center.backend.app.models import (
@@ -38,7 +39,7 @@ def _client() -> tuple[TestClient, object]:
     return TestClient(app), session_factory
 
 
-def _enable_weekly_report() -> None:
+def _enable_weekly_report(session_factory) -> None:
     now = datetime.now(timezone.utc)
     state.license_claims = LicenseClaims(
         license_id="lic_reports",
@@ -53,6 +54,8 @@ def _enable_weekly_report() -> None:
         grace_period_days=7,
     )
     state.last_heartbeat_at = now
+    with session_factory() as session:
+        LicenseStatusRepository(session).upsert(state.license_claims, "active", state.last_heartbeat_at)
 
 
 def test_request_context_uses_authenticated_actor_and_transport_ip(monkeypatch) -> None:
@@ -468,8 +471,8 @@ def test_concurrent_scheduled_week_generation_returns_one_report(tmp_path, monke
 
 
 def test_weekly_report_api_keeps_old_run_contract_and_adds_detail_and_exports() -> None:
-    client, _ = _client()
-    _enable_weekly_report()
+    client, factory = _client()
+    _enable_weekly_report(factory)
     try:
         legacy = client.post("/api/reports/weekly/run")
         assert legacy.status_code == 201
@@ -488,7 +491,7 @@ def test_weekly_report_api_keeps_old_run_contract_and_adds_detail_and_exports() 
         html = client.get(f"/api/reports/weekly/{report_id}/export", params={"format": "html"})
         assert markdown.status_code == 200
         assert markdown.headers["content-type"].startswith("text/markdown")
-        assert "# SmartOps 运维周报" in markdown.text
+        assert "# 玄雀 WardFinch 运维周报" in markdown.text
         assert html.status_code == 200
         assert html.headers["content-type"].startswith("text/html")
         assert "<script>" not in html.text
@@ -531,3 +534,26 @@ def test_scheduler_registers_shanghai_weekly_job_and_targets_previous_week(monke
         )
         assert report.week_start == datetime(2026, 7, 13)
         assert report.generation_source == "scheduler"
+
+
+def test_report_translation_reuses_the_same_report_and_refuses_unknown_locale():
+    client, factory = _client()
+    _enable_weekly_report(factory)
+    try:
+        original = client.post("/api/reports/weekly/run", json={"target_date": "2026-07-15"}).json()
+        path = f"/api/reports/weekly/{original['report_id']}"
+        en = client.get(path, params={"locale": "en-US"}).json()
+        assert en["stats"] == original["stats"]
+        assert "WardFinch Weekly Operations Report" in en["content_markdown"]
+        assert "2026-07-13 to 2026-07-19" in en["content_markdown"]
+        assert 'lang="en-US"' in en["content_html"]
+        both = client.get(path + "/export", params={"locale": "both", "format": "html"})
+        assert "运维周报" in both.text and "Weekly Operations Report" in both.text
+        assert client.get(path + "/export", params={"locale": "invalid"}).status_code == 422
+        assert client.get(path).json()["content_markdown"] == original["content_markdown"]
+        with factory() as session:
+            assert session.query(WeeklyReport).count() == 1
+    finally:
+        app.dependency_overrides.clear()
+        state.license_claims = None
+        state.last_heartbeat_at = None

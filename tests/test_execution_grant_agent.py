@@ -21,6 +21,7 @@ from center.backend.app.db.session import create_sqlite_memory_session_factory, 
 from center.backend.app.models import (
     ActionRun,
     AgentEvent,
+    AgentSession,
     AgentTask,
     ApprovalRequest,
     ExecutionGrant,
@@ -28,30 +29,27 @@ from center.backend.app.models import (
     ExecutionTask,
     RiskAssessment,
     AssetMemory,
+    AssetActionLease,
     Asset,
 )
 from center.backend.app.collector.runner import CommandOutput
-from aiops_common.license import LicenseClaims
-from center.backend.app.services.licenses import LicenseStatusRepository
+
+pytestmark = pytest.mark.usefixtures("active_agent_stage")
 
 
-class _AllowGuard:
-    def check_feature(self, _mode: str, _feature: str) -> bool:
-        return True
-
-
-def test_operator_execution_consumes_grant_and_queues_linked_action_once() -> None:
+def test_operator_execution_consumes_grant_and_queues_linked_action_once(install_execution_license) -> None:
     engine, factory = create_sqlite_memory_session_factory()
     initialize_database(engine)
     action_messages: list[str] = []
     with factory() as session:
+        install_execution_license(session)
         task, grant, agent_task = _seed_granted_execution(session)
         claimed = AgentRuntimeRepository(session).claim_task(agent_task.task_id)
         assert claimed is not None
 
         result = ExecutionAgent(
             session,
-            guard_client=_AllowGuard(),
+
             action_enqueuer=action_messages.append,
         ).run(claimed)
 
@@ -127,10 +125,11 @@ def test_operator_execution_consumes_grant_and_queues_linked_action_once() -> No
         assert memory.source_object_id == action.action_run_id
 
 
-def test_expired_or_plan_mismatched_grant_is_blocked_before_action_creation() -> None:
+def test_expired_or_plan_mismatched_grant_is_blocked_before_action_creation(install_execution_license) -> None:
     engine, factory = create_sqlite_memory_session_factory()
     initialize_database(engine)
     with factory() as session:
+        install_execution_license(session)
         _task, grant, agent_task = _seed_granted_execution(session)
         grant.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
         session.commit()
@@ -138,15 +137,16 @@ def test_expired_or_plan_mismatched_grant_is_blocked_before_action_creation() ->
         assert claimed is not None
 
         with pytest.raises(ValueError, match="expired"):
-            ExecutionAgent(session, guard_client=_AllowGuard()).run(claimed)
+            ExecutionAgent(session).run(claimed)
 
         assert session.scalar(select(ActionRun)) is None
 
 
-def test_mcp_gateway_enforces_persisted_grant_tool_call_budget() -> None:
+def test_mcp_gateway_enforces_persisted_grant_tool_call_budget(install_execution_license) -> None:
     engine, factory = create_sqlite_memory_session_factory()
     initialize_database(engine)
     with factory() as session:
+        install_execution_license(session)
         task, grant, agent_task = _seed_granted_execution(session)
         grant.max_tool_calls = 1
         session.commit()
@@ -216,7 +216,8 @@ def test_r0_codex_shell_policy_allows_observation_and_rejects_mutation() -> None
         )
 
 
-def test_codex_agent_mcp_exposes_and_executes_shell_after_risk_authorization(monkeypatch) -> None:
+@pytest.fixture
+def delegated_gateway(monkeypatch, install_execution_license):
     monkeypatch.setenv(
         "SMARTOPS_CENTER_ENCRYPTION_KEY",
         "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
@@ -224,6 +225,7 @@ def test_codex_agent_mcp_exposes_and_executes_shell_after_risk_authorization(mon
     engine, factory = create_sqlite_memory_session_factory()
     initialize_database(engine)
     with factory() as session:
+        install_execution_license(session)
         runtime = AgentRuntimeRepository(session).create_session(
             kind="operator_execution",
             goal="查看 sdwnet 状态",
@@ -350,7 +352,7 @@ def test_codex_agent_mcp_exposes_and_executes_shell_after_risk_authorization(mon
                 plan_id=plan.plan_id,
                 grant_id=grant.grant_id,
             ),
-            execution_agent=ExecutionAgent(session, guard_client=_AllowGuard()),
+            execution_agent=ExecutionAgent(session),
             shell_executor=lambda _asset_id, _command, _timeout: CommandOutput(
                 stdout="active\n",
                 stderr="",
@@ -358,47 +360,180 @@ def test_codex_agent_mcp_exposes_and_executes_shell_after_risk_authorization(mon
             ),
         )
 
-        listed_tools = gateway.list_tools()
-        assert [item["name"] for item in listed_tools] == [
-            "host_shell_v1",
-            "execution_verify_v1",
-        ]
-        assert "RouterOS" in listed_tools[0]["description"]
-        response = gateway.call_tool(
-            "host_shell_v1",
-            {"command": "/container print detail", "timeout_seconds": 15},
-        )
-
-        assert response["structuredContent"]["stdout"] == "active\n"
-        action = session.get(ActionRun, "act_codex_shell")
-        assert action is not None
-        assert action.result_summary["command_results"][0]["stdout"] == "active\n"
-        assert action.output_redacted is True
-        _seed_execution_license(session)
-
-        result = CodexExecutionClient(
-            session,
-            transport=lambda _url, _headers, payload, _timeout: {
-                "request_id": payload["request_id"],
-                "result": {"summary": "sdwnet 当前处于运行状态", "tool_call_count": 1},
-                "usage": {"total_tokens": 12},
-                "thread_id": "thread_codex_shell",
-                "turn_id": "turn_codex_shell",
-            },
-        ).run(claimed, task, plan, grant)
-
-        assert result["status"] == "success"
-        session.expire_all()
-        assert session.get(ExecutionTask, task.execution_task_id).status == "completed"
-        assert session.get(ExecutionGrant, grant.grant_id).status == "consumed"
-        assert session.get(ActionRun, action.action_run_id).status == "success"
+        yield session, gateway, claimed, task, plan, grant, approval
 
 
-def test_codex_mcp_invokes_registered_capability_after_approval() -> None:
+def _delegated_query(gateway):
+    return gateway.call_tool(
+        "host_shell_v1",
+        {"command": "/container print detail", "timeout_seconds": 15},
+    )
+
+
+def _delegated_reply(payload):
+    return {
+        "request_id": payload["request_id"],
+        "result": {"summary": "sdwnet 当前处于运行状态", "tool_call_count": 1},
+        "usage": {"total_tokens": 12},
+        "thread_id": "thread_codex_shell",
+        "turn_id": "turn_codex_shell",
+    }
+
+
+def test_codex_agent_mcp_exposes_and_executes_shell_after_risk_authorization(delegated_gateway) -> None:
+    session, gateway, claimed, task, plan, grant, _ = delegated_gateway
+    listed_tools = gateway.list_tools()
+    assert [item["name"] for item in listed_tools] == ["host_shell_v1", "execution_verify_v1"]
+    assert "RouterOS" in listed_tools[0]["description"]
+    response = _delegated_query(gateway)
+
+    assert response["structuredContent"]["stdout"] == "active\n"
+    action = session.get(ActionRun, "act_codex_shell")
+    assert action is not None
+    assert action.result_summary["command_results"][0]["stdout"] == "active\n"
+    assert action.output_redacted is True
+
+    result = CodexExecutionClient(
+        session, transport=lambda _url, _headers, payload, _timeout: _delegated_reply(payload),
+    ).run(claimed, task, plan, grant)
+
+    assert result["status"] == "success"
+    session.expire_all()
+    assert session.get(ExecutionTask, task.execution_task_id).status == "completed"
+    assert session.get(ExecutionGrant, grant.grant_id).status == "consumed"
+    assert session.get(ActionRun, action.action_run_id).status == "success"
+    assert [item["name"] for item in gateway.list_tools()] == ["execution_verify_v1"]
+    assert gateway.call_tool("execution_verify_v1", {})["structuredContent"]["status"] == "success"
+    with pytest.raises(ValueError):
+        _delegated_query(gateway)
+    session.refresh(action)
+    assert action.status == "success"
+    assert action.result_summary["command_count"] == 1
+
+
+@pytest.mark.parametrize("change", [
+    "consumed", "downgrade", "snapshot", "expired_task", "wrong_task", "wrong_plan", "privilege",
+    "cancelled", "finished_session",
+])
+def test_delegated_tool_rechecks_authority_before_dispatch(delegated_gateway, monkeypatch, change):
+    session, gateway, claimed, record, plan, grant, approval = delegated_gateway
+    agent_task = session.get(AgentTask, claimed.task_id)
+    if change == "consumed":
+        grant.status = "consumed"
+        grant.consumed_at = datetime.now(timezone.utc)
+    elif change == "downgrade":
+        monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE", "diagnosis")
+    elif change == "snapshot":
+        approval.action_snapshot = None
+    elif change == "expired_task":
+        agent_task.lease_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+    elif change == "wrong_task":
+        agent_task.input_refs = {**agent_task.input_refs, "grant_id": "different"}
+    elif change == "wrong_plan":
+        record.active_plan_id = "newer"
+    elif change == "privilege":
+        grant.max_privilege = "privileged"
+    elif change == "cancelled":
+        record.status = "cancelled"
+    elif change == "finished_session":
+        session.get(AgentSession, claimed.session_id).status = "completed"
+    session.commit()
+    gateway.shell_executor = lambda *_: pytest.fail("dispatch after invalidation")
+    with pytest.raises(ValueError):
+        _delegated_query(gateway)
+    assert session.scalar(select(ActionRun)) is None
+    assert session.scalar(select(AssetActionLease)) is None
+
+
+def test_runtime_rejection_before_tool_use_retires_grant(delegated_gateway):
+    session, gateway, claimed, task, plan, grant, _ = delegated_gateway
+
+    def rejected(*_):
+        raise urllib.error.HTTPError("http://runtime", 403, "denied", {}, None)
+
+    with pytest.raises(CodexExecutionError) as error:
+        CodexExecutionClient(session, transport=rejected).run(claimed, task, plan, grant)
+    assert not error.value.retryable
+    session.expire_all()
+    assert task.status == "failed"
+    assert grant.status == "revoked"
+    assert session.scalar(select(ActionRun)) is None
+    with pytest.raises(ValueError):
+        _delegated_query(gateway)
+
+
+@pytest.mark.parametrize("reply", ["json", "shape", "count", "thread_id", "summary", "usage"])
+def test_invalid_runtime_response_after_dispatch_is_not_a_success(delegated_gateway, reply):
+    import json
+
+    session, gateway, claimed, task, plan, grant, _ = delegated_gateway
+
+    def malformed(_url, _headers, payload, _timeout):
+        _delegated_query(gateway)
+        if reply == "json":
+            raise json.JSONDecodeError("bad response", "private diagnostic data", 0)
+        if reply == "shape":
+            return []
+        response = _delegated_reply(payload)
+        if reply == "count":
+            response["result"]["tool_call_count"] = "unknown"
+        elif reply == "summary":
+            response["result"]["summary"] = "password=test-denied-value"
+        else:
+            response[reply] = "password=test-denied-value"
+        return response
+
+    with pytest.raises(CodexExecutionError) as error:
+        CodexExecutionClient(session, transport=malformed).run(claimed, task, plan, grant)
+    assert not error.value.retryable and "private diagnostic data" not in str(error.value)
+    session.expire_all()
+    assert task.status == "uncertain"
+    assert grant.status == "consumed"
+    assert session.scalar(select(ActionRun)).status == "uncertain"
+
+
+@pytest.mark.parametrize("fault", ["timeout", "lease_expired", "runtime_rejected"])
+def test_delegated_tool_lost_response_cannot_be_reported_as_success(delegated_gateway, fault):
+    session, gateway, claimed, task, plan, grant, _ = delegated_gateway
+
+    def interrupted(*_):
+        if fault in {"timeout", "runtime_rejected"}:
+            raise TimeoutError("private diagnostic data")
+        lease = session.get(AssetActionLease, grant.asset_ids[0])
+        lease.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        session.commit()
+        return CommandOutput(stdout="private diagnostic data", stderr="", exit_code=0)
+
+    def transport(_url, _headers, payload, _timeout):
+        gateway.shell_executor = interrupted
+        with pytest.raises(ValueError) as error:
+            _delegated_query(gateway)
+        assert "private diagnostic data" not in str(error.value)
+        with pytest.raises(ValueError):
+            _delegated_query(gateway)
+        if fault == "runtime_rejected":
+            raise urllib.error.HTTPError("http://runtime", 403, "forbidden", {}, None)
+        return _delegated_reply(payload)
+
+    with pytest.raises(CodexExecutionError) as error:
+        CodexExecutionClient(session, transport=transport).run(claimed, task, plan, grant)
+    assert not error.value.retryable
+    session.expire_all()
+    assert task.status == "uncertain"
+    assert grant.status == "consumed"
+    action = session.get(ActionRun, "act_codex_shell")
+    assert action.status == "uncertain"
+    assert action.output_redacted and not action.stdout and not action.stderr
+    assert "private diagnostic data" not in str(action.result_summary)
+    assert session.get(AssetActionLease, grant.asset_ids[0]).state == "uncertain"
+
+
+def test_codex_mcp_invokes_registered_capability_after_approval(install_execution_license) -> None:
     engine, factory = create_sqlite_memory_session_factory()
     initialize_database(engine)
     action_messages: list[str] = []
     with factory() as session:
+        install_execution_license(session)
         task, grant, agent_task = _seed_capability_granted_execution(session)
         claimed = AgentRuntimeRepository(session).claim_task(agent_task.task_id)
         assert claimed is not None
@@ -413,7 +548,7 @@ def test_codex_mcp_invokes_registered_capability_after_approval() -> None:
             ),
             execution_agent=ExecutionAgent(
                 session,
-                guard_client=_AllowGuard(),
+
                 action_enqueuer=action_messages.append,
             ),
         )
@@ -432,10 +567,11 @@ def test_codex_mcp_invokes_registered_capability_after_approval() -> None:
         assert grant.status == "consumed"
 
 
-def test_mcp_scope_violation_revokes_grant_and_queues_fresh_plan() -> None:
+def test_mcp_scope_violation_revokes_grant_and_queues_fresh_plan(install_execution_license) -> None:
     engine, factory = create_sqlite_memory_session_factory()
     initialize_database(engine)
     with factory() as session:
+        install_execution_license(session)
         task, grant, agent_task = _seed_granted_execution(session)
         gateway = SmartOpsMCPGateway(
             session,
@@ -483,7 +619,7 @@ def test_mcp_scope_violation_revokes_grant_and_queues_fresh_plan() -> None:
         }
 
 
-def test_codex_scope_replan_is_not_overwritten_as_uncertain(monkeypatch) -> None:
+def test_codex_scope_replan_is_not_overwritten_as_uncertain(monkeypatch, install_execution_license) -> None:
     monkeypatch.setenv(
         "SMARTOPS_CENTER_ENCRYPTION_KEY",
         "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
@@ -491,8 +627,8 @@ def test_codex_scope_replan_is_not_overwritten_as_uncertain(monkeypatch) -> None
     engine, factory = create_sqlite_memory_session_factory()
     initialize_database(engine)
     with factory() as session:
+        install_execution_license(session)
         task, grant, agent_task = _seed_granted_execution(session)
-        _seed_execution_license(session)
         claimed = AgentRuntimeRepository(session).claim_task(agent_task.task_id)
         assert claimed is not None
         plan = session.get(ExecutionPlanSnapshot, task.active_plan_id)
@@ -529,7 +665,7 @@ def test_codex_scope_replan_is_not_overwritten_as_uncertain(monkeypatch) -> None
         assert session.scalar(select(ActionRun).where(ActionRun.grant_id == grant.grant_id)) is None
 
 
-def test_codex_execution_transport_failure_is_uncertain_and_never_retryable(monkeypatch) -> None:
+def test_codex_execution_transport_failure_is_uncertain_and_never_retryable(monkeypatch, install_execution_license) -> None:
     monkeypatch.setenv(
         "SMARTOPS_CENTER_ENCRYPTION_KEY",
         "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
@@ -537,8 +673,8 @@ def test_codex_execution_transport_failure_is_uncertain_and_never_retryable(monk
     engine, factory = create_sqlite_memory_session_factory()
     initialize_database(engine)
     with factory() as session:
+        install_execution_license(session)
         task, grant, agent_task = _seed_granted_execution(session)
-        _seed_execution_license(session)
         claimed = AgentRuntimeRepository(session).claim_task(agent_task.task_id)
         assert claimed is not None
         plan = session.get(ExecutionPlanSnapshot, task.active_plan_id)
@@ -566,27 +702,6 @@ def test_codex_execution_transport_failure_is_uncertain_and_never_retryable(monk
             "tool_invoked": False,
         }
         assert session.get(ExecutionGrant, grant.grant_id).status == "consumed"
-
-
-def _seed_execution_license(session) -> None:
-    now = datetime.now(timezone.utc)
-    LicenseStatusRepository(session).upsert(
-        LicenseClaims(
-            license_id="lic_execution_test",
-            customer_id="customer_test",
-            partner_id="partner_test",
-            installation_id="installation_execution_test",
-            max_assets=10,
-            enabled_features=["ai_analysis", "playbook_execution"],
-            allowed_modes=["active"],
-            issued_at=now - timedelta(minutes=1),
-            expires_at=now + timedelta(days=1),
-            grace_period_days=1,
-        ),
-        "active",
-        now,
-        signed_license_token="signed-installation-token",
-    )
 
 
 def _seed_granted_execution(session):
@@ -826,3 +941,148 @@ def _seed_capability_granted_execution(session):
         max_attempts=1,
     )
     return task, grant, agent_task
+
+
+@pytest.mark.parametrize("tamper", ["task", "capability", "risk", "plan_hash", "target", "snapshot_scope"])
+def test_execution_tool_snapshot_binds_the_complete_approved_action(tamper):
+    from center.backend.app.agents.execution import _verify_approval_snapshot
+
+    engine, factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    with factory() as session:
+        task, _, _ = _seed_capability_granted_execution(session)
+        approval = session.get(ApprovalRequest, task.approval_request_id)
+        _verify_approval_snapshot(approval, session)
+        if tamper == "task":
+            approval.incident_id = "other_task"
+        elif tamper == "capability":
+            approval.capability_id = "other_tool"
+        elif tamper == "risk":
+            approval.risk_level = "R2"
+        elif tamper == "plan_hash":
+            approval.plan_hash = "0" * 64
+        elif tamper == "target":
+            approval.params = {**approval.params, "asset_id": "other_asset"}
+        elif tamper == "snapshot_scope":
+            approval.action_snapshot = {**approval.action_snapshot, "asset_ids": ["other_asset"]}
+        with pytest.raises(ValueError):
+            _verify_approval_snapshot(approval, session)
+
+
+def test_codex_will_not_contact_the_runtime_if_approval_license_is_revoked(install_execution_license):
+    from center.backend.app.services.licenses import LicenseStatusRepository
+
+    engine, factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    with factory() as session:
+        install_execution_license(session)
+        task, grant, agent_task = _seed_granted_execution(session)
+        claimed = AgentRuntimeRepository(session).claim_task(agent_task.task_id)
+        plan = session.get(ExecutionPlanSnapshot, task.active_plan_id)
+        LicenseStatusRepository(session).latest().status = "disabled"
+        session.commit()
+        def forbidden_transport(*args, **kwargs):
+            pytest.fail("The remote runtime must never receive this request")
+
+        with pytest.raises(CodexExecutionError) as refused:
+            CodexExecutionClient(session, transport=forbidden_transport).run(claimed, task, plan, grant)
+        assert refused.value.category == "license_inactive"
+        assert session.scalar(select(ActionRun)) is None
+
+
+@pytest.mark.parametrize("change", ["valid", "expired", "revoked", "asset", "plan", "tool", "cancelled"])
+def test_action_dispatch_rechecks_the_consumed_grant_and_its_scope(install_execution_license, monkeypatch, change):
+    import center.backend.app.worker.actions as actions
+
+    engine, factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    messages = []
+    with factory() as session:
+        install_execution_license(session)
+        task, grant, agent_task = _seed_granted_execution(session)
+        repository = AgentRuntimeRepository(session)
+        claimed = repository.claim_task(agent_task.task_id)
+        result = ExecutionAgent(session, action_enqueuer=messages.append).run(claimed)
+        assert repository.defer_task(claimed.task_id, claimed.lease_token, result.output_summary)
+        result.after_state_commit()
+        assert len(messages) == 1
+        if change == "expired":
+            grant.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        elif change == "revoked":
+            grant.status = "revoked"
+        elif change == "asset":
+            grant.asset_ids = ["other"]
+        elif change == "plan":
+            task.active_plan_id = None
+        elif change == "tool":
+            grant.allowed_tools = ["execution.execute.v1"]
+        elif change == "cancelled":
+            repository.cancel_session(claimed.session_id)
+        session.commit()
+    calls = []
+
+    def executor(command, timeout):
+        calls.append(command)
+        return actions.CommandResult(command, "ok", "", 0)
+
+    monkeypatch.setattr(actions, "_build_playbook_executor", lambda *_: executor)
+    if change == "valid":
+        assert actions.run_action_task_worker(messages[0], session_factory=factory)["status"] == "success"
+        assert calls
+    else:
+        with pytest.raises(ValueError, match="grant|session|task"):
+            actions.run_action_task_worker(messages[0], session_factory=factory)
+        assert not calls
+
+
+@pytest.mark.parametrize("state", ["queued", "running", "success", "failed", "uncertain"])
+def test_consumed_grant_replay_is_read_only_and_never_calls_codex(install_execution_license, state):
+    engine, factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+
+    class UnexpectedCall:
+        def run(self, *args):
+            pytest.fail("a consumed grant cannot start another execution")
+
+    with factory() as session:
+        install_execution_license(session)
+        record, grant, task = _seed_granted_execution(session)
+        claimed = AgentRuntimeRepository(session).claim_task(task.task_id)
+        original = ExecutionAgent(session).run(claimed)
+        assert original.state == "waiting_external"
+        action = session.scalar(select(ActionRun))
+        action.status = state
+        if state == "success":
+            record.status = "completed"
+        if state in {"failed", "uncertain"}:
+            record.status = "failed"
+        session.commit()
+        session.refresh(grant)
+        original_status = record.status
+        version = record.version
+        consumed = grant.consumed_at
+        replay = ExecutionAgent(session, codex_executor=UnexpectedCall()).run(claimed)
+        assert replay.state == ("waiting_external" if state in {"queued", "running"} else "completed")
+        assert replay.after_state_commit is None
+        assert replay.output_summary["status"] == state
+        assert replay.output_summary["action_run_id"] == action.action_run_id
+        session.expire_all()
+        assert record.status == original_status and record.version == version
+        assert grant.status == "consumed" and grant.consumed_at == consumed
+        assert len(list(session.scalars(select(ActionRun)))) == 1
+
+
+def test_consumed_grant_replay_requires_the_same_action_binding(install_execution_license):
+    engine, factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    with factory() as session:
+        install_execution_license(session)
+        record, grant, task = _seed_granted_execution(session)
+        claimed = AgentRuntimeRepository(session).claim_task(task.task_id)
+        ExecutionAgent(session).run(claimed)
+        action = session.scalar(select(ActionRun))
+        action.plan_id = "different"
+        session.commit()
+        with pytest.raises(ValueError, match="binding"):
+            ExecutionAgent(session).run(claimed)
+        assert action.plan_id == "different"

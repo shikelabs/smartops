@@ -1,3 +1,4 @@
+import { translate } from '../i18n';
 import { useEffect, useState } from 'react';
 import { Button, DatePicker, Descriptions, Drawer, Empty, Form, Input, Select, Space, Table, Tag, Tooltip } from 'antd';
 import { Download, Filter, RotateCcw } from 'lucide-react';
@@ -44,24 +45,24 @@ type FilterValues = {
   result?: string;
 };
 
-const sourceText: Record<string, string> = {
-  api: '管理后台',
-  console: '控制台',
-  im: '消息接入',
-  scheduler: '定时任务',
-  worker: '后台任务',
-  system: '系统',
-  legacy: '历史数据',
-};
+const sourceText = (): Record<string, string> => ({
+  api: translate('administration'),
+  console: translate('console'),
+  im: translate('messaging'),
+  scheduler: translate('scheduledTask'),
+  worker: translate('backgroundTask'),
+  system: translate('system'),
+  legacy: translate('historicalData'),
+});
 
-const resultText: Record<string, string> = {
-  success: '成功',
-  failed: '失败',
-  skipped: '已跳过',
-  neutral: '已记录',
-};
+const resultText = (): Record<string, string> => ({
+  success: translate('successful'),
+  failed: translate('failed'),
+  skipped: translate('skipped'),
+  neutral: translate('recorded'),
+});
 
-const riskText: Record<string, string> = { low: '低', medium: '中', high: '高', critical: '严重' };
+const riskText = (): Record<string, string> => ({ low: translate('low'), medium: translate('medium'), high: translate('high'), critical: translate('critical') });
 
 function queryString(filters: FilterValues, page = 1, pageSize = 20) {
   const params = new URLSearchParams({ page: String(page), page_size: String(pageSize) });
@@ -134,7 +135,7 @@ export function OperationHistory({ request }: { request: ApiRequest }) {
   }
 
   return (
-    <section className="operation-history" aria-label="操作历史">
+    <section className="operation-history" aria-label={translate('activityLabel')}>
       <Form
         form={form}
         className="operation-filters"
@@ -145,16 +146,16 @@ export function OperationHistory({ request }: { request: ApiRequest }) {
           void load(values, 1, pageSize);
         }}
       >
-        <Form.Item name="range" label="时间范围"><DatePicker.RangePicker allowClear /></Form.Item>
-        <Form.Item name="actor" label="操作者"><Input allowClear placeholder="姓名或账号" /></Form.Item>
-        <Form.Item name="object" label="操作对象"><Input allowClear placeholder="类型或 ID" /></Form.Item>
-        <Form.Item name="source" label="来源"><Select allowClear options={Object.entries(sourceText).map(([value, label]) => ({ value, label }))} /></Form.Item>
-        <Form.Item name="result" label="结果"><Select allowClear options={Object.entries(resultText).map(([value, label]) => ({ value, label }))} /></Form.Item>
-        <Form.Item name="action" label="动作"><Input allowClear placeholder="例如 asset.update" /></Form.Item>
+        <Form.Item name="range" label={translate('timeRange')}><DatePicker.RangePicker allowClear /></Form.Item>
+        <Form.Item name="actor" label={translate('actor')}><Input allowClear placeholder={translate('nameOrAccount')} /></Form.Item>
+        <Form.Item name="object" label={translate('target')}><Input allowClear placeholder={translate('typeOrId')} /></Form.Item>
+        <Form.Item name="source" label={translate('source')}><Select allowClear options={Object.entries(sourceText()).map(([value, label]) => ({ value, label }))} /></Form.Item>
+        <Form.Item name="result" label={translate('result')}><Select allowClear options={Object.entries(resultText()).map(([value, label]) => ({ value, label }))} /></Form.Item>
+        <Form.Item name="action" label={translate('actionLabel')}><Input allowClear placeholder={translate('exampleAssetUpdate')} /></Form.Item>
         <div className="operation-filter-actions">
-          <Tooltip title="重置筛选"><Button icon={<RotateCcw size={16} />} onClick={() => { form.resetFields(); setFilters({}); void load({}, 1, pageSize); }} /></Tooltip>
-          <Button htmlType="submit" type="primary" icon={<Filter size={16} />}>筛选</Button>
-          <Button icon={<Download size={16} />} onClick={exportCsv}>导出</Button>
+          <Tooltip title={translate('resetFilters')}><Button icon={<RotateCcw size={16} />} onClick={() => { form.resetFields(); setFilters({}); void load({}, 1, pageSize); }} /></Tooltip>
+          <Button htmlType="submit" type="primary" icon={<Filter size={16} />}>{translate('filter')}</Button>
+          <Button icon={<Download size={16} />} onClick={exportCsv}>{translate('export')}</Button>
         </div>
       </Form>
 
@@ -163,39 +164,39 @@ export function OperationHistory({ request }: { request: ApiRequest }) {
         size="small"
         loading={loading}
         dataSource={rows}
-        locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无操作记录" /> }}
+        locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={translate('noActivity')} /> }}
         scroll={{ x: 1060 }}
         pagination={{
           current: page,
           pageSize,
           total,
           showSizeChanger: true,
-          showTotal: (value) => `共 ${value} 条`,
+          showTotal: (value) => translate('totalRecords', { v0: value }),
           onChange: (nextPage, nextPageSize) => void load(filters, nextPage, nextPageSize),
         }}
         columns={[
-          { title: '时间', dataIndex: 'created_at', width: 168, render: formatChinaTime },
-          { title: '操作者', dataIndex: 'actor_name', width: 110 },
-          { title: '来源', dataIndex: 'source', width: 96, render: (value: string) => sourceText[value] ?? value },
-          { title: '操作', dataIndex: 'summary', width: 240, ellipsis: { showTitle: false }, render: (value: string) => <Tooltip title={value}>{value}</Tooltip> },
-          { title: '对象', width: 180, render: (_, row) => row.object_id ? `${row.object_type ?? '-'} / ${row.object_id}` : row.object_type ?? '-' },
-          { title: '风险', dataIndex: 'risk_level', width: 76, render: (value: string | null) => value ? <Tag color={riskColor(value)}>{riskText[value] ?? value}</Tag> : '-' },
-          { title: '结果', dataIndex: 'result', width: 86, render: (value: string) => <Tag color={resultColor(value)}>{resultText[value] ?? value}</Tag> },
-          { title: '详情', fixed: 'right', width: 78, render: (_, row) => <Button type="link" size="small" onClick={() => void openDetail(row)}>查看</Button> },
+          { title: translate('time'), dataIndex: 'created_at', width: 168, render: formatChinaTime },
+          { title: translate('actor'), dataIndex: 'actor_name', width: 110 },
+          { title: translate('source'), dataIndex: 'source', width: 96, render: (value: string) => sourceText()[value] ?? value },
+          { title: translate('actions'), dataIndex: 'summary', width: 240, ellipsis: { showTitle: false }, render: (value: string) => <Tooltip title={value}>{value}</Tooltip> },
+          { title: translate('object'), width: 180, render: (_, row) => row.object_id ? `${row.object_type ?? '-'} / ${row.object_id}` : row.object_type ?? '-' },
+          { title: translate('risk'), dataIndex: 'risk_level', width: 76, render: (value: string | null) => value ? <Tag color={riskColor(value)}>{riskText()[value] ?? value}</Tag> : '-' },
+          { title: translate('result'), dataIndex: 'result', width: 86, render: (value: string) => <Tag color={resultColor(value)}>{resultText()[value] ?? value}</Tag> },
+          { title: translate('detailsAction'), fixed: 'right', width: 78, render: (_, row) => <Button type="link" size="small" onClick={() => void openDetail(row)}>{translate('view')}</Button> },
         ]}
       />
 
-      <Drawer title="操作详情" width="min(640px, 100vw)" open={Boolean(detail)} loading={detailLoading} onClose={() => setDetail(null)}>
+      <Drawer title={translate('actionDetails')} width="min(640px, 100vw)" open={Boolean(detail)} loading={detailLoading} onClose={() => setDetail(null)}>
         {detail ? <Space direction="vertical" size={16} className="full-width">
           <Descriptions bordered size="small" column={1}>
-            <Descriptions.Item label="时间">{formatChinaTime(detail.created_at)}</Descriptions.Item>
-            <Descriptions.Item label="操作者">{detail.actor_name}</Descriptions.Item>
-            <Descriptions.Item label="来源">{sourceText[detail.source] ?? detail.source}</Descriptions.Item>
-            <Descriptions.Item label="动作">{detail.action}</Descriptions.Item>
-            <Descriptions.Item label="对象">{detail.object_type ?? '-'} / {detail.object_id ?? '-'}</Descriptions.Item>
-            <Descriptions.Item label="结果"><Tag color={resultColor(detail.result)}>{resultText[detail.result] ?? detail.result}</Tag></Descriptions.Item>
-            <Descriptions.Item label="摘要">{detail.summary}</Descriptions.Item>
-            <Descriptions.Item label="来源地址">{detail.source_ip ?? '-'}</Descriptions.Item>
+            <Descriptions.Item label={translate('time')}>{formatChinaTime(detail.created_at)}</Descriptions.Item>
+            <Descriptions.Item label={translate('actor')}>{detail.actor_name}</Descriptions.Item>
+            <Descriptions.Item label={translate('source')}>{sourceText()[detail.source] ?? detail.source}</Descriptions.Item>
+            <Descriptions.Item label={translate('actionLabel')}>{detail.action}</Descriptions.Item>
+            <Descriptions.Item label={translate('object')}>{detail.object_type ?? '-'} / {detail.object_id ?? '-'}</Descriptions.Item>
+            <Descriptions.Item label={translate('result')}><Tag color={resultColor(detail.result)}>{resultText()[detail.result] ?? detail.result}</Tag></Descriptions.Item>
+            <Descriptions.Item label={translate('summary')}>{detail.summary}</Descriptions.Item>
+            <Descriptions.Item label={translate('sourceAddress')}>{detail.source_ip ?? '-'}</Descriptions.Item>
           </Descriptions>
           <pre className="code-block">{JSON.stringify(detail.payload ?? {}, null, 2)}</pre>
         </Space> : null}

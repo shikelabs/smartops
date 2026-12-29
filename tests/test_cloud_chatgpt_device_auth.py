@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -698,7 +699,10 @@ def test_device_auth_migration_preserves_existing_models(tmp_path: Path) -> None
 
 def test_cloud_ui_and_container_restore_device_login_without_persistent_credentials() -> None:
     root = Path(__file__).resolve().parents[1]
-    ui = (root / "cloud/frontend/src/ModelManagement.tsx").read_text()
+    src = root / "cloud/frontend/src"
+    ui = (src / "ModelManagement.tsx").read_text()
+    labels = json.loads((src / "locales/zh-CN/console.json").read_text())
+    ui += "\n".join(labels[key] for key in re.findall(r"translate\('([a-zA-Z0-9_]+)'", ui))
     dockerfile = (root / "cloud/backend/Dockerfile").read_text()
     cloud_composes = [
         (root / "deploy/docker-compose/docker-compose.cloud.yaml").read_text(),

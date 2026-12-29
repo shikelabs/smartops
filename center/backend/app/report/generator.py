@@ -1,12 +1,40 @@
 from __future__ import annotations
 
 from html import escape
-from typing import Any
+from typing import Any, Literal
+
+ReportLocale = Literal["zh-CN", "en-US", "both"]
 
 
-def build_weekly_report_markdown(stats: dict[str, Any]) -> str:
+def build_weekly_report_markdown(stats: dict[str, Any], locale: ReportLocale = "zh-CN") -> str:
+    if locale == "both":
+        return build_weekly_report_markdown(stats) + "\n\n" + build_weekly_report_markdown(stats, "en-US")
+    if locale == "en-US":
+        week = str(stats.get("week_label", "Unknown")).replace(" 至 ", " to ")
+        lines = [
+            "# WardFinch Weekly Operations Report",
+            f"- Reporting period: {week}",
+            f"- Issues found: {stats.get('problems_found', 0)}",
+            f"- Issues resolved: {stats.get('problems_handled', 0)}",
+            f"- Manual operations: {stats.get('manual_operations_count', 0)}",
+            "",
+            "## Manual activity",
+        ]
+        for item in stats.get("manual_operations") or []:
+            actor = item.get("actor_name")
+            if not actor or actor == "未知用户":
+                actor = "Unknown user"
+            # Keep the recorded description intact even when the surrounding labels change.
+            description = item.get("summary") or item.get("action") or "Operation"
+            lines.append(f"- {item.get('created_at', '-')} · {actor}: {description} ({item.get('result') or 'recorded'})")
+        if not stats.get("manual_operations"):
+            lines.append("- No manual activity recorded this week.")
+        if not stats.get("has_data"):
+            lines.extend(["", "No issues found or resolved and no manual activity recorded."])
+        return "\n".join(lines)
+
     lines = [
-        "# SmartOps 运维周报",
+        "# 玄雀 WardFinch 运维周报",
         f"- 统计周期：{stats.get('week_label', '未知')}",
         f"- 系统发现问题：{stats.get('problems_found', 0)} 个",
         f"- 处理问题：{stats.get('problems_handled', 0)} 个",
@@ -27,8 +55,9 @@ def build_weekly_report_markdown(stats: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def render_safe_report_html(markdown: str) -> str:
-    parts = ["<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"></head><body>"]
+def render_safe_report_html(markdown: str, locale: ReportLocale = "zh-CN") -> str:
+    lang = "en-US" if locale == "en-US" else "zh-CN"
+    parts = [f'<!doctype html><html lang="{lang}"><head><meta charset="utf-8"></head><body>']
     in_list = False
     for raw_line in markdown.splitlines():
         line = raw_line.strip()

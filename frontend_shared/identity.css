@@ -1,0 +1,142 @@
+:root {
+  --wf-mint: #70e1c1;
+  --wf-ink: #092333;
+  --wf-hover: #94efd4;
+}
+
+/* Keep the foreground dark on a filled mint button in both Ant Design themes. */
+.ant-btn.ant-btn-primary:not(.ant-btn-dangerous, .ant-btn-background-ghost, :disabled) {
+  background: var(--wf-mint);
+  color: var(--wf-ink);
+  text-shadow: none;
+}
+.ant-btn.ant-btn-primary:not(.ant-btn-dangerous, .ant-btn-background-ghost, :disabled):hover {
+  background: var(--wf-hover);
+  color: var(--wf-ink);
+}
+
+.language-switch {
+  appearance: auto;
+  font: inherit;
+  color: #e2eef6;
+  background: #101f31;
+  border: 1px solid #415464;
+  border-radius: 6px;
+  padding: 5px 8px;
+  cursor: pointer;
+}
+.language-switch:focus-visible,
+.auth-shell :is(summary, button, input):focus-visible {
+  outline: 2px solid var(--wf-mint);
+  outline-offset: 3px;
+}
+
+.auth-shell {
+  min-height: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 910px);
+  place-content: center;
+  padding: clamp(14px, 4vw, 48px);
+  box-sizing: border-box;
+  background: #0b161b;
+  color: #edf8f6;
+}
+.auth-panel {
+  display: grid;
+  grid-template-columns: 1fr 1.1fr;
+  border: 1px solid #31464c;
+  border-radius: 18px;
+  overflow: hidden;
+  background: #122227;
+  box-shadow: 0 22px 80px #02090a4a;
+}
+.auth-cover {
+  padding: clamp(32px, 4vw, 48px);
+  background:
+    url('./wardfinch-landscape.svg') right bottom / auto 42% no-repeat,
+    linear-gradient(155deg, #142c32, #19443c);
+  min-height: 435px;
+  box-sizing: border-box;
+}
+.auth-brand, .auth-loading {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  font-size: 19px;
+  letter-spacing: -.02em;
+}
+.auth-loading { justify-content: center; }
+.auth-loading .ant-typography { color: #deeee9; }
+.auth-brand .brand-mark { width: 41px; height: 41px; }
+.auth-brand strong { font-weight: 660; }
+.auth-brand small {
+  display: block;
+  color: #b4cdcc;
+  font-size: 13px;
+  margin-top: 3px;
+  letter-spacing: 0;
+}
+.auth-cover p {
+  font-size: clamp(26px, 3.1vw, 34px);
+  line-height: 1.28;
+  letter-spacing: -.022em;
+  font-weight: 590;
+  text-wrap: balance;
+  max-width: 17ch;
+  margin: 58px 0 116px;
+}
+.auth-content {
+  padding: 32px clamp(32px, 4vw, 52px) 40px;
+  min-width: 0;
+}
+.auth-locale { display: flex; justify-content: flex-end; }
+.auth-heading { margin: 20px 0 24px; }
+.auth-heading h1.ant-typography {
+  color: #f0faf8;
+  font-size: 26px;
+  margin: 0 0 6px;
+}
+.auth-heading .ant-typography-secondary, .auth-help { color: #b1c8cb; }
+.auth-panel .ant-alert { margin-bottom: 18px; }
+.auth-panel .ant-form-item { margin-bottom: 20px; }
+.auth-panel .ant-form-item-label > label { font-weight: 550; color: #e2f2ef; }
+.auth-panel .ant-input-outlined {
+  background: #0f1d22;
+  border-color: #476065;
+}
+.auth-panel .ant-input::placeholder { color: #8fa6ab; }
+.auth-panel .ant-input-password-icon { color: #a4bec3; }
+.auth-panel .ant-btn-primary {
+  margin-top: 4px;
+  font-size: 15px;
+  height: 44px;
+  font-weight: 640;
+}
+.auth-help { margin-top: 20px; font-size: 13px; line-height: 1.7; }
+.auth-help summary { width: fit-content; cursor: pointer; }
+.auth-help summary:hover { color: var(--wf-mint); }
+.auth-help p { margin: 8px 0 0; overflow-wrap: anywhere; }
+
+@media (max-width: 780px) {
+  .auth-shell { grid-template-columns: minmax(0, 460px); }
+  .auth-panel { grid-template-columns: minmax(0, 1fr); }
+  .auth-cover {
+    min-height: 0;
+    padding: 24px;
+    background:
+      linear-gradient(90deg, #142c32 0%, #163737 53%, transparent 77%),
+      url('./wardfinch-landscape.svg') right bottom / 49% auto no-repeat,
+      #19443c;
+  }
+  .auth-cover p { display: none; }
+  .auth-brand { font-size: 17px; gap: 9px; }
+  .auth-brand .brand-mark { height: 36px; width: 36px; }
+  .auth-content { padding: 18px 24px 24px; }
+  .auth-heading { margin: 14px 0 18px; }
+  .auth-heading h1.ant-typography { font-size: 23px; }
+}
+
+@media (max-width: 360px) {
+  .auth-cover { padding-inline: 18px; }
+  .auth-content { padding: 15px 18px 20px; }
+}

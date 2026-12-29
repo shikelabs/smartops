@@ -11,7 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from center.backend.app.models import Incident, SystemAuditLog, WeeklyReport
-from center.backend.app.report.generator import build_weekly_report_markdown, render_safe_report_html
+from center.backend.app.report.generator import ReportLocale, build_weekly_report_markdown, render_safe_report_html
 from center.backend.app.services.audit import record_audit
 from center.backend.app.services.smtp_notifications import enqueue_policy_email
 
@@ -68,12 +68,18 @@ class WeeklyReportRepository:
             result="success",
             summary=f"生成周报：{local_start.date().isoformat()} 至 {local_end.date().isoformat()}",
         )
+        def english_email() -> tuple[str, str, str]:
+            period = stats["week_label"].replace(" 至 ", " to ")
+            content = build_weekly_report_markdown(stats, "en-US")
+            return f"WardFinch Weekly Operations Report · {period}", content, render_safe_report_html(content, "en-US")
+
         enqueue_policy_email(
             self.session,
             "weekly_report",
-            f"SmartOps 运维周报：{stats['week_label']}",
+            f"玄雀 WardFinch 运维周报：{stats['week_label']}",
             markdown,
             body_html=report.content_html,
+            english=english_email,
             idempotency_key=f"weekly_report:{report.report_id}",
         )
         self.session.commit()
@@ -169,15 +175,21 @@ def generate_scheduled_weekly_report(
     return report
 
 
-def weekly_report_to_dict(report: WeeklyReport) -> dict[str, Any]:
+def weekly_report_to_dict(report: WeeklyReport, locale: ReportLocale = "zh-CN") -> dict[str, Any]:
+    # Historical reports without structured statistics cannot be reconstructed.
+    markdown = report.content_markdown
+    html = report.content_html
+    if locale != "zh-CN" and report.stats and "week_label" in report.stats:
+        markdown = build_weekly_report_markdown(report.stats, locale)
+        html = render_safe_report_html(markdown, locale)
     week_end = report.week_end or (report.week_start + timedelta(days=6, hours=23, minutes=59, seconds=59, microseconds=999999))
     return {
         "report_id": report.report_id,
         "week_start": report.week_start.isoformat(),
         "week_end": week_end.isoformat(),
         "health_score": report.health_score,
-        "content_markdown": report.content_markdown,
-        "content_html": report.content_html or render_safe_report_html(report.content_markdown),
+        "content_markdown": markdown,
+        "content_html": html or render_safe_report_html(markdown),
         "stats": report.stats or {},
         "generation_status": report.generation_status or "completed",
         "generation_source": report.generation_source or "legacy",

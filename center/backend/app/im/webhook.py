@@ -18,8 +18,9 @@ class IMWebhookError(Exception):
     pass
 
 
-def build_approval_message(title: str, approval_url: str, risk_level: str) -> dict[str, str]:
+def build_approval_message(title: str, approval_url: str, risk_level: str, *, locale: str = "zh-CN") -> dict[str, str]:
     return {
+        **({"locale": locale} if locale == "en-US" else {}),
         "title": title,
         "risk_level": risk_level,
         "approval_url": approval_url,
@@ -62,11 +63,15 @@ def build_webhook_delivery(
 
 
 def build_webhook_payload(channel_type: str, message: dict[str, str]) -> dict[str, Any]:
+    english = message.get("locale") == "en-US"
+    is_incident = "delivery_id" in message
+    link_label = "Details" if is_incident else "Approval"
+    zh_link_label = "事件详情" if is_incident else "审批链接"
     text = "\n".join(
         [
             message["title"],
-            f"风险等级：{message['risk_level']}",
-            f"审批链接：{message['approval_url']}",
+            f"Risk level: {message['risk_level']}" if english else f"风险等级：{message['risk_level']}",
+            f"{link_label}: {message['approval_url']}" if english else f"{zh_link_label}：{message['approval_url']}",
         ]
     )
     if channel_type == "feishu":

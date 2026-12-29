@@ -139,6 +139,8 @@ def test_brief_distinguishes_approval_and_uncertainty_without_exposing_internals
     brief = result.json()
     assert brief["open_incidents"] == 2
     assert brief["priority"]["title"] == "current"
+    assert brief["priority"]["incident_id"] == "current"
+    assert brief["priority"]["evidence_revision"] == 1
     assert brief["pending_approvals"] == brief["uncertain_actions"] == 1
 
 
@@ -231,3 +233,43 @@ def test_brief_tracks_real_scheduler_dispatch_without_starting_another_run(cente
     assert brief["coverage"]["incomplete"] == 1
     assert brief["coverage"]["completed"] == 0
     assert brief["activity"][0]["status"] == "missing_logs"
+
+
+def test_manual_inspection_feedback_is_independent_of_scheduled_coverage_and_log_gaps(center, tmp_path):
+    from center.backend.app.collector.runner import CommandOutput, FileRawLogStore
+    from center.backend.app.services.collection_jobs import CollectionRunRepository
+    from center.backend.app.worker.collection import run_collection_job_worker
+
+    client, session = center
+    job = CollectionJob(job_id="first", name="private-job", asset_ids=["asset"], template_id="linux_basic_collect",
+                        schedule="0 * * * *", next_run_at=datetime.now(timezone.utc) + timedelta(hours=1))
+    session.add_all([job, Asset(asset_id="asset", hostname="local", ip="192.0.2.7", asset_type="host_linux")])
+    session.commit()
+
+    def latest():
+        response = client.get("/api/dashboard/brief")
+        assert response.status_code == 200
+        for private in ("private-job", "192.0.2", "private-log", "SMARTOPS_NO_LOG_SOURCE"):
+            assert private not in response.text
+        data = response.json()
+        assert data["coverage"]["waiting"] == 1 and data["coverage"]["completed"] == 0
+        assert data["activity"] == []
+        return data["last_manual"]
+
+    assert latest() is None
+    runs = CollectionRunRepository(session)
+    for missing in (False, True):
+        run = runs.create_queued(job_id=job.job_id, trigger_source="manual")
+        assert latest()["status"] == "queued"
+
+        def collect(asset_id, command, timeout):
+            if missing and "auth.log" in command:
+                return CommandOutput("SMARTOPS_NO_LOG_SOURCE: private-log", "", 0)
+            return CommandOutput("private-log", "", 0)
+
+        run_collection_job_worker(session, run.run_id, FileRawLogStore(root=tmp_path), collect)
+        report = latest()
+        assert report.keys() == {"status", "at", "successful", "total"}
+        assert report["status"] == ("missing_logs" if missing else "success")
+        assert report["successful"] == report["total"] == 1
+        assert datetime.fromisoformat(report["at"]).tzinfo is not None

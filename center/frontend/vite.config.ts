@@ -13,6 +13,7 @@ export default defineConfig({
     },
   },
   server: {
+    fs: { allow: ['.', '../../frontend_shared'] },
     port: 3000,
     proxy: {
       '/api': 'http://localhost:8000',

@@ -1,3 +1,4 @@
+import { translate } from './i18n';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Alert,
@@ -77,11 +78,11 @@ type Route = {
 
 type ModelValues = { provider_name: string; auth_type: 'api_key' | 'chatgpt_device_code'; endpoint?: string; api_key?: string; upstream_model_id: string; reasoning_effort?: string; service_tier?: string; display_name: string; capabilities: string[]; enabled: boolean; is_global_default?: boolean };
 
-const capabilityOptions = [
-  { value: 'analysis', label: '分析' },
-  { value: 'incident_triage', label: '事件分诊' },
-  { value: 'reporting', label: '报告' },
-];
+const capabilityOptions = () => ([
+  { value: 'analysis', label: translate('analysis') },
+  { value: 'incident_triage', label: translate('incidentTriage') },
+  { value: 'reporting', label: translate('report') },
+]);
 
 export function ModelManagement() {
   const [models, setModels] = useState<Model[]>([]);
@@ -130,7 +131,7 @@ export function ModelManagement() {
     setCodexModelsLoading(true);
     apiJson<{ items: CodexModelOption[] }>('/api/cloud/ai/chatgpt/models')
       .then((result) => { if (!cancelled) setCodexModels(result.items); })
-      .catch((reason) => { if (!cancelled) setError(`获取 ChatGPT 模型目录失败：${errorMessage(reason)}`); })
+      .catch((reason) => { if (!cancelled) setError(translate('couldNotLoadTheChatgptModelCatalog', { v0: errorMessage(reason) })); })
       .finally(() => { if (!cancelled) setCodexModelsLoading(false); });
     return () => { cancelled = true; };
   }, [chatgptAuth?.status]);
@@ -142,7 +143,7 @@ export function ModelManagement() {
         setChatgptAuth(next);
         if (next.status === 'authenticated') {
           setDeviceChallenge(null);
-          setNotice('ChatGPT 网页验证登录已完成');
+          setNotice(translate('chatgptSignInCompleted'));
         }
       } catch (reason) {
         setError(errorMessage(reason));
@@ -216,7 +217,7 @@ export function ModelManagement() {
       delete payload.api_key;
     }
     if (!payload.api_key) delete payload.api_key;
-    const saved = await mutate(isCreate ? '模型已创建' : '模型已更新', () => (
+    const saved = await mutate(isCreate ? translate('modelCreated') : translate('modelUpdated'), () => (
       isCreate
         ? apiJson('/api/cloud/ai/models', jsonRequest('POST', payload))
         : apiJson(`/api/cloud/ai/models/${(modelDrawer as Model).model_id}`, jsonRequest('PATCH', payload))
@@ -240,7 +241,7 @@ export function ModelManagement() {
   }
 
   async function logoutDeviceLogin() {
-    await mutate('ChatGPT 网页验证登录已退出', async () => {
+    await mutate(translate('signedOutOfChatgpt'), async () => {
       const next = await apiJson<ChatGPTAuthStatus>('/api/cloud/ai/chatgpt/logout', { method: 'POST' });
       setChatgptAuth(next);
       setDeviceChallenge(null);
@@ -249,12 +250,12 @@ export function ModelManagement() {
 
   function confirmDelete(id: string, name: string) {
     Modal.confirm({
-      title: '删除模型',
-      content: `将删除“${name}”。有关联模型路由、许可证授权或默认配置时，系统会拒绝删除。`,
-      okText: '删除',
+      title: translate('deleteModel'),
+      content: translate('deleteModelsReferencedByRoutesLicenseGrants', { v0: name }),
+      okText: translate('delete'),
       okButtonProps: { danger: true },
-      cancelText: '取消',
-      onOk: () => mutate('模型已删除', () => apiJson(`/api/cloud/ai/models/${id}`, { method: 'DELETE' })),
+      cancelText: translate('cancel'),
+      onOk: () => mutate(translate('modelDeleted'), () => apiJson(`/api/cloud/ai/models/${id}`, { method: 'DELETE' })),
     });
   }
 
@@ -262,7 +263,7 @@ export function ModelManagement() {
     setTestingModelId(model.model_id);
     try {
       await mutate(
-        '模型连通性测试已完成',
+        translate('modelConnectionTestCompleted'),
         () => apiJson(`/api/cloud/ai/models/${model.model_id}/test`, { method: 'POST' }),
         { refreshOnFailure: true },
       );
@@ -273,12 +274,12 @@ export function ModelManagement() {
 
   return (
     <div className="model-management">
-      {error ? <Alert className="top-alert" type="warning" showIcon closable message="模型管理提示" description={error} onClose={() => setError(null)} /> : null}
+      {error ? <Alert className="top-alert" type="warning" showIcon closable message={translate('modelManagementNotice')} description={error} onClose={() => setError(null)} /> : null}
       {notice ? <Alert className="top-alert" type="success" showIcon closable message={notice} onClose={() => setNotice(null)} /> : null}
       <div className="model-page-actions">
         <Space wrap>
-          <Button icon={<RefreshCcw size={16} />} loading={loading} onClick={() => void refresh()}>刷新</Button>
-          <Button type="primary" icon={<Plus size={16} />} onClick={() => openModel('create')}>新建模型</Button>
+          <Button icon={<RefreshCcw size={16} />} loading={loading} onClick={() => void refresh()}>{translate('refresh')}</Button>
+          <Button type="primary" icon={<Plus size={16} />} onClick={() => openModel('create')}>{translate('newModel')}</Button>
         </Space>
       </div>
 
@@ -287,24 +288,24 @@ export function ModelManagement() {
           className="top-alert"
           type="warning"
           showIcon
-          message="测试兼容模式"
-          description="该登录仅供测试 Cloud 托管分析链路；正式环境请使用 API Key Responses 中转。此模式不会把网页登录凭据下发到本地中心。"
+          message={translate('compatibilityTesting')}
+          description={translate('useThisSignInOnlyForManaged')}
         />
-        <Card title="ChatGPT 网页验证（设备码）" size="small" extra={<ChatGPTAuthTag status={chatgptAuth?.status} />}>
+        <Card title={translate('chatgptSignInDeviceCode')} size="small" extra={<ChatGPTAuthTag status={chatgptAuth?.status} />}>
           <Typography.Paragraph type="secondary">
-            登录后，Cloud 通过 Codex App Server 使用 ChatGPT 订阅模型；本地管理中心仍调用原有 Cloud 托管 AI 接口。认证凭据仅保存在 Cloud 容器的临时目录，容器重启后需重新登录。
+            {translate('cloudUsesTheCodexAppServerTo')}
           </Typography.Paragraph>
           {deviceChallenge?.verification_url && deviceChallenge.user_code ? (
             <Alert
               type="info"
               showIcon
-              message="请在浏览器完成验证"
+              message={translate('completeVerificationInYourBrowser')}
               description={(
                 <Space direction="vertical">
-                  <Typography.Text>验证码：<Typography.Text code copyable>{deviceChallenge.user_code}</Typography.Text></Typography.Text>
+                  <Typography.Text>{translate('verificationCode')}<Typography.Text code copyable>{deviceChallenge.user_code}</Typography.Text></Typography.Text>
                   <Space wrap>
-                    <Button icon={<ExternalLink size={16} />} onClick={() => window.open(deviceChallenge.verification_url, '_blank', 'noopener,noreferrer')}>打开验证页面</Button>
-                    <Button icon={<Copy size={16} />} onClick={() => void navigator.clipboard.writeText(deviceChallenge.user_code ?? '')}>复制验证码</Button>
+                    <Button icon={<ExternalLink size={16} />} onClick={() => window.open(deviceChallenge.verification_url, '_blank', 'noopener,noreferrer')}>{translate('openVerificationPage')}</Button>
+                    <Button icon={<Copy size={16} />} onClick={() => void navigator.clipboard.writeText(deviceChallenge.user_code ?? '')}>{translate('copyVerificationCode')}</Button>
                   </Space>
                 </Space>
               )}
@@ -312,40 +313,40 @@ export function ModelManagement() {
           ) : null}
           <Space wrap style={{ marginTop: deviceChallenge ? 12 : 0 }}>
             {chatgptAuth?.status === 'authenticated'
-              ? <Button danger icon={<LogOut size={16} />} loading={working} onClick={() => void logoutDeviceLogin()}>退出 ChatGPT 登录</Button>
-              : <Button type="primary" icon={<LogIn size={16} />} loading={working} disabled={chatgptAuth?.runtime_available === false} onClick={() => void startDeviceLogin()}>开始网页验证登录</Button>}
-            {chatgptAuth?.plan_type ? <Typography.Text type="secondary">订阅类型：{chatgptAuth.plan_type}</Typography.Text> : null}
+              ? <Button danger icon={<LogOut size={16} />} loading={working} onClick={() => void logoutDeviceLogin()}>{translate('signOutOfChatgpt')}</Button>
+              : <Button type="primary" icon={<LogIn size={16} />} loading={working} disabled={chatgptAuth?.runtime_available === false} onClick={() => void startDeviceLogin()}>{translate('startBrowserSignIn')}</Button>}
+            {chatgptAuth?.plan_type ? <Typography.Text type="secondary">{translate('subscription')}{chatgptAuth.plan_type}</Typography.Text> : null}
           </Space>
         </Card>
       </section>
 
       <section className="model-panel">
-        <Card title="托管模型" size="small" loading={loading} extra={<Typography.Text type="secondary">支持 API Key 与 ChatGPT 网页验证</Typography.Text>}>
+        <Card title={translate('managedModel')} size="small" loading={loading} extra={<Typography.Text type="secondary">{translate('apiKeyAndChatgptSignInSupported')}</Typography.Text>}>
           <Table
             rowKey="model_id"
             size="small"
             pagination={false}
             scroll={{ x: 1360 }}
             dataSource={models}
-            locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无托管模型" /> }}
+            locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={translate('noManagedModels')} /> }}
             columns={[
-              { title: '显示名称', dataIndex: 'display_name', width: 145 },
-              { title: '供应商', dataIndex: 'provider_name', width: 130 },
-              { title: '认证方式', width: 170, render: (_, row: Model) => row.auth_type === 'chatgpt_device_code' ? 'ChatGPT 网页验证' : 'API Key' },
-              { title: '接口地址', dataIndex: 'endpoint', width: 190, ellipsis: true, render: (value: string, row: Model) => row.auth_type === 'chatgpt_device_code' ? '-' : value },
-              { title: '上游模型 ID', dataIndex: 'upstream_model_id', width: 170, ellipsis: true },
-              { title: '推理强度', width: 112, render: (_, row: Model) => row.auth_type === 'chatgpt_device_code' ? reasoningEffortLabel(row.reasoning_effort) : '-' },
-              { title: '速度档位', width: 112, render: (_, row: Model) => row.auth_type === 'chatgpt_device_code' ? serviceTierLabel(row.service_tier) : '-' },
-              { title: '能力', width: 190, render: (_, row: Model) => <Space size={4} wrap>{row.capabilities.length ? row.capabilities.map((capability) => <Tag key={capability}>{capabilityLabel(capability)}</Tag>) : '-'}</Space> },
-              { title: '状态', width: 154, render: (_, row: Model) => <Space size={4} wrap><Tag color={row.enabled ? 'green' : 'default'}>{row.enabled ? '启用' : '停用'}</Tag>{row.is_global_default ? <Tag color="gold">全局默认</Tag> : null}</Space> },
-              { title: '健康', width: 186, render: (_, row: Model) => <HealthSummary status={row.last_test_status} latency={row.last_test_latency_ms} errorCategory={row.last_test_error_category} /> },
+              { title: translate('displayName'), dataIndex: 'display_name', width: 145 },
+              { title: translate('providerLabel'), dataIndex: 'provider_name', width: 130 },
+              { title: translate('authentication'), width: 170, render: (_, row: Model) => row.auth_type === 'chatgpt_device_code' ? translate('chatgptSignIn') : 'API Key' },
+              { title: translate('endpoint'), dataIndex: 'endpoint', width: 190, ellipsis: true, render: (value: string, row: Model) => row.auth_type === 'chatgpt_device_code' ? '-' : value },
+              { title: translate('providerModelId'), dataIndex: 'upstream_model_id', width: 170, ellipsis: true },
+              { title: translate('reasoningEffort'), width: 112, render: (_, row: Model) => row.auth_type === 'chatgpt_device_code' ? reasoningEffortLabel(row.reasoning_effort) : '-' },
+              { title: translate('speedTier'), width: 112, render: (_, row: Model) => row.auth_type === 'chatgpt_device_code' ? serviceTierLabel(row.service_tier) : '-' },
+              { title: translate('capabilities'), width: 190, render: (_, row: Model) => <Space size={4} wrap>{row.capabilities.length ? row.capabilities.map((capability) => <Tag key={capability}>{capabilityLabel(capability)}</Tag>) : '-'}</Space> },
+              { title: translate('status'), width: 154, render: (_, row: Model) => <Space size={4} wrap><Tag color={row.enabled ? 'green' : 'default'}>{row.enabled ? translate('enabled') : translate('disable')}</Tag>{row.is_global_default ? <Tag color="gold">{translate('globalDefault')}</Tag> : null}</Space> },
+              { title: translate('healthy'), width: 186, render: (_, row: Model) => <HealthSummary status={row.last_test_status} latency={row.last_test_latency_ms} errorCategory={row.last_test_error_category} /> },
               {
-                title: '操作', fixed: 'right', width: 142,
+                title: translate('actions'), fixed: 'right', width: 142,
                 render: (_, row: Model) => (
                   <Space size={2}>
-                    <Tooltip title="测试模型连通性"><Button aria-label="测试模型连通性" size="small" type="text" icon={<ShieldCheck size={16} />} loading={testingModelId === row.model_id} disabled={!row.enabled || (working && testingModelId !== row.model_id)} onClick={() => void testModel(row)} /></Tooltip>
-                    <Tooltip title="编辑模型"><Button aria-label="编辑模型" size="small" type="text" icon={<Pencil size={16} />} onClick={() => openModel(row)} /></Tooltip>
-                    <Tooltip title="删除模型"><Button aria-label="删除模型" size="small" type="text" danger icon={<Trash2 size={16} />} onClick={() => confirmDelete(row.model_id, row.display_name)} /></Tooltip>
+                    <Tooltip title={translate('testModelConnection')}><Button aria-label={translate('testModelConnection')} size="small" type="text" icon={<ShieldCheck size={16} />} loading={testingModelId === row.model_id} disabled={!row.enabled || (working && testingModelId !== row.model_id)} onClick={() => void testModel(row)} /></Tooltip>
+                    <Tooltip title={translate('editModel')}><Button aria-label={translate('editModel')} size="small" type="text" icon={<Pencil size={16} />} onClick={() => openModel(row)} /></Tooltip>
+                    <Tooltip title={translate('deleteModel')}><Button aria-label={translate('deleteModel')} size="small" type="text" danger icon={<Trash2 size={16} />} onClick={() => confirmDelete(row.model_id, row.display_name)} /></Tooltip>
                   </Space>
                 ),
               },
@@ -355,59 +356,59 @@ export function ModelManagement() {
       </section>
 
       <Drawer
-        title={modelDrawer === 'create' ? '新建托管模型' : '编辑托管模型'}
+        title={modelDrawer === 'create' ? translate('newManagedModel') : translate('editManagedModel')}
         width={460}
         open={Boolean(modelDrawer)}
         onClose={() => setModelDrawer(null)}
-        extra={<Button type="primary" loading={working} onClick={() => modelForm.submit()}>保存</Button>}
+        extra={<Button type="primary" loading={working} onClick={() => modelForm.submit()}>{translate('save')}</Button>}
       >
         <Form form={modelForm} layout="vertical" preserve={false} onFinish={(values) => void saveModel(values)}>
-          <Form.Item name="auth_type" label="认证方式" rules={[{ required: true }]}>
+          <Form.Item name="auth_type" label={translate('authentication')} rules={[{ required: true }]}>
             <Select
               disabled={modelDrawer !== 'create'}
               options={[
                 { value: 'api_key', label: 'API Key' },
-                { value: 'chatgpt_device_code', label: 'ChatGPT 网页验证（设备码）' },
+                { value: 'chatgpt_device_code', label: translate('chatgptSignInDeviceCode') },
               ]}
             />
           </Form.Item>
-          <Form.Item name="provider_name" label="模型供应商" rules={[{ required: true, message: '请输入模型供应商名称' }]}><Input placeholder="例如 OpenAI 兼容网关" /></Form.Item>
+          <Form.Item name="provider_name" label={translate('modelProvider')} rules={[{ required: true, message: translate('enterAProviderName') }]}><Input placeholder={translate('exampleOpenaiCompatibleGateway')} /></Form.Item>
           {authType === 'api_key' ? <>
-            <Form.Item name="endpoint" label="接口基础地址" rules={[{ required: true, type: 'url', message: '请输入有效的 HTTP(S) 地址' }]}><Input placeholder="https://api.example.com/v1" /></Form.Item>
-            <Form.Item name="api_key" label={modelDrawer === 'create' ? 'API Key' : '轮换 API Key'} rules={modelDrawer === 'create' ? [{ required: true, message: '请输入 API Key' }] : undefined} extra={modelDrawer === 'create' ? '密钥只加密保存在该模型配置中。' : '留空保留当前密钥；输入新值后立即轮换。'}><Input.Password autoComplete="new-password" prefix={<KeyRound size={16} />} /></Form.Item>
-            <Form.Item name="upstream_model_id" label="上游模型 ID" rules={[{ required: true, message: '请输入上游模型 ID' }]}><Input placeholder="例如 gpt-4.1-mini" /></Form.Item>
+            <Form.Item name="endpoint" label={translate('baseUrl')} rules={[{ required: true, type: 'url', message: translate('enterAValidHttpOrHttpsUrl') }]}><Input placeholder="https://api.example.com/v1" /></Form.Item>
+            <Form.Item name="api_key" label={modelDrawer === 'create' ? 'API Key' : translate('rotateApiKey')} rules={modelDrawer === 'create' ? [{ required: true, message: translate('enterTheApiKey') }] : undefined} extra={modelDrawer === 'create' ? translate('theKeyIsEncryptedAndStoredOnly') : translate('leaveBlankToKeepTheCurrentKey')}><Input.Password autoComplete="new-password" prefix={<KeyRound size={16} />} /></Form.Item>
+            <Form.Item name="upstream_model_id" label={translate('providerModelId')} rules={[{ required: true, message: translate('enterTheProviderModelId') }]}><Input placeholder={translate('exampleGpt41Mini')} /></Form.Item>
           </> : <>
-            <Alert type="info" showIcon message="该模型使用上方 ChatGPT 网页验证会话，不需要接口地址或 API Key。" style={{ marginBottom: 16 }} />
-            <Form.Item name="upstream_model_id" label="上游模型 ID" rules={[{ required: true, message: '请选择上游模型' }]} extra={chatgptAuth?.status === 'authenticated' ? '模型目录由当前 ChatGPT 登录会话直接返回。' : '请先完成上方 ChatGPT 网页验证登录。'}>
+            <Alert type="info" showIcon message={translate('thisModelUsesTheChatgptSessionAbove')} style={{ marginBottom: 16 }} />
+            <Form.Item name="upstream_model_id" label={translate('providerModelId')} rules={[{ required: true, message: translate('selectAProviderModel') }]} extra={chatgptAuth?.status === 'authenticated' ? translate('theCurrentChatgptSessionSuppliesTheModel') : translate('completeChatgptSignInAboveFirst')}>
               <Select
                 showSearch
                 optionFilterProp="label"
                 loading={codexModelsLoading}
                 disabled={chatgptAuth?.status !== 'authenticated'}
-                placeholder="选择当前账号可用的模型"
+                placeholder={translate('selectAModelAvailableToThisAccount')}
                 options={codexModelSelectOptions(codexModels, modelDrawer)}
                 onChange={selectCodexModel}
               />
             </Form.Item>
-            <Form.Item name="reasoning_effort" label="推理强度" extra="控制模型思考深度；这不是实测响应速度。">
+            <Form.Item name="reasoning_effort" label={translate('reasoningEffort')} extra={translate('controlsReasoningDepthActualResponseTimeMay')}>
               <Select
                 allowClear
-                placeholder={selectedCodexModel?.default_reasoning_effort ? `使用模型默认值（${reasoningEffortLabel(selectedCodexModel.default_reasoning_effort)}）` : '使用模型默认值'}
+                placeholder={selectedCodexModel?.default_reasoning_effort ? translate('useModelDefault', { v0: reasoningEffortLabel(selectedCodexModel.default_reasoning_effort) }) : translate('useModelDefaultLabel')}
                 options={reasoningEffortOptions(selectedCodexModel, modelDrawer)}
               />
             </Form.Item>
-            <Form.Item name="service_tier" label="服务速度档位" extra="由当前模型目录提供；留空使用服务默认档位。">
+            <Form.Item name="service_tier" label={translate('serviceSpeedTier')} extra={translate('optionsComeFromTheCurrentCatalogLeave')}>
               <Select
                 allowClear
-                placeholder={selectedCodexModel?.default_service_tier ? `使用服务默认值（${serviceTierLabel(selectedCodexModel.default_service_tier)}）` : '使用服务默认值'}
+                placeholder={selectedCodexModel?.default_service_tier ? translate('useServiceDefault', { v0: serviceTierLabel(selectedCodexModel.default_service_tier) }) : translate('useServiceDefaultLabel')}
                 options={serviceTierOptions(selectedCodexModel, modelDrawer)}
               />
             </Form.Item>
           </>}
-          <Form.Item name="display_name" label="客户显示名称" rules={[{ required: true, message: '请输入客户显示名称' }]}><Input placeholder="例如 事件分析模型" /></Form.Item>
-          <Form.Item name="capabilities" label="能力"><Checkbox.Group options={capabilityOptions} /></Form.Item>
-          <Form.Item name="enabled" label="启用状态" valuePropName="checked"><Switch checkedChildren="启用" unCheckedChildren="停用" /></Form.Item>
-          {modelDrawer !== 'create' ? <Form.Item name="is_global_default" label="全局默认" valuePropName="checked" extra="仅通过健康测试的启用模型可设为全局默认。"><Switch checkedChildren="默认" unCheckedChildren="非默认" /></Form.Item> : null}
+          <Form.Item name="display_name" label={translate('customerFacingName')} rules={[{ required: true, message: translate('enterACustomerFacingName') }]}><Input placeholder={translate('exampleIncidentAnalysisModel')} /></Form.Item>
+          <Form.Item name="capabilities" label={translate('capabilities')}><Checkbox.Group options={capabilityOptions()} /></Form.Item>
+          <Form.Item name="enabled" label={translate('accessStatus')} valuePropName="checked"><Switch checkedChildren={translate('enabled')} unCheckedChildren={translate('disable')} /></Form.Item>
+          {modelDrawer !== 'create' ? <Form.Item name="is_global_default" label={translate('globalDefault')} valuePropName="checked" extra={translate('onlyEnabledModelsThatPassedTheHealth')}><Switch checkedChildren={translate('default')} unCheckedChildren={translate('nonDefault')} /></Form.Item> : null}
         </Form>
       </Drawer>
     </div>
@@ -459,18 +460,18 @@ export function LicenseModelAccess({ licenseId }: { licenseId: string }) {
 
   async function save() {
     if (!selectedIds.length) {
-      setError('请至少授权一个模型路由。');
+      setError(translate('grantAccessToAtLeastOneModel'));
       return;
     }
     if (!defaultId) {
-      setError('请从可用模型路由中选择一个默认路由。');
+      setError(translate('selectADefaultFromTheAvailableRoutes'));
       return;
     }
     setSaving(true);
     setError(null);
     try {
       await apiJson(`/api/cloud/licenses/${licenseId}/ai-routes`, jsonRequest('PUT', { route_ids: selectedIds, default_route_id: defaultId }));
-      setNotice('许可证模型路由授权已更新');
+      setNotice(translate('licenseModelAccessUpdated'));
       await refresh();
     } catch (reason) {
       setError(errorMessage(reason));
@@ -481,83 +482,83 @@ export function LicenseModelAccess({ licenseId }: { licenseId: string }) {
 
   return (
     <div className="license-model-access">
-      {error ? <Alert className="top-alert" type="warning" showIcon closable message="模型路由授权提示" description={error} onClose={() => setError(null)} /> : null}
+      {error ? <Alert className="top-alert" type="warning" showIcon closable message={translate('modelAccessNotice')} description={error} onClose={() => setError(null)} /> : null}
       {notice ? <Alert className="top-alert" type="success" showIcon closable message={notice} onClose={() => setNotice(null)} /> : null}
-      <Typography.Paragraph type="secondary">为许可证配置允许使用的模型路由和唯一默认路由。真实模型与上游密钥只在云端模型网关维护。</Typography.Paragraph>
+      <Typography.Paragraph type="secondary">{translate('selectAllowedRoutesAndOneDefaultFor')}</Typography.Paragraph>
       <Select
         mode="multiple"
         allowClear
         loading={loading}
         value={selectedIds}
         onChange={(value) => setSelectedIds(value)}
-        placeholder="选择允许客户使用的模型路由"
+        placeholder={translate('selectPermittedModelRoutes')}
         className="full-width"
         options={routes.map((route) => {
           const assignment = assignedById.get(route.route_id);
           const usable = route.enabled && route.targets.some((target) => target.available);
           return {
             value: route.route_id,
-            label: `${route.name} | ${route.targets.length} 个模型目标${assignment?.is_default ? ' | 当前默认' : ''}`,
+            label: translate('targets', { v0: route.name, v1: route.targets.length, v2: assignment?.is_default ? translate('currentDefault') : '' }),
             disabled: !usable,
-            title: usable ? '可作为默认路由' : '路由没有可用的健康模型',
+            title: usable ? translate('eligibleDefault') : translate('noHealthyModelIsAvailableForThis'),
           };
         })}
       />
       <div className="license-model-summary">
         {selectedRoutes.length ? selectedRoutes.map((route) => (
-          <div className="license-model-row" key={route.route_id}><div><strong>{route.name}</strong><span>{route.targets.length ? route.targets.map((target) => `${target.priority}. ${target.model_name}`).join('，') : '尚未配置模型目标'}</span></div><Tag color={route.enabled && route.targets.some((target) => target.available) ? 'green' : 'default'}>{route.enabled && route.targets.some((target) => target.available) ? '可用' : '不可用'}</Tag></div>
-        )) : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="尚未选择模型路由" />}
+          <div className="license-model-row" key={route.route_id}><div><strong>{route.name}</strong><span>{route.targets.length ? route.targets.map((target) => `${target.priority}. ${target.model_name}`).join('，') : translate('noModelTargetsConfigured')}</span></div><Tag color={route.enabled && route.targets.some((target) => target.available) ? 'green' : 'default'}>{route.enabled && route.targets.some((target) => target.available) ? translate('available') : translate('unavailableLabel')}</Tag></div>
+        )) : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={translate('noModelRouteSelected')} />}
       </div>
-      <Typography.Text className="license-model-label">默认模型路由</Typography.Text>
+      <Typography.Text className="license-model-label">{translate('defaultModelRoute')}</Typography.Text>
       <Select
         value={defaultId}
         onChange={setDefaultId}
         loading={loading}
-        placeholder="选择一个可用的默认模型路由"
+        placeholder={translate('selectAnAvailableDefaultRoute')}
         className="full-width"
         options={usableRoutes.map((route) => ({ value: route.route_id, label: route.name }))}
       />
-      {!canSave ? <Typography.Text type="warning">请选择已启用且包含健康模型的默认路由后保存。</Typography.Text> : null}
-      <div className="license-model-actions"><Button icon={<RefreshCcw size={16} />} onClick={() => void refresh()}>刷新</Button><Button type="primary" loading={saving} disabled={saving || !canSave} onClick={() => void save()}>保存授权</Button></div>
+      {!canSave ? <Typography.Text type="warning">{translate('selectAnEnabledRouteWithAHealthy')}</Typography.Text> : null}
+      <div className="license-model-actions"><Button icon={<RefreshCcw size={16} />} onClick={() => void refresh()}>{translate('refresh')}</Button><Button type="primary" loading={saving} disabled={saving || !canSave} onClick={() => void save()}>{translate('saveAccess')}</Button></div>
     </div>
   );
 }
 
 function HealthSummary({ status, latency, errorCategory }: { status: string | null; latency: number | null; errorCategory: string | null }) {
-  if (status === 'healthy') return <span className="health-summary health-ok"><CheckCircle2 size={15} />正常{latency !== null ? ` ${latency}ms` : ''}</span>;
-  if (status === 'failed') return <span className="health-summary health-failed"><XCircle size={15} />失败：{testErrorLabel(errorCategory)}</span>;
-  return <span className="health-summary health-unknown"><CircleAlert size={15} />未测试</span>;
+  if (status === 'healthy') return <span className="health-summary health-ok"><CheckCircle2 size={15} />{translate('healthyLabel')}{latency !== null ? ` ${latency}ms` : ''}</span>;
+  if (status === 'failed') return <span className="health-summary health-failed"><XCircle size={15} />{translate('failurePrefix')}{testErrorLabel(errorCategory)}</span>;
+  return <span className="health-summary health-unknown"><CircleAlert size={15} />{translate('untested')}</span>;
 }
 
 function testErrorLabel(value: string | null) {
   const labels: Record<string, string> = {
-    codex_protocol_error: 'Codex 协议不兼容',
-    codex_request_failed: 'Codex 运行时请求失败',
-    codex_runtime_error: 'Codex 运行时错误',
-    provider_request_failed: '上游模型请求失败',
+    codex_protocol_error: translate('incompatibleCodexProtocol'),
+    codex_request_failed: translate('codexRuntimeRequestFailed'),
+    codex_runtime_error: translate('codexRuntimeError'),
+    provider_request_failed: translate('providerModelRequestFailed'),
   };
-  return value ? labels[value] ?? '模型调用失败' : '模型调用失败';
+  return value ? labels[value] ?? translate('modelRequestFailed') : translate('modelRequestFailed');
 }
 
 function ChatGPTAuthTag({ status }: { status?: ChatGPTAuthStatus['status'] }) {
-  if (status === 'authenticated') return <Tag color="green">已登录</Tag>;
-  if (status === 'pending') return <Tag color="processing">等待验证</Tag>;
-  if (status === 'failed') return <Tag color="red">验证失败</Tag>;
-  if (status === 'unavailable') return <Tag color="default">运行时不可用</Tag>;
-  return <Tag>未登录</Tag>;
+  if (status === 'authenticated') return <Tag color="green">{translate('signedIn')}</Tag>;
+  if (status === 'pending') return <Tag color="processing">{translate('awaitingVerificationLabel')}</Tag>;
+  if (status === 'failed') return <Tag color="red">{translate('verificationFailed')}</Tag>;
+  if (status === 'unavailable') return <Tag color="default">{translate('runtimeUnavailable')}</Tag>;
+  return <Tag>{translate('signedOut')}</Tag>;
 }
 
 function capabilityLabel(value: string) {
-  return capabilityOptions.find((item) => item.value === value)?.label ?? value;
+  return capabilityOptions().find((item) => item.value === value)?.label ?? value;
 }
 
 function codexModelSelectOptions(models: CodexModelOption[], drawer: Model | 'create' | null) {
   const options = models.map((model) => ({
     value: model.model_id,
-    label: `${model.display_name}（${model.model_id}）${model.is_default ? ' · 默认' : ''}`,
+    label: `${model.display_name}（${model.model_id}）${model.is_default ? translate('defaultLabel') : ''}`,
   }));
   if (drawer && drawer !== 'create' && drawer.auth_type === 'chatgpt_device_code' && !models.some((model) => model.model_id === drawer.upstream_model_id)) {
-    options.unshift({ value: drawer.upstream_model_id, label: `${drawer.display_name}（${drawer.upstream_model_id}） · 当前配置` });
+    options.unshift({ value: drawer.upstream_model_id, label: translate('currentSetting', { v0: drawer.display_name, v1: drawer.upstream_model_id }) });
   }
   return options;
 }
@@ -575,28 +576,28 @@ function serviceTierOptions(model: CodexModelOption | undefined, drawer: Model |
 }
 
 function reasoningEffortLabel(value: string | null) {
-  if (!value) return '模型默认';
+  if (!value) return translate('modelDefault');
   const labels: Record<string, string> = {
-    none: '不启用推理',
-    minimal: '极低',
-    low: '低',
-    medium: '中',
-    high: '高',
-    xhigh: '超高',
-    max: '最大',
-    ultra: '极致',
+    none: translate('reasoningOff'),
+    minimal: translate('minimal'),
+    low: translate('low'),
+    medium: translate('medium'),
+    high: translate('high'),
+    xhigh: translate('veryHigh'),
+    max: translate('maximum'),
+    ultra: translate('extreme'),
   };
   return labels[value] ? `${labels[value]}（${value}）` : value;
 }
 
 function serviceTierLabel(value: string | null) {
-  if (!value) return '服务默认';
+  if (!value) return translate('serviceDefault');
   const labels: Record<string, string> = {
-    default: '标准',
-    standard: '标准',
-    fast: '快速',
-    priority: '优先',
-    flex: '灵活',
+    default: translate('standard'),
+    standard: translate('standard'),
+    fast: translate('fast'),
+    priority: translate('priority'),
+    flex: translate('flex'),
   };
   return labels[value] ? `${labels[value]}（${value}）` : value;
 }
@@ -608,7 +609,7 @@ async function fetchItems<T>(url: string): Promise<T[]> {
 async function apiJson<T = unknown>(url: string, options?: RequestInit): Promise<T> {
   const response = await fetch(url, options);
   if (!response.ok) {
-    let detail = `请求失败：${response.status}`;
+    let detail = translate('requestFailed', { v0: response.status });
     try {
       const body = await response.json() as { detail?: unknown };
       detail = String(body.detail || detail);
@@ -627,5 +628,5 @@ function jsonRequest(method: string, body: unknown): RequestInit {
 }
 
 function errorMessage(reason: unknown) {
-  return reason instanceof Error ? reason.message : '操作失败，请稍后重试。';
+  return reason instanceof Error ? reason.message : translate('operationFailedTryAgainLater');
 }

@@ -26,6 +26,8 @@ from center.backend.app.models import (
     User,
 )
 
+pytestmark = pytest.mark.usefixtures("active_agent_stage")
+
 
 def _seed_approval_assets(session) -> None:
     session.add(
@@ -701,3 +703,16 @@ class TestApprovalObjectRefs:
             result = ApprovalAgent(session).run(task)
             assert result.state == "completed"
             assert result.output_summary["approval_request_id"] is None
+
+
+def test_approval_task_uses_current_stage_even_when_the_session_started_in_active(monkeypatch):
+    engine, factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_MODE", "active")
+    monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE", "diagnosis")
+    with factory() as session:
+        job = _seed_approval_task(session)
+        task = AgentRuntimeRepository(session).claim_task(job.task_id)
+        with pytest.raises(ValueError, match="takeover is disabled"):
+            ApprovalAgent(session).run(task)
+        assert session.scalar(select(ApprovalRequestModel)) is None

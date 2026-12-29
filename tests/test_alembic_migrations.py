@@ -857,3 +857,79 @@ def test_production_sessions_and_background_processes_do_not_initialize_schema()
             assert "initialize_database" not in get_session_source
         else:
             assert "initialize_database" not in source
+
+
+def test_evidence_time_migration_preserves_unknown_times(tmp_path):
+    url = f"sqlite:///{tmp_path / 'evidence.sqlite'}"
+    _upgrade_center_revision(url, "b8e2d4f6a901")
+    engine = create_engine(url)
+    with engine.begin() as conn:
+        conn.execute(text(
+            "INSERT INTO log_events (event_id,asset_id,source_type,timestamp,severity,message,fingerprint) "
+            "VALUES ('e1','a','auth_log','2025-01-01 12:00:00','info','unknown','fp')"
+        ))
+    _upgrade("center", url)
+    with engine.connect() as conn:
+        assert tuple(conn.execute(text("SELECT occurred_at,source_timezone FROM log_events")).one()) == (None, None)
+    assert "ix_log_events_source_occurred" in {row["name"] for row in inspect(engine).get_indexes("log_events")}
+    _downgrade_center_revision(url, "b8e2d4f6a901")
+    with engine.connect() as conn:
+        assert conn.scalar(text("SELECT event_id FROM log_events")) == "e1"
+
+
+def test_delivery_locale_migration_preserves_legacy_channels(tmp_path):
+    url = f"sqlite:///{tmp_path / 'locales.sqlite'}"
+    _upgrade_center_revision(url, "c14e5f9a827d")
+    engine = create_engine(url)
+    with engine.begin() as conn:
+        conn.execute(text(
+            "INSERT INTO im_channels (channel_id, channel_type, webhook_url_encrypted, enabled) "
+            "VALUES ('legacy', 'feishu', 'fixture', true)"
+        ))
+    _upgrade("center", url)
+    with engine.connect() as conn:
+        assert conn.scalar(text("SELECT locale FROM im_channels")) == "zh-CN"
+    _downgrade_center_revision(url, "c14e5f9a827d")
+    with engine.connect() as conn:
+        assert conn.scalar(text("SELECT channel_id FROM im_channels")) == "legacy"
+        assert "locale" not in {c["name"] for c in inspect(conn).get_columns("im_channels")}
+
+
+def test_baseline_migration_does_not_expand_existing_job_scope(tmp_path):
+    url = f"sqlite:///{tmp_path / 'baselines.sqlite'}"
+    _upgrade_center_revision(url, "a4c9f71d258b")
+    engine = create_engine(url)
+    with engine.begin() as conn:
+        conn.execute(text(
+            "INSERT INTO collection_jobs (job_id,name,asset_ids,template_id,schedule,enabled,timezone,created_at,updated_at) "
+            "VALUES ('legacy','Example','[]','linux_basic_collect','manual',true,'Asia/Shanghai',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)"
+        ))
+    _upgrade("center", url)
+    with engine.connect() as conn:
+        assert "host_baseline_versions" in inspect(conn).get_table_names()
+        assert conn.scalar(text("SELECT baseline_targets FROM collection_jobs")) is None
+    _downgrade_center_revision(url, "a4c9f71d258b")
+    with engine.connect() as conn:
+        assert conn.scalar(text("SELECT job_id FROM collection_jobs")) == "legacy"
+        assert "host_baseline_versions" not in inspect(conn).get_table_names()
+
+
+def test_risk_review_migration_preserves_preexisting_incident_state(tmp_path):
+    url = f"sqlite:///{tmp_path / 'reviews.sqlite'}"
+    _upgrade_center_revision(url, "e3d8c51b9f62")
+    engine = create_engine(url)
+    with engine.begin() as conn:
+        conn.execute(text(
+            "INSERT INTO incidents (incident_id,title,severity,status,asset_ids,evidence,evidence_revision,created_at,updated_at) "
+            "VALUES ('legacy','Example','high','open','[]','{}',3,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)"
+        ))
+    _upgrade("center", url)
+    with engine.connect() as conn:
+        assert conn.scalar(text("SELECT count(*) FROM incident_risk_reviews")) == 0
+        assert inspect(conn).get_pk_constraint("incident_risk_reviews")["constrained_columns"] == [
+            "incident_id", "version"
+        ]
+    _downgrade_center_revision(url, "e3d8c51b9f62")
+    with engine.connect() as conn:
+        assert "incident_risk_reviews" not in inspect(conn).get_table_names()
+        assert conn.scalar(text("SELECT evidence_revision FROM incidents")) == 3

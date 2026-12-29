@@ -12,6 +12,7 @@ WORKDIR /app
 COPY pyproject.toml /app/pyproject.toml
 COPY aiops_common /app/aiops_common
 COPY cloud /app/cloud
+COPY scripts/manage_mfa.py /app/scripts/manage_mfa.py
 COPY scripts/migrate_database.py /app/scripts/migrate_database.py
 COPY scripts/migration_contracts.py /app/scripts/migration_contracts.py
 RUN pip install --timeout 120 --retries 10 --no-cache-dir fastapi uvicorn pydantic sqlalchemy alembic argon2-cffi cryptography "psycopg[binary]"

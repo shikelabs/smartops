@@ -211,3 +211,11 @@ class TestDispatcherRegistration:
         dispatcher = get_agent_dispatcher(db_session)
         detection = dispatcher._handlers["detection"]
         assert detection.supervisor_enabled() is True
+
+
+def test_revoked_record_overrides_fresh_ai_claims(db_session):
+    _seed_license(db_session, _claims())
+    assert ai_runtime_registration_enabled(db_session)
+    LicenseStatusRepository(db_session).latest().status = "disabled"
+    db_session.commit()
+    assert not ai_runtime_registration_enabled(db_session)

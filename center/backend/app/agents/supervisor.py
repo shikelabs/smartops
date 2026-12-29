@@ -4,6 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from center.backend.app.agents.modes import effective_session_runtime_mode
 from center.backend.app.agents.repository import ClaimedAgentTask
 from center.backend.app.agents.runtime import AgentDispatchResult
 from center.backend.app.models import AgentSession
@@ -112,9 +113,8 @@ class SupervisorAgent:
                 task_enqueuer=self.task_enqueuer,
             ).run(task)
         runtime_session = self.session.get(AgentSession, task.session_id)
-        if runtime_session is None or runtime_session.runtime_mode not in {
-            "diagnosis",
-            "active",
+        if runtime_session is None or effective_session_runtime_mode(runtime_session.runtime_mode) not in {
+            "diagnosis", "active",
         }:
             raise ValueError("supervisor takeover is disabled for this runtime mode")
         event_id = str(task.input_refs.get("event_id") or "")

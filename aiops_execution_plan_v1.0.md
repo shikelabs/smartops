@@ -1,5 +1,7 @@
 # AI 运维助手研发执行计划
 
+> 当前执行基准为玄雀 WardFinch V2.0（开发分支 `wardfinch`）。[简体中文](docs/zh-CN/implementation-plan.md) · [English](docs/en-US/implementation-plan.md)。以下保留 V1.0 的历史设计与验收记录。
+
 > 版本：v1.0  
 > 状态：工程实施基准稿  
 > 目标读者：项目负责人、Codex、后端工程师、前端工程师、测试人员、交付人员  

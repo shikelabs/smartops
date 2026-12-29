@@ -18,7 +18,7 @@ Preserve SmartOps production invariants while multiple coding tools develop the 
 5. Keep `off`, `shadow`, `diagnosis`, and `active` behavior explicit. Approval and execution Agents may take over only in effective `active` mode.
 6. Give every produced queue a packaged consumer plus install, migration, health-check, and recovery handling.
 7. Never store or emit credentials, API keys, tokens, private keys, or raw secrets in Agent state, audit, cache, memory, logs, or model prompts.
-8. Keep API/schema field names stable in English; keep customer-visible Center and Cloud UI copy in Simplified Chinese.
+8. Keep API/schema field names stable in English; ship new Center and Cloud customer-facing copy in Simplified Chinese and English, preserving Chinese defaults for existing users.
 9. Run the invariant checker, targeted tests, then the broadest practical verification before committing.
 
 ```bash

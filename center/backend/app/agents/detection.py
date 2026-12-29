@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
 from aiops_common.rules import RuleEngine, default_rules
+from center.backend.app.agents.modes import effective_session_runtime_mode, observation_agent_takes_over
 from center.backend.app.agents.contracts import AgentEventEnvelope
 from center.backend.app.agents.repository import (
     AgentRuntimeRepository,
@@ -22,13 +23,18 @@ from center.backend.app.agents.tools import (
     ToolResult,
 )
 from center.backend.app.models import (
+    AgentEvent,
     AgentSession,
     AgentTask,
+    CollectionJob,
     CollectionRun,
-    Incident,
     LogEvent,
 )
 from center.backend.app.services.audit import record_audit
+from center.backend.app.services.auth_log_windows import matching_auth_targets
+from center.backend.app.services.findings import project_finding
+from center.backend.app.services.log_evidence import as_rule_event
+from center.backend.app.services.login_investigation import with_login_history
 
 
 Identifier = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")]
@@ -51,9 +57,6 @@ class DetectionResult(BaseModel):
     evidence_revision: int | None = None
     severity: str | None = None
     supervisor_task_id: str | None = None
-
-
-_SEVERITY_RANK = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
 
 
 class DetectionAgent:
@@ -130,60 +133,65 @@ class DetectionAgent:
         _timeout_seconds: int,
     ) -> dict[str, Any]:
         run = self.session.get(CollectionRun, request.collection_run_id)
-        if run is None:
-            return {
-                "outcome": "ignored",
-                "incident_id": None,
-                "evidence_revision": None,
-                "severity": None,
-                "supervisor_task_id": None,
-            }
-        log_events = list(
-            self.session.scalars(
+        runtime = self.session.get(AgentSession, _context.session_id)
+        job = self.session.get(CollectionJob, run.job_id) if run else None
+        if (not runtime or runtime.session_id != request.agent_session_id
+                or not job or not job.enabled):
+            return DetectionResult(outcome="ignored").model_dump()
+        scope = set(job.asset_ids or []) & set(runtime.asset_ids or [])
+        if run.agent_task_id:
+            origin = self.session.get(AgentTask, run.agent_task_id)
+            if not origin or origin.session_id != runtime.session_id:
+                return DetectionResult(outcome="ignored").model_dump()
+            scope.intersection_update((origin.input_refs or {}).get("asset_ids", []))
+        scope = matching_auth_targets(self.session, run.run_id, scope, allow_legacy=True)
+        if not scope:
+            return DetectionResult(outcome="ignored").model_dump()
+        events = [
+            as_rule_event(event)
+            for event in self.session.scalars(
                 select(LogEvent).where(
-                    LogEvent.collection_run_id == request.collection_run_id
-                )
+                    LogEvent.collection_run_id == run.run_id,
+                    LogEvent.asset_id.in_(scope),
+                ).order_by(LogEvent.event_id)
             )
-        )
-        if not log_events:
-            return {
-                "outcome": "ignored",
-                "incident_id": None,
-                "evidence_revision": None,
-                "severity": None,
-                "supervisor_task_id": None,
-            }
-        rules_log_events = [
-            _to_rule_log_event(event) for event in log_events
         ]
-        engine = RuleEngine(default_rules())
-        detected = engine.evaluate(rules_log_events)
-        if not detected:
-            return {
-                "outcome": "ignored",
-                "incident_id": None,
-                "evidence_revision": None,
-                "severity": None,
-                "supervisor_task_id": None,
-            }
-        results: list[dict[str, Any]] = []
-        for rule_incident in detected:
-            result = _upsert_incident_with_revision(
-                self.session,
-                rule_incident,
-                request.collection_run_id,
-                agent_session_id=request.agent_session_id,
-                supervisor_enabled=self.supervisor_enabled,
+        mode = effective_session_runtime_mode(runtime.runtime_mode)
+        if observation_agent_takes_over(runtime.runtime_mode) and not observation_agent_takes_over(mode):
+            return DetectionResult(outcome="ignored").model_dump()
+        investigate = observation_agent_takes_over(mode)
+        if investigate:
+            events = with_login_history(self.session, run, events, scope)
+        findings = RuleEngine(default_rules()).evaluate(events)
+        if not findings:
+            return DetectionResult(outcome="ignored").model_dump()
+        results = []
+        for finding in findings:
+            projection = project_finding(
+                self.session, finding, run.run_id, events, investigate=investigate,
             )
-            results.append(result)
-        if not results:
-            return {
-                "outcome": "ignored",
-                "incident_id": None,
-                "evidence_revision": None,
-                "severity": None,
-                "supervisor_task_id": None,
-            }
+            incident = projection.incident
+            task_id = None
+            # Collection may have already projected this revision. Route its
+            # first delivery only, retaining the original session's asset scope.
+            if (investigate and incident.status == "open" and projection.outcome != "ignored"
+                    and incident.evidence.get("collection_run_id") == run.run_id):
+                bind = (len(findings) == 1 and len(scope) == 1
+                        and runtime.incident_id in (None, incident.incident_id))
+                task_id = _route_to_supervisor(
+                    self.session, incident,
+                    agent_session_id=runtime.session_id if bind else None,
+                    supervisor_enabled=self.supervisor_enabled,
+                    outcome="created" if incident.evidence_revision == 1 else "updated",
+                    runtime_mode=mode,
+                )
+            results.append(DetectionResult(
+                outcome=projection.outcome,
+                incident_id=incident.incident_id,
+                evidence_revision=incident.evidence_revision,
+                severity=incident.severity,
+                supervisor_task_id=task_id,
+            ).model_dump())
         primary = results[0]
         return {
             "outcome": primary["outcome"],
@@ -221,105 +229,6 @@ def _record_detection_audit(
     )
 
 
-def _upsert_incident_with_revision(
-    session: Any,
-    rule_incident: Any,
-    collection_run_id: str,
-    *,
-    agent_session_id: str | None = None,
-    supervisor_enabled: Callable[[], bool] | None = None,
-) -> dict[str, Any]:
-    event_ids_from_rules = [
-        getattr(event, "event_id", "")
-        for event in rule_incident.related_events
-        if getattr(event, "event_id", "")
-    ]
-    orm_events = list(
-        session.scalars(
-            select(LogEvent).where(LogEvent.event_id.in_(event_ids_from_rules))
-        )
-    ) if event_ids_from_rules else []
-    event_fingerprints = sorted({
-        str(getattr(event, "fingerprint", ""))
-        for event in orm_events
-        if getattr(event, "fingerprint", "")
-    })
-    evidence = {
-        "collection_run_id": collection_run_id,
-        "rule_id": rule_incident.rule_id,
-        "event_ids": event_ids_from_rules,
-        "source_types": sorted({event.source_type for event in rule_incident.related_events}),
-        "fingerprints": event_fingerprints,
-    }
-    existing = session.get(Incident, rule_incident.incident_id)
-    if existing is None:
-        record = Incident(
-            incident_id=rule_incident.incident_id,
-            title=rule_incident.title,
-            severity=rule_incident.severity,
-            status="open",
-            asset_ids=rule_incident.asset_ids,
-            evidence=evidence,
-            evidence_revision=1,
-        )
-        session.add(record)
-        session.flush()
-        supervisor_task_id = _route_to_supervisor(
-            session,
-            record,
-            agent_session_id=agent_session_id,
-            supervisor_enabled=supervisor_enabled,
-            outcome="created",
-        )
-        return {
-            "outcome": "created",
-            "incident_id": record.incident_id,
-            "evidence_revision": record.evidence_revision,
-            "severity": record.severity,
-            "supervisor_task_id": supervisor_task_id,
-        }
-    previous_fingerprints = set()
-    existing_evidence = existing.evidence if isinstance(existing.evidence, dict) else {}
-    if isinstance(existing_evidence.get("fingerprints"), list):
-        previous_fingerprints = set(existing_evidence["fingerprints"])
-    new_fingerprints = set(event_fingerprints)
-    evidence_changed = new_fingerprints != previous_fingerprints
-    severity_upgraded = _SEVERITY_RANK.get(rule_incident.severity, -1) > _SEVERITY_RANK.get(existing.severity, -1)
-    if not evidence_changed and not severity_upgraded:
-        existing.title = rule_incident.title
-        existing.asset_ids = rule_incident.asset_ids
-        existing.evidence = evidence
-        session.flush()
-        return {
-            "outcome": "duplicate",
-            "incident_id": existing.incident_id,
-            "evidence_revision": existing.evidence_revision,
-            "severity": existing.severity,
-            "supervisor_task_id": None,
-        }
-    existing.title = rule_incident.title
-    if severity_upgraded:
-        existing.severity = rule_incident.severity
-    existing.asset_ids = rule_incident.asset_ids
-    existing.evidence = evidence
-    existing.evidence_revision = (existing.evidence_revision or 1) + 1
-    session.flush()
-    supervisor_task_id = _route_to_supervisor(
-        session,
-        existing,
-        agent_session_id=agent_session_id,
-        supervisor_enabled=supervisor_enabled,
-        outcome="updated",
-    )
-    return {
-        "outcome": "updated",
-        "incident_id": existing.incident_id,
-        "evidence_revision": existing.evidence_revision,
-        "severity": existing.severity,
-        "supervisor_task_id": supervisor_task_id,
-    }
-
-
 def _route_to_supervisor(
     session: Any,
     incident: Any,
@@ -327,6 +236,7 @@ def _route_to_supervisor(
     agent_session_id: str | None = None,
     supervisor_enabled: Callable[[], bool] | None = None,
     outcome: str,
+    runtime_mode: str,
 ) -> str | None:
     """Publish a ``detection.completed`` event and project it to the Supervisor.
 
@@ -336,24 +246,24 @@ def _route_to_supervisor(
     """
     if supervisor_enabled is None or not supervisor_enabled():
         return None
+    event_key = f"detection:{incident.incident_id}:{incident.evidence_revision}:completed".encode()
+    event_id = f"agevt_{sha256(event_key).hexdigest()[:32]}"
+    if session.get(AgentEvent, event_id) is not None:
+        return None
     if agent_session_id is not None:
         agent_session = session.get(AgentSession, agent_session_id)
         if agent_session is None:
             return None
-        if agent_session.runtime_mode not in {"diagnosis", "active"}:
+        if effective_session_runtime_mode(agent_session.runtime_mode) not in {"diagnosis", "active"}:
             return None
         _bind_incident_session(session, agent_session, incident)
         session_id = agent_session_id
     else:
-        session_id = _ensure_detection_session(session, incident)
+        session_id = _ensure_detection_session(session, incident, runtime_mode)
     repository = AgentRuntimeRepository(session)
-    event_key = (
-        f"{session_id}:detection:{incident.incident_id}:"
-        f"{incident.evidence_revision}:completed"
-    ).encode("utf-8")
     event = repository.append_event(
         AgentEventEnvelope(
-            event_id=f"agevt_{sha256(event_key).hexdigest()[:32]}",
+            event_id=event_id,
             session_id=session_id,
             event_type="detection.completed",
             producer="detection",
@@ -394,6 +304,7 @@ def _bind_incident_session(session: Any, agent_session: AgentSession, incident: 
 def _ensure_detection_session(
     session: Any,
     incident: Any,
+    runtime_mode: str,
 ) -> str:
     repository = AgentRuntimeRepository(session)
     runtime_session = repository.create_session(
@@ -403,7 +314,7 @@ def _ensure_detection_session(
         incident_id=incident.incident_id,
         asset_ids=incident.asset_ids or [],
         evidence_revision=incident.evidence_revision,
-        runtime_mode=_configured_runtime_mode(),
+        runtime_mode=runtime_mode,
     )
     repository.update_session_status(
         runtime_session.session_id,
@@ -411,23 +322,6 @@ def _ensure_detection_session(
         expected_version=runtime_session.version,
     )
     return runtime_session.session_id
-
-
-def _configured_runtime_mode() -> str:
-    from center.backend.app.agents.modes import configured_agent_runtime_mode
-    return configured_agent_runtime_mode()
-
-
-def _to_rule_log_event(log_event: Any) -> Any:
-    from aiops_common.rules import LogEvent as RuleLogEvent
-    return RuleLogEvent(
-        asset_id=log_event.asset_id,
-        source_type=log_event.source_type,
-        timestamp=log_event.timestamp,
-        severity=log_event.severity,
-        message=log_event.message,
-        event_id=log_event.event_id,
-    )
 
 
 def _safe_tool_object_refs(output: dict[str, Any]) -> dict[str, str]:
@@ -455,7 +349,7 @@ def enqueue_detection_for_collection_run(
     if observation_task is None:
         return None
     agent_session = session.get(AgentSession, observation_task.session_id)
-    if agent_session is None or agent_session.runtime_mode not in {
+    if agent_session is None or effective_session_runtime_mode(agent_session.runtime_mode) not in {
         "diagnosis",
         "active",
     }:
@@ -475,7 +369,7 @@ def enqueue_detection_for_collection_run(
             idempotency_key=idempotency_key,
             input_refs={
                 "collection_run_id": collection_run_id,
-                "purpose": run.trigger_source or "scheduled",
+                "purpose": "scheduled" if run.trigger_source == "schedule" else run.trigger_source or "scheduled",
             },
         )
         return task.task_id

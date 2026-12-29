@@ -1,3 +1,5 @@
+import { apiJson } from './api';
+import { signInIssue, type LoginValues, type SignInIssue } from '../../../frontend_shared/signIn';
 import React, { useEffect, useMemo, useState } from 'react';
 import ReactDOM from 'react-dom/client';
 import {
@@ -24,7 +26,7 @@ import {
   Tooltip,
   Typography,
 } from 'antd';
-import zhCN from 'antd/locale/zh_CN';
+import { LanguageSwitch, signedIn, useLanguage, translate } from './i18n';
 import type { FormInstance } from 'antd';
 import { BarChart3, Bot, Boxes, Building2, ClipboardCopy, FileKey2, LogOut, PackageCheck, Plus, RadioTower, RefreshCcw, ScrollText, ShieldCheck, SlidersHorizontal } from 'lucide-react';
 import { LicenseModelAccess, ModelManagement } from './ModelManagement';
@@ -35,7 +37,6 @@ import './styles.css';
 type CountMap = Record<string, number>;
 type CloudSection = 'overview' | 'customers' | 'licenses' | 'installations' | 'models' | 'gateway' | 'packages' | 'audit';
 type AuthUser = { username: string; role: 'cloud_admin'; role_label: string };
-type LoginValues = { username: string; password: string };
 
 type CloudOverview = {
   license_count: number;
@@ -94,45 +95,35 @@ const emptyCloudOverview: CloudOverview = {
   recent_audit_items: [],
 };
 
-const statusText: Record<string, string> = {
-  active: '有效',
-  trial: '试用',
-  activated: '已激活',
-  late: '延迟',
-  expired: '已过期',
-  disabled: '已停用',
-  unknown: '未知',
-};
+const statusText = (): Record<string, string> => ({
+  active: translate('active'),
+  trial: translate('trial'),
+  activated: translate('activated'),
+  late: translate('latency'),
+  expired: translate('expired'),
+  disabled: translate('disabled'),
+  unknown: translate('unknown'),
+});
 
-const eventText: Record<string, string> = {
-  license_created: '创建许可证',
-  installation_activated: '激活安装实例',
-  installation_heartbeat: '安装实例心跳',
-};
+const eventText = (): Record<string, string> => ({
+  license_created: translate('createLicense'),
+  installation_activated: translate('activateInstallation'),
+  installation_heartbeat: translate('installationHeartbeat'),
+});
 
-const featureText: Record<string, string> = {
-  collection: '采集',
-  ai_analysis: 'AI 分析',
-  playbook_execution: 'Agent 受控执行',
-  weekly_report: '周报',
-};
-
-const cloudSectionText: Record<CloudSection, string> = {
-  overview: '总览',
-  customers: '客户伙伴',
-  licenses: '许可证',
-  installations: '安装实例',
-  models: '模型管理',
-  gateway: '模型网关',
-  packages: '发布包',
-  audit: '云端审计',
-};
+const featureText = (): Record<string, string> => ({
+  collection: translate('collection'),
+  ai_analysis: translate('aiAnalysis'),
+  playbook_execution: translate('controlledAgentExecution'),
+  weekly_report: translate('weeklyReport'),
+});
 
 function App() {
+  const { t, locale } = useLanguage();
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
   const [authChecking, setAuthChecking] = useState(true);
   const [authWorking, setAuthWorking] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
+  const [authError, setAuthError] = useState<SignInIssue | null>(null);
   const [payload, setPayload] = useState<CloudPayload>({ dashboard: emptyCloudOverview, licenses: [], installations: [] });
   const [activeSection, setActiveSection] = useState<CloudSection>('overview');
   const [loading, setLoading] = useState(true);
@@ -144,6 +135,10 @@ function App() {
   const [detail, setDetail] = useState<{ title: string; content: React.ReactNode } | null>(null);
   const [licenseForm] = Form.useForm();
   const [loginForm] = Form.useForm<LoginValues>();
+
+  useEffect(() => {
+    setNotice(null);
+  }, [activeSection, locale, currentUser?.username]);
 
   async function refreshData() {
     setLoading(true);
@@ -165,6 +160,7 @@ function App() {
   useEffect(() => {
     apiJson<AuthUser>('/api/auth/me')
       .then((user) => {
+        signedIn(user.username, true);
         setCurrentUser(user);
         return refreshData();
       })
@@ -177,14 +173,16 @@ function App() {
 
   async function submitLogin(values: LoginValues) {
     setAuthWorking(true);
-    setAuthError(null);
     try {
       const user = await apiJson<AuthUser>('/api/auth/login', postBody(values));
+      setAuthError(null);
+      signedIn(user.username, false);
       setCurrentUser(user);
-      loginForm.resetFields(['password']);
+      loginForm.resetFields(['password', 'otp']);
       await refreshData();
     } catch (err) {
-      setAuthError(errorMessage(err));
+      if (values.otp) loginForm.resetFields(['otp']);
+      setAuthError(signInIssue(err, Boolean(values.otp)));
     } finally {
       setAuthWorking(false);
     }
@@ -216,9 +214,9 @@ function App() {
     }
   }
 
-  async function copyText(text: string, labelText = '内容') {
+  async function copyText(text: string, labelText = translate('content')) {
     await navigator.clipboard.writeText(text);
-    setNotice(`${labelText}已复制`);
+    setNotice(translate('copied', { v0: labelText }));
   }
 
   const context: RenderContext = {
@@ -237,12 +235,12 @@ function App() {
     runAction,
   };
 
-  if (authChecking) return <AuthLoading label="正在验证云授权后台身份" />;
-  if (!currentUser) return <CloudLogin form={loginForm} loading={authWorking} error={authError} onFinish={submitLogin} />;
+  if (authChecking) return <AuthLoading label={t('checking')} />;
+  if (!currentUser) return <CloudLogin form={loginForm} loading={authWorking} error={authError} onIdentityChange={() => setAuthError(null)} onFinish={submitLogin} />;
 
   return (
     <ConfigProvider
-      locale={zhCN}
+      locale={locale}
       theme={{
         algorithm: antdTheme.darkAlgorithm,
         token: {
@@ -252,7 +250,7 @@ function App() {
           colorBgElevated: '#18242e',
           colorBorder: '#2b3945',
           colorBorderSecondary: '#22303b',
-          colorPrimary: '#37d67a',
+          colorPrimary: '#70e1c1',
           colorLink: '#60a5fa',
           colorSuccess: '#37d67a',
           colorWarning: '#ffd166',
@@ -268,10 +266,10 @@ function App() {
       <Layout className="shell">
         <Layout.Sider width={216} className="sider">
           <div className="brand">
-            <span className="brand-mark">C</span>
+            <span className="brand-mark" aria-hidden="true" />
             <span className="brand-copy">
-              <strong>SmartOps</strong>
-              <small>云授权后台</small>
+              <strong>{t('brand')}</strong>
+              <small>{t('service')}</small>
             </span>
           </div>
           <Menu
@@ -279,39 +277,39 @@ function App() {
             selectedKeys={[activeSection]}
             onClick={({ key }) => setActiveSection(key as CloudSection)}
             items={[
-              { key: 'overview', icon: <BarChart3 size={17} />, label: '总览' },
-              { key: 'customers', icon: <Building2 size={17} />, label: '客户伙伴' },
-              { key: 'licenses', icon: <FileKey2 size={17} />, label: '许可证' },
-              { key: 'installations', icon: <RadioTower size={17} />, label: '安装实例' },
-              { key: 'models', icon: <Bot size={17} />, label: '模型管理' },
-              { key: 'gateway', icon: <SlidersHorizontal size={17} />, label: '模型网关' },
-              { key: 'packages', icon: <PackageCheck size={17} />, label: '发布包' },
-              { key: 'audit', icon: <ScrollText size={17} />, label: '云端审计' },
+              { key: 'overview', icon: <BarChart3 size={17} />, label: t('nav_overview') },
+              { key: 'customers', icon: <Building2 size={17} />, label: t('nav_customers') },
+              { key: 'licenses', icon: <FileKey2 size={17} />, label: t('nav_licenses') },
+              { key: 'installations', icon: <RadioTower size={17} />, label: t('nav_installations') },
+              { key: 'models', icon: <Bot size={17} />, label: t('nav_models') },
+              { key: 'gateway', icon: <SlidersHorizontal size={17} />, label: t('nav_gateway') },
+              { key: 'packages', icon: <PackageCheck size={17} />, label: t('nav_packages') },
+              { key: 'audit', icon: <ScrollText size={17} />, label: t('nav_audit') },
             ]}
           />
         </Layout.Sider>
         <Layout>
           <Layout.Header className="header">
             <div className="header-copy">
-              <Typography.Text className="header-kicker">当前模块</Typography.Text>
-              <Typography.Title level={4}>{cloudSectionText[activeSection]}</Typography.Title>
+              <Typography.Text className="header-kicker">{t('module')}</Typography.Text>
+              <Typography.Title level={4}>{t('nav_' + activeSection)}</Typography.Title>
             </div>
             <div className="header-tools">
               <Space className="header-signals" wrap>
-                <Badge status={error ? 'warning' : 'success'} text={error ? '授权服务需检查' : '授权服务在线'} />
-                <Tag color="blue">包签名已启用</Tag>
-                <Tag color="blue">版本数：{versionCount}</Tag>
+                <Badge status={error ? 'warning' : 'success'} text={error ? t('offline') : t('online')} />
+                <Tag color="blue">{t('versions')} · {versionCount}</Tag>
               </Space>
               <Space>
-                <Tag icon={<ShieldCheck size={13} />} color="cyan">{currentUser.role_label}</Tag>
-                <Button icon={<RefreshCcw size={16} />} loading={loading} onClick={refreshData}>刷新</Button>
-                <Button icon={<Boxes size={16} />} onClick={() => setDetail({ title: '发布通道', content: renderInstallCommand(copyText) })}>发布通道</Button>
-                <Button icon={<LogOut size={16} />} onClick={signOut}>退出</Button>
+                <LanguageSwitch user={currentUser.username} />
+                <Tag icon={<ShieldCheck size={13} />} color="cyan">{t(currentUser.role)}</Tag>
+                <Button icon={<RefreshCcw size={16} />} loading={loading} onClick={refreshData}>{t('refresh')}</Button>
+                <Button icon={<Boxes size={16} />} onClick={() => setDetail({ title: translate('releaseChannels'), content: <InstallCommand copyText={copyText} /> })}>{t('release')}</Button>
+                <Button icon={<LogOut size={16} />} onClick={signOut}>{t('signOut')}</Button>
               </Space>
             </div>
           </Layout.Header>
           <Layout.Content className="content">
-            {error ? <Alert className="top-alert" type="warning" showIcon closable message="操作提示" description={error} onClose={() => setError(null)} /> : null}
+            {error ? <Alert className="top-alert" type="warning" showIcon closable message={translate('notice')} description={error} onClose={() => setError(null)} /> : null}
             {notice ? <Alert className="top-alert" type="success" showIcon closable message={notice} onClose={() => setNotice(null)} /> : null}
             {renderCloudSection(context)}
           </Layout.Content>
@@ -322,7 +320,7 @@ function App() {
         {detail?.content}
       </Drawer>
 
-      <Modal title="创建许可证" open={licenseModalOpen} confirmLoading={working} onCancel={() => setLicenseModalOpen(false)} onOk={() => licenseForm.submit()} okText="创建" cancelText="取消">
+      <Modal title={translate('createLicense')} open={licenseModalOpen} confirmLoading={working} onCancel={() => setLicenseModalOpen(false)} onOk={() => licenseForm.submit()} okText={translate('createLabel')} cancelText={translate('cancel')}>
         <Form
           form={licenseForm}
           layout="vertical"
@@ -332,9 +330,9 @@ function App() {
             enabled_features: ['collection', 'ai_analysis', 'playbook_execution', 'weekly_report'],
             allowed_modes: ['playbook'],
           }}
-          onFinish={(values) => runAction('许可证已创建', async () => {
+          onFinish={(values) => runAction(translate('licenseCreated'), async () => {
             const created = await apiJson('/api/cloud/licenses', postBody(values));
-            setDetail({ title: '新许可证', content: <JsonView data={created} /> });
+            setDetail({ title: translate('newLicense'), content: <JsonView data={created} /> });
             return created;
           }).then((result) => {
             if (!result) return;
@@ -342,12 +340,12 @@ function App() {
             setLicenseModalOpen(false);
           })}
         >
-          <Form.Item name="customer_id" label="客户 ID" rules={[{ required: true, message: '请输入客户 ID' }]}><Input placeholder="customer_demo" /></Form.Item>
-          <Form.Item name="partner_id" label="伙伴 ID" rules={[{ required: true, message: '请输入伙伴 ID' }]}><Input placeholder="partner_demo" /></Form.Item>
-          <Form.Item name="max_assets" label="资产额度" rules={[{ required: true }]}><InputNumber min={1} max={500} className="full-width" /></Form.Item>
-          <Form.Item name="expires_in_days" label="有效天数" rules={[{ required: true }]}><InputNumber min={1} className="full-width" /></Form.Item>
-          <Form.Item name="enabled_features" label="启用功能"><Checkbox.Group options={featureOptions()} /></Form.Item>
-          <Form.Item name="allowed_modes" label="允许模式"><Checkbox.Group options={[{ value: 'playbook', label: '受控执行模式' }]} /></Form.Item>
+          <Form.Item name="customer_id" label={translate('customerId')} rules={[{ required: true, message: translate('enterACustomerId') }]}><Input placeholder="customer_demo" /></Form.Item>
+          <Form.Item name="partner_id" label={translate('partnerId')} rules={[{ required: true, message: translate('enterAPartnerId') }]}><Input placeholder="partner_demo" /></Form.Item>
+          <Form.Item name="max_assets" label={translate('assetQuota')} rules={[{ required: true }]}><InputNumber min={1} max={500} className="full-width" /></Form.Item>
+          <Form.Item name="expires_in_days" label={translate('validityInDays')} rules={[{ required: true }]}><InputNumber min={1} className="full-width" /></Form.Item>
+          <Form.Item name="enabled_features" label={translate('enabledFeatures')}><Checkbox.Group options={featureOptions()} /></Form.Item>
+          <Form.Item name="allowed_modes" label={translate('allowedModes')}><Checkbox.Group options={[{ value: 'playbook', label: translate('controlledExecutionMode') }]} /></Form.Item>
         </Form>
       </Modal>
     </ConfigProvider>
@@ -392,37 +390,37 @@ function renderCloudHero(ctx: RenderContext) {
   return (
     <section className="cloud-hero">
       <div className="cloud-hero-main">
-        <Typography.Text className="hero-kicker">SmartOps 云授权后台</Typography.Text>
-        <Typography.Title level={2}>授权运营台</Typography.Title>
+        <Typography.Text className="hero-kicker">{translate('wardfinchCloud')}</Typography.Text>
+        <Typography.Title level={2}>{translate('licenseOperations')}</Typography.Title>
         <Typography.Paragraph>
-          面向系统集成商统一管理客户许可证、安装实例、心跳状态、资产额度和发布通道。
+          {translate('manageCustomerLicensesInstallationsHeartbeatsAssetQuotas')}
         </Typography.Paragraph>
         <Space wrap>
-          <Button type="primary" onClick={() => ctx.setLicenseModalOpen(true)}>创建许可证</Button>
-          <Button onClick={() => ctx.setActiveSection('installations')}>查看安装实例</Button>
-          <Button onClick={() => ctx.setActiveSection('packages')}>发布包</Button>
+          <Button type="primary" onClick={() => ctx.setLicenseModalOpen(true)}>{translate('createLicense')}</Button>
+          <Button onClick={() => ctx.setActiveSection('installations')}>{translate('viewInstallations')}</Button>
+          <Button onClick={() => ctx.setActiveSection('packages')}>{translate('packages')}</Button>
         </Space>
       </div>
       <div className="cloud-hero-side">
         <div className="hero-status-row">
-          <span>客户运营</span>
+          <span>{translate('customers')}</span>
           <strong>{licenseTotal}</strong>
-          <small>许可证 / {installationTotal} 个安装实例</small>
+          <small>{translate('licenses')} {installationTotal} {translate('installations')}</small>
         </div>
         <div className={lateHeartbeats > 0 ? 'hero-status-row is-attention' : 'hero-status-row is-calm'}>
-          <span>安装健康</span>
+          <span>{translate('installationHealth')}</span>
           <strong>{lateHeartbeats}</strong>
-          <small>延迟心跳实例</small>
+          <small>{translate('lateHeartbeats')}</small>
         </div>
         <div className={usage >= 80 ? 'hero-status-row is-attention' : 'hero-status-row'}>
-          <span>额度风险</span>
+          <span>{translate('quotaRisk')}</span>
           <Progress percent={usage} size="small" showInfo={false} />
-          <small>{dashboard.asset_usage_summary.used_assets} / {dashboard.asset_usage_summary.max_assets} 台资产</small>
+          <small>{dashboard.asset_usage_summary.used_assets} / {dashboard.asset_usage_summary.max_assets} {translate('assetUsageUnit')}</small>
         </div>
         <div className="hero-status-row is-calm">
-          <span>发布安全</span>
-          <strong>签名</strong>
-          <small>{auditCount} 条最近云端审计</small>
+          <span>{translate('releaseSecurity')}</span>
+          <strong>{translate('signature')}</strong>
+          <small>{auditCount} {translate('recentCloudAuditEntries')}</small>
         </div>
       </div>
     </section>
@@ -434,7 +432,7 @@ function CloudMetricCard({ title, value, suffix, hint, tone = 'neutral', loading
     <>
       <span className="metric-label">{title}</span>
       <strong className="metric-value">
-        {loading ? '读取中' : value}
+        {loading ? translate('loading') : value}
         {suffix ? <small>{suffix}</small> : null}
       </strong>
       <span className="metric-hint">{hint}</span>
@@ -476,71 +474,71 @@ function renderOverview(ctx: RenderContext) {
       {renderCloudHero(ctx)}
       <div className="summary-grid cloud-summary">
         <CloudMetricCard
-          title="许可证"
+          title={translate('license')}
           value={payload.dashboard.license_count}
-          hint={`状态：${formatCountMap(payload.dashboard.license_summary.by_status)}`}
+          hint={translate('statusLabel', { v0: formatCountMap(payload.dashboard.license_summary.by_status) })}
           tone="primary"
           loading={loading}
           onClick={() => ctx.setActiveSection('licenses')}
         />
         <CloudMetricCard
-          title="安装实例"
+          title={translate('installation')}
           value={payload.dashboard.installation_count}
-          hint={`活跃：${payload.dashboard.active_installation_count}`}
+          hint={translate('activeLabel', { v0: payload.dashboard.active_installation_count })}
           tone="success"
           loading={loading}
           onClick={() => ctx.setActiveSection('installations')}
         />
         <CloudMetricCard
-          title="活跃心跳"
+          title={translate('activeHeartbeats')}
           value={payload.dashboard.active_installation_count}
-          hint={`延迟：${payload.dashboard.heartbeat_summary.late}`}
+          hint={translate('late', { v0: payload.dashboard.heartbeat_summary.late })}
           tone={payload.dashboard.heartbeat_summary.late > 0 ? 'warning' : 'success'}
           loading={loading}
           onClick={() => ctx.setActiveSection('installations')}
         />
         <CloudMetricCard
-          title="资产额度"
+          title={translate('assetQuota')}
           value={payload.dashboard.asset_usage_summary.used_assets}
           suffix={`/ ${payload.dashboard.asset_usage_summary.max_assets}`}
-          hint={`使用率：${payload.dashboard.asset_usage_summary.usage_percent}%`}
+          hint={translate('usage', { v0: payload.dashboard.asset_usage_summary.usage_percent })}
           tone={payload.dashboard.asset_usage_summary.usage_percent >= 80 ? 'warning' : 'neutral'}
           loading={loading}
           onClick={() => ctx.setActiveSection('licenses')}
         />
         <CloudMetricCard
-          title="心跳记录"
+          title={translate('heartbeatHistory')}
           value={payload.dashboard.heartbeat_count}
-          hint="安装实例上报链路"
+          hint={translate('installationReporting')}
           tone="neutral"
           loading={loading}
           onClick={() => ctx.setActiveSection('audit')}
         />
         <CloudMetricCard
-          title="中心版本"
+          title={translate('centerVersion')}
           value={versionCount}
-          hint={`分布：${formatCountMap(payload.dashboard.installation_summary.by_version)}`}
+          hint={translate('distribution', { v0: formatCountMap(payload.dashboard.installation_summary.by_version) })}
           tone="primary"
           loading={loading}
           onClick={() => ctx.setActiveSection('packages')}
         />
       </div>
       <section className="workbench">
-        <Card title="资产额度使用" size="small" loading={loading} extra={<Button size="small" onClick={() => ctx.setActiveSection('licenses')}>查看许可证</Button>}>
+        <Card title={translate('assetQuotaUsage')} size="small" loading={loading} extra={<Button size="small" onClick={() => ctx.setActiveSection('licenses')}>{translate('viewLicenses')}</Button>}>
           <Space direction="vertical" className="full-width" size={14}>
             <Progress percent={payload.dashboard.asset_usage_summary.usage_percent} size="small" />
             <div className="metric-strip">
-              <span>已用资产：{payload.dashboard.asset_usage_summary.used_assets}</span>
-              <span>总额度：{payload.dashboard.asset_usage_summary.max_assets}</span>
-              <span>许可证状态：{formatCountMap(payload.dashboard.license_summary.by_status)}</span>
+              <span>{translate('assetsUsedLabel')}{payload.dashboard.asset_usage_summary.used_assets}</span>
+              <span>{translate('totalQuota')}{payload.dashboard.asset_usage_summary.max_assets}</span>
+              <span>{translate('licenseStatusLabel')}{formatCountMap(payload.dashboard.license_summary.by_status)}</span>
             </div>
           </Space>
         </Card>
-        <Card title="安装健康" size="small" loading={loading} extra={<Button size="small" onClick={() => ctx.setActiveSection('installations')}>查看安装实例</Button>}>
+        <Card title={translate('installationHealth')} size="small" loading={loading} extra={<Button size="small" onClick={() => ctx.setActiveSection('installations')}>{translate('viewInstallations')}</Button>}>
           <div className="health-grid">
-            <div><span>活跃</span><strong>{payload.dashboard.heartbeat_summary.active}</strong></div>
-            <div><span>延迟</span><strong>{payload.dashboard.heartbeat_summary.late}</strong></div>
-            <div><span>版本</span><strong>{formatCountMap(payload.dashboard.installation_summary.by_version)}</strong></div>
+            <div><span>{translate('activeState')}</span><strong>{payload.dashboard.heartbeat_summary.active}</strong></div>
+            <div><span>{translate('latency')}</span><strong>{payload.dashboard.heartbeat_summary.late}</strong></div>
+            <div><span>{translate('version')}</span><strong>{formatCountMap(payload.dashboard.installation_summary.by_version)}</strong></div>
           </div>
         </Card>
       </section>
@@ -558,28 +556,28 @@ function renderCustomers(ctx: RenderContext) {
   return (
     <>
       <PageActions>
-        <Input.Search placeholder="筛选客户或伙伴" allowClear value={ctx.filter} onChange={(event) => ctx.setFilter(event.target.value)} className="toolbar-search" />
+        <Input.Search placeholder={translate('filterByCustomerOrPartner')} allowClear value={ctx.filter} onChange={(event) => ctx.setFilter(event.target.value)} className="toolbar-search" />
       </PageActions>
       <div className="summary-grid">
-        <Card size="small" loading={ctx.loading}><Statistic title="客户/伙伴" value={rows.length} /></Card>
-        <Card size="small" loading={ctx.loading}><Statistic title="许可证" value={ctx.payload.licenses.length} /></Card>
-        <Card size="small" loading={ctx.loading}><Statistic title="安装实例" value={ctx.payload.installations.length} /></Card>
-        <Card size="small" loading={ctx.loading}><Statistic title="资产额度" value={sum(rows.map((row) => row.max_assets))} /></Card>
+        <Card size="small" loading={ctx.loading}><Statistic title={translate('customerPartner')} value={rows.length} /></Card>
+        <Card size="small" loading={ctx.loading}><Statistic title={translate('license')} value={ctx.payload.licenses.length} /></Card>
+        <Card size="small" loading={ctx.loading}><Statistic title={translate('installation')} value={ctx.payload.installations.length} /></Card>
+        <Card size="small" loading={ctx.loading}><Statistic title={translate('assetQuota')} value={sum(rows.map((row) => row.max_assets))} /></Card>
       </div>
       <section className="single-panel">
-        <Card title="客户/伙伴视角" size="small" loading={ctx.loading}>
+        <Card title={translate('customersAndPartners')} size="small" loading={ctx.loading}>
           <Table
             rowKey={(row) => `${row.customer_id}-${row.partner_id}`}
             size="small"
             pagination={false}
             dataSource={rows}
             columns={[
-              { title: '客户 ID', dataIndex: 'customer_id' },
-              { title: '伙伴 ID', dataIndex: 'partner_id' },
-              { title: '许可证', dataIndex: 'license_count' },
-              { title: '资产额度', dataIndex: 'max_assets' },
-              { title: '状态', dataIndex: 'status', render: (value: string) => <Tag color={statusColor(value)}>{label(statusText, value)}</Tag> },
-              { title: '操作', render: (_, row: CustomerRow) => <Button size="small" onClick={() => ctx.setDetail({ title: `客户详情：${row.customer_id}`, content: <JsonView data={row} /> })}>查看详情</Button> },
+              { title: translate('customerId'), dataIndex: 'customer_id' },
+              { title: translate('partnerId'), dataIndex: 'partner_id' },
+              { title: translate('license'), dataIndex: 'license_count' },
+              { title: translate('assetQuota'), dataIndex: 'max_assets' },
+              { title: translate('status'), dataIndex: 'status', render: (value: string) => <Tag color={statusColor(value)}>{label(statusText(), value)}</Tag> },
+              { title: translate('actions'), render: (_, row: CustomerRow) => <Button size="small" onClick={() => ctx.setDetail({ title: translate('customerDetails', { v0: row.customer_id }), content: <JsonView data={row} /> })}>{translate('viewDetails')}</Button> },
             ]}
           />
         </Card>
@@ -592,14 +590,14 @@ function renderLicenses(ctx: RenderContext) {
   return (
     <>
       <PageActions>
-        <Input.Search placeholder="筛选许可证/客户/伙伴" allowClear value={ctx.filter} onChange={(event) => ctx.setFilter(event.target.value)} className="toolbar-search" />
-        <Button type="primary" icon={<Plus size={16} />} onClick={() => ctx.setLicenseModalOpen(true)}>创建许可证</Button>
+        <Input.Search placeholder={translate('filterByLicenseCustomerOrPartner')} allowClear value={ctx.filter} onChange={(event) => ctx.setFilter(event.target.value)} className="toolbar-search" />
+        <Button type="primary" icon={<Plus size={16} />} onClick={() => ctx.setLicenseModalOpen(true)}>{translate('createLicense')}</Button>
       </PageActions>
       <div className="summary-grid">
-        <Card size="small" loading={ctx.loading}><Statistic title="许可证" value={ctx.payload.licenses.length} /></Card>
-        <Card size="small" loading={ctx.loading}><Statistic title="有效许可证" value={countWhere(ctx.payload.licenses, (row) => row.status === 'active')} /></Card>
-        <Card size="small" loading={ctx.loading}><Statistic title="资产额度" value={sum(ctx.payload.licenses.map((row) => row.max_assets))} /></Card>
-        <Card size="small" loading={ctx.loading}><Statistic title="安装实例" value={ctx.payload.installations.length} /></Card>
+        <Card size="small" loading={ctx.loading}><Statistic title={translate('license')} value={ctx.payload.licenses.length} /></Card>
+        <Card size="small" loading={ctx.loading}><Statistic title={translate('activeLicenses')} value={countWhere(ctx.payload.licenses, (row) => row.status === 'active')} /></Card>
+        <Card size="small" loading={ctx.loading}><Statistic title={translate('assetQuota')} value={sum(ctx.payload.licenses.map((row) => row.max_assets))} /></Card>
+        <Card size="small" loading={ctx.loading}><Statistic title={translate('installation')} value={ctx.payload.installations.length} /></Card>
       </div>
       <section className="single-panel">{renderLicenseTable(ctx)}</section>
     </>
@@ -610,13 +608,13 @@ function renderInstallations(ctx: RenderContext) {
   return (
     <>
       <PageActions>
-        <Input.Search placeholder="筛选安装实例/客户/伙伴" allowClear value={ctx.filter} onChange={(event) => ctx.setFilter(event.target.value)} className="toolbar-search" />
+        <Input.Search placeholder={translate('filterByInstallationCustomerOrPartner')} allowClear value={ctx.filter} onChange={(event) => ctx.setFilter(event.target.value)} className="toolbar-search" />
       </PageActions>
       <div className="summary-grid">
-        <Card size="small" loading={ctx.loading}><Statistic title="安装实例" value={ctx.payload.installations.length} /></Card>
-        <Card size="small" loading={ctx.loading}><Statistic title="活跃心跳" value={ctx.payload.dashboard.active_installation_count} /></Card>
-        <Card size="small" loading={ctx.loading}><Statistic title="延迟心跳" value={ctx.payload.dashboard.heartbeat_summary.late} /></Card>
-        <Card size="small" loading={ctx.loading}><Statistic title="中心版本" value={ctx.versionCount} /></Card>
+        <Card size="small" loading={ctx.loading}><Statistic title={translate('installation')} value={ctx.payload.installations.length} /></Card>
+        <Card size="small" loading={ctx.loading}><Statistic title={translate('activeHeartbeats')} value={ctx.payload.dashboard.active_installation_count} /></Card>
+        <Card size="small" loading={ctx.loading}><Statistic title={translate('lateHeartbeatsLabel')} value={ctx.payload.dashboard.heartbeat_summary.late} /></Card>
+        <Card size="small" loading={ctx.loading}><Statistic title={translate('centerVersion')} value={ctx.versionCount} /></Card>
       </div>
       <section className="single-panel">{renderInstallationTable(ctx)}</section>
     </>
@@ -624,20 +622,13 @@ function renderInstallations(ctx: RenderContext) {
 }
 
 function renderPackages(ctx: RenderContext) {
-  const command = installCommand();
   return (
-    <section className="workbench">
-      <Card title="版本分布" size="small" loading={ctx.loading}>
-        <Table rowKey="name" size="small" pagination={false} dataSource={countRows(ctx.payload.dashboard.installation_summary.by_version)} columns={countColumns('版本')} />
+    <section className="workbench release-workbench">
+      <Card title={translate('releaseStatus')} size="small" loading={ctx.loading}>
+        <InstallCommand copyText={ctx.copyText} />
       </Card>
-      <Card title="发布状态" size="small" loading={ctx.loading}>
-        <div className="health-grid">
-          <div><span>包签名</span><strong>已启用</strong></div>
-          <div><span>版本数</span><strong>{ctx.versionCount}</strong></div>
-          <div><span>安装实例</span><strong>{ctx.payload.installations.length}</strong></div>
-        </div>
-        <Typography.Paragraph className="code-block">{command}</Typography.Paragraph>
-        <Button icon={<ClipboardCopy size={16} />} onClick={() => ctx.copyText(command, '安装命令')}>复制安装命令</Button>
+      <Card title={translate('versions')} size="small" loading={ctx.loading}>
+        <Table rowKey="name" size="small" pagination={false} dataSource={countRows(ctx.payload.dashboard.installation_summary.by_version)} columns={countColumns(translate('version'))} />
       </Card>
     </section>
   );
@@ -647,14 +638,14 @@ function renderAudit(ctx: RenderContext) {
   return (
     <>
       <PageActions>
-        <Input.Search placeholder="筛选审计事件" allowClear value={ctx.filter} onChange={(event) => ctx.setFilter(event.target.value)} className="toolbar-search" />
-        <Button onClick={() => ctx.copyText(JSON.stringify(ctx.payload.dashboard.recent_audit_items, null, 2), '审计记录')}>导出/复制</Button>
+        <Input.Search placeholder={translate('filterAuditEvents')} allowClear value={ctx.filter} onChange={(event) => ctx.setFilter(event.target.value)} className="toolbar-search" />
+        <Button onClick={() => ctx.copyText(JSON.stringify(ctx.payload.dashboard.recent_audit_items, null, 2), translate('auditHistory'))}>{translate('exportCopy')}</Button>
       </PageActions>
       <div className="summary-grid">
-        <Card size="small" loading={ctx.loading}><Statistic title="审计记录" value={ctx.payload.dashboard.recent_audit_items.length} /></Card>
-        <Card size="small" loading={ctx.loading}><Statistic title="许可证" value={ctx.payload.licenses.length} /></Card>
-        <Card size="small" loading={ctx.loading}><Statistic title="安装实例" value={ctx.payload.installations.length} /></Card>
-        <Card size="small" loading={ctx.loading}><Statistic title="心跳记录" value={ctx.payload.dashboard.heartbeat_count} /></Card>
+        <Card size="small" loading={ctx.loading}><Statistic title={translate('auditHistory')} value={ctx.payload.dashboard.recent_audit_items.length} /></Card>
+        <Card size="small" loading={ctx.loading}><Statistic title={translate('license')} value={ctx.payload.licenses.length} /></Card>
+        <Card size="small" loading={ctx.loading}><Statistic title={translate('installation')} value={ctx.payload.installations.length} /></Card>
+        <Card size="small" loading={ctx.loading}><Statistic title={translate('heartbeatHistory')} value={ctx.payload.dashboard.heartbeat_count} /></Card>
       </div>
       <section className="single-panel">{renderAuditTable(ctx)}</section>
     </>
@@ -663,25 +654,25 @@ function renderAudit(ctx: RenderContext) {
 
 function renderLicenseTable(ctx: RenderContext) {
   return (
-    <Card title="许可证运营" size="small" loading={ctx.loading}>
+    <Card title={translate('licenseManagement')} size="small" loading={ctx.loading}>
       <Table
         rowKey="license_id"
         size="small"
         pagination={false}
         dataSource={ctx.payload.licenses}
         columns={[
-          { title: '客户 ID', dataIndex: 'customer_id' },
-          { title: '伙伴 ID', dataIndex: 'partner_id' },
-          { title: '状态', dataIndex: 'status', render: (value: string) => <Tag color={statusColor(value)}>{label(statusText, value)}</Tag> },
-          { title: '资产额度', dataIndex: 'max_assets' },
-          { title: '到期时间', dataIndex: 'expires_at', render: formatTime },
+          { title: translate('customerId'), dataIndex: 'customer_id' },
+          { title: translate('partnerId'), dataIndex: 'partner_id' },
+          { title: translate('status'), dataIndex: 'status', render: (value: string) => <Tag color={statusColor(value)}>{label(statusText(), value)}</Tag> },
+          { title: translate('assetQuota'), dataIndex: 'max_assets' },
+          { title: translate('expires'), dataIndex: 'expires_at', render: formatTime },
           {
-            title: '操作',
+            title: translate('actions'),
             render: (_, row: LicenseRow) => (
               <Space size={6}>
-                <Tooltip title="查看许可证详情"><Button aria-label="查看许可证详情" size="small" type="text" icon={<FileKey2 size={16} />} onClick={() => ctx.setDetail({ title: `许可证详情：${row.license_id}`, content: <JsonView data={row} /> })} /></Tooltip>
-                <Tooltip title="配置模型路由授权"><Button aria-label="配置模型路由授权" size="small" type="text" icon={<SlidersHorizontal size={16} />} onClick={() => ctx.setDetail({ title: `模型路由授权：${row.license_id}`, content: <LicenseModelAccess licenseId={row.license_id} /> })} /></Tooltip>
-                <Button size="small" onClick={() => ctx.copyText(row.license_id, '许可证 ID')}>复制</Button>
+                <Tooltip title={translate('viewLicenseDetails')}><Button aria-label={translate('viewLicenseDetails')} size="small" type="text" icon={<FileKey2 size={16} />} onClick={() => ctx.setDetail({ title: translate('licenseDetailsLabel', { v0: row.license_id }), content: <JsonView data={row} /> })} /></Tooltip>
+                <Tooltip title={translate('configureModelAccess')}><Button aria-label={translate('configureModelAccess')} size="small" type="text" icon={<SlidersHorizontal size={16} />} onClick={() => ctx.setDetail({ title: translate('modelAccess', { v0: row.license_id }), content: <LicenseModelAccess licenseId={row.license_id} /> })} /></Tooltip>
+                <Button size="small" onClick={() => ctx.copyText(row.license_id, translate('licenseId'))}>{translate('copy')}</Button>
               </Space>
             ),
           },
@@ -693,25 +684,25 @@ function renderLicenseTable(ctx: RenderContext) {
 
 function renderInstallationTable(ctx: RenderContext) {
   return (
-    <Card title="安装实例" size="small" loading={ctx.loading}>
+    <Card title={translate('installation')} size="small" loading={ctx.loading}>
       <Table
         rowKey="installation_id"
         size="small"
         pagination={false}
         dataSource={ctx.payload.installations}
         columns={[
-          { title: '安装实例', dataIndex: 'installation_id' },
-          { title: '客户 ID', dataIndex: 'customer_id' },
-          { title: '伙伴 ID', dataIndex: 'partner_id' },
-          { title: '中心版本', dataIndex: 'center_version' },
-          { title: '资产数', dataIndex: 'asset_count' },
-          { title: '心跳', dataIndex: 'heartbeat_status', render: (value: string) => <Tag color={statusColor(value)}>{label(statusText, value)}</Tag> },
+          { title: translate('installation'), dataIndex: 'installation_id' },
+          { title: translate('customerId'), dataIndex: 'customer_id' },
+          { title: translate('partnerId'), dataIndex: 'partner_id' },
+          { title: translate('centerVersion'), dataIndex: 'center_version' },
+          { title: translate('assetCount'), dataIndex: 'asset_count' },
+          { title: translate('heartbeat'), dataIndex: 'heartbeat_status', render: (value: string) => <Tag color={statusColor(value)}>{label(statusText(), value)}</Tag> },
           {
-            title: '操作',
+            title: translate('actions'),
             render: (_, row: InstallationRow) => (
               <Space size={6}>
-                <Button size="small" onClick={() => ctx.setDetail({ title: `安装详情：${row.installation_id}`, content: <JsonView data={row} /> })}>查看详情</Button>
-                <Button size="small" onClick={() => ctx.copyText(row.installation_id, '安装实例 ID')}>复制</Button>
+                <Button size="small" onClick={() => ctx.setDetail({ title: translate('installationDetails', { v0: row.installation_id }), content: <JsonView data={row} /> })}>{translate('viewDetails')}</Button>
+                <Button size="small" onClick={() => ctx.copyText(row.installation_id, translate('installationId'))}>{translate('copy')}</Button>
               </Space>
             ),
           },
@@ -723,17 +714,17 @@ function renderInstallationTable(ctx: RenderContext) {
 
 function renderAuditTable(ctx: RenderContext) {
   return (
-    <Card title="最近云端审计" size="small" loading={ctx.loading}>
+    <Card title={translate('recentCloudActivity')} size="small" loading={ctx.loading}>
       <Table
         rowKey="audit_id"
         size="small"
         pagination={false}
         dataSource={ctx.payload.dashboard.recent_audit_items}
         columns={[
-          { title: '事件', dataIndex: 'event_type', render: (value: string) => label(eventText, value) },
-          { title: '时间', dataIndex: 'created_at', render: formatTime },
-          { title: '详情', dataIndex: 'payload', render: (value: Record<string, unknown>) => formatPayload(value) },
-          { title: '操作', render: (_, row: CloudOverview['recent_audit_items'][number]) => <Button size="small" onClick={() => ctx.setDetail({ title: `审计详情：${row.audit_id}`, content: <JsonView data={row} /> })}>查看详情</Button> },
+          { title: translate('incident'), dataIndex: 'event_type', render: (value: string) => label(eventText(), value) },
+          { title: translate('time'), dataIndex: 'created_at', render: formatTime },
+          { title: translate('detailsAction'), dataIndex: 'payload', render: (value: Record<string, unknown>) => formatPayload(value) },
+          { title: translate('actions'), render: (_, row: CloudOverview['recent_audit_items'][number]) => <Button size="small" onClick={() => ctx.setDetail({ title: translate('auditDetails', { v0: row.audit_id }), content: <JsonView data={row} /> })}>{translate('viewDetails')}</Button> },
         ]}
       />
     </Card>
@@ -748,36 +739,67 @@ function JsonView({ data }: { data: unknown }) {
   return <pre className="code-block">{JSON.stringify(data, null, 2)}</pre>;
 }
 
-function renderInstallCommand(copyText: (text: string, labelText?: string) => Promise<void>) {
-  const command = installCommand();
-  return (
-    <Space direction="vertical" size={12} className="full-width">
-      <Typography.Paragraph>给系统集成商的默认安装命令：</Typography.Paragraph>
-      <pre className="code-block">{command}</pre>
-      <Button icon={<ClipboardCopy size={16} />} onClick={() => copyText(command, '安装命令')}>复制安装命令</Button>
-    </Space>
-  );
+// Only public HTTPS origins can appear in the generated shell command.
+function httpsOrigin(value: string) {
+  const match = /^https:\/\/([A-Za-z0-9.-]+)(?::([0-9]{1,5}))?\/?$/.exec(value);
+  if (!match || match[1].length > 253) return '';
+  if (match[1].split('.').some(label => !label || label.length > 63 || label.startsWith('-') || label.endsWith('-'))) return '';
+  if (match[2] && (+match[2] < 1 || +match[2] > 65535)) return '';
+  return `https://${match[1]}${match[2] ? ':' + match[2] : ''}`;
+}
+
+function InstallCommand({ copyText }: { copyText: (text: string, labelText?: string) => Promise<void> }) {
+  const { language } = useLanguage();
+  const id = React.useId();
+  const [cloud, setCloud] = useState(() => httpsOrigin(window.location.origin));
+  const [center, setCenter] = useState('');
+  const cloudUrl = httpsOrigin(cloud);
+  const publicUrl = httpsOrigin(center);
+  const [checksum, setChecksum] = useState('');
+  const validChecksum = !checksum || /^[a-f0-9]{64}$/i.test(checksum);
+  const valid = Boolean(cloudUrl && (!center || publicUrl) && validChecksum);
+  const lang = language === 'en-US' ? 'en-US' : 'zh-CN';
+  const args = valid ? `'${cloudUrl}'${publicUrl ? ` --public-url '${publicUrl}'` : ''} --lang ${lang}` : '';
+  const command = valid ? [
+    checksum ? translate('installWithChecksum') : translate('installComment'),
+    '(',
+    '  set -eu',
+    '  set -- ./smartops-center-linux-amd64-*.run',
+    `  [ "$#" -eq 1 ] && [ -f "$1" ] || { echo '${translate('oneCenterPackage')}' >&2; exit 1; }`,
+    '  bundle="$1"',
+    ...(checksum ? [
+      '  actual="$(sha256sum < "$bundle")"',
+      `  [ "\${actual%% *}" = '${checksum.toLowerCase()}' ] || { echo '${translate('checksumMismatch')}' >&2; exit 1; }`,
+    ] : []),
+    '  chmod +x "$bundle"',
+    '  "$bundle" verify --require-signed',
+    `  "$bundle" check --cloud-url ${args}`,
+    `  sudo "$bundle" install --cloud-url ${args}`,
+    `  sudo "$bundle" health --lang ${lang}`,
+    ')',
+  ].join('\n') : '';
+  return <section className="install-command">
+    <p>{translate('defaultInstallationCommandForIntegrators')}</p>
+    <label htmlFor={id}>{translate('cloudOrigin')}</label>
+    <Input id={id} value={cloud} autoComplete="off" placeholder="https://cloud.example.org"
+      onChange={event => setCloud(event.target.value.trim())} status={cloud && !cloudUrl ? 'error' : undefined} />
+    <label htmlFor={id + '-center'}>{translate('publicOrigin')}</label>
+    <Input id={id + '-center'} value={center} autoComplete="off" placeholder="https://center.example.org"
+      onChange={event => setCenter(event.target.value.trim())} status={center && !publicUrl ? 'error' : undefined} />
+    <label htmlFor={id + '-checksum'}>{translate('publisherChecksum')}</label>
+    <Input id={id + '-checksum'} value={checksum} autoComplete="off" spellCheck={false}
+      placeholder={translate('publisherChecksumHint')} status={validChecksum ? undefined : 'error'}
+      aria-invalid={!validChecksum} onChange={event => setChecksum(event.target.value.trim())} />
+    {valid ? <pre className="code-block">{command}</pre> :
+      <Alert type="info" showIcon message={validChecksum ? translate('addressFormat') : translate('invalidChecksum')} />}
+    <Button type="primary" disabled={!valid} icon={<ClipboardCopy size={16} />}
+      onClick={() => copyText(command, translate('installationCommand'))}>{translate('copyInstallationCommand')}</Button>
+  </section>;
 }
 
 async function fetchItems<T>(url: string): Promise<T[]> {
   const payload = await apiJson<{ items: T[] }>(url);
   return payload.items;
-}
-
-async function apiJson<T>(url: string, options?: RequestInit): Promise<T> {
-  const response = await fetch(url, options);
-  if (!response.ok) {
-    let detail = `请求失败：${response.status}`;
-    try {
-      const body = await response.json();
-      detail = String(body.detail || detail);
-    } catch {
-      // Keep status-based detail.
-    }
-    if (response.status === 401 && url !== '/api/auth/login') window.dispatchEvent(new Event('smartops-auth-expired'));
-    throw new Error(detail);
-  }
-  return (await response.json()) as T;
 }
 
 function postBody(body: unknown): RequestInit {
@@ -815,7 +837,7 @@ function buildCustomerRows(payload: CloudPayload): CustomerRow[] {
 }
 
 function featureOptions() {
-  return Object.entries(featureText).map(([value, labelText]) => ({ value, label: labelText }));
+  return Object.entries(featureText()).map(([value, labelText]) => ({ value, label: labelText }));
 }
 
 function countRows(value?: CountMap) {
@@ -825,7 +847,7 @@ function countRows(value?: CountMap) {
 function countColumns(title: string) {
   return [
     { title, dataIndex: 'name' },
-    { title: '数量', dataIndex: 'count' },
+    { title: translate('quantity'), dataIndex: 'count' },
   ];
 }
 
@@ -838,12 +860,12 @@ function sum(values: number[]) {
 }
 
 function formatCountMap(value?: CountMap) {
-  if (!value || Object.keys(value).length === 0) return '暂无';
-  return Object.entries(value).map(([key, count]) => `${label(statusText, key)} ${count}`).join('，');
+  if (!value || Object.keys(value).length === 0) return translate('unavailable');
+  return Object.entries(value).map(([key, count]) => `${label(statusText(), key)} ${count}`).join('，');
 }
 
 function label(map: Record<string, string>, value?: string | null) {
-  if (!value) return '未知';
+  if (!value) return translate('unknown');
   return map[value] ?? value;
 }
 
@@ -860,45 +882,75 @@ function formatTime(value?: string | null) {
 
 function formatPayload(value: Record<string, unknown>) {
   const entries = Object.entries(value);
-  if (entries.length === 0) return '无';
+  if (entries.length === 0) return translate('none');
   return entries.map(([key, item]) => `${key}: ${String(item)}`).join('，');
 }
 
-function installCommand() {
-  const cloudUrl = typeof window !== 'undefined' ? window.location.origin : 'https://你的云授权后台地址';
-  return [
-    '# 先从云授权后台下载 smartops-commercial-v1-online-*.tar.gz 到客户现场服务器',
-    'tar -xzf smartops-commercial-v1-online-*.tar.gz',
-    'cd smartops-commercial-v1',
-    'cp deploy/docker-compose/.env.example deploy/docker-compose/.env',
-    `printf '\\nSMARTOPS_CLOUD_URL=${cloudUrl}\\nSMARTOPS_LICENSE_KEY=你的许可证Key\\n' >> deploy/docker-compose/.env`,
-    'scripts/install.sh',
-    'scripts/migrate.sh',
-  ].join('\n');
-}
-
 function errorMessage(err: unknown) {
-  return err instanceof Error ? err.message : '操作失败';
+  return err instanceof Error ? err.message : translate('operationFailed');
 }
 
 function AuthLoading({ label: labelText }: { label: string }) {
-  return <div className="auth-shell"><div className="auth-loading"><span className="brand-mark">C</span><Typography.Text>{labelText}</Typography.Text></div></div>;
+  return <div className="auth-shell"><div className="auth-loading"><span className="brand-mark" aria-hidden="true" /><Typography.Text>{labelText}</Typography.Text></div></div>;
 }
 
-function CloudLogin({ form, loading, error, onFinish }: { form: FormInstance<LoginValues>; loading: boolean; error: string | null; onFinish: (values: LoginValues) => void }) {
+function CloudLogin({ form, loading, error, onIdentityChange, onFinish }: {
+  form: FormInstance<LoginValues>;
+  loading: boolean;
+  error: SignInIssue | null;
+  onIdentityChange: () => void;
+  onFinish: (values: LoginValues) => void;
+}) {
+  const { t, locale } = useLanguage();
+  const needsCode = error === 'signInCodeRequired' || error === 'signInCodeDenied';
   return (
-    <ConfigProvider locale={zhCN} theme={{ algorithm: antdTheme.darkAlgorithm, token: { borderRadius: 6, colorPrimary: '#37d67a', colorBgLayout: '#050a12', colorBgContainer: '#141e27', colorText: '#f1f5f9', fontFamily: 'Inter, PingFang SC, Microsoft YaHei, system-ui, sans-serif' } }}>
+    <ConfigProvider locale={locale} theme={{
+      algorithm: antdTheme.darkAlgorithm,
+      token: {
+        borderRadius: 8, controlHeight: 42, colorPrimary: '#70e1c1', colorBgContainer: '#0f1d22',
+        colorText: '#edf8f6', fontFamily: 'Inter, PingFang SC, Microsoft YaHei, system-ui, sans-serif',
+      },
+    }}>
       <main className="auth-shell">
-        <section className="auth-panel" aria-label="SmartOps 云授权后台登录">
-          <div className="auth-brand"><span className="brand-mark">C</span><div><strong>SmartOps 云授权后台</strong><small>产品内部统一注册中心</small></div></div>
-          <div className="auth-heading"><Typography.Title level={3}>内部管理员登录</Typography.Title><Typography.Text type="secondary">此后台仅供 SmartOps 产品运营人员使用</Typography.Text></div>
-          {error ? <Alert type="error" showIcon message={error} /> : null}
-          <Form form={form} layout="vertical" requiredMark={false} onFinish={onFinish}>
-            <Form.Item name="username" label="用户名" rules={[{ required: true, message: '请输入用户名' }]}><Input autoComplete="username" placeholder="请输入内部管理员用户名" /></Form.Item>
-            <Form.Item name="password" label="密码" rules={[{ required: true, message: '请输入密码' }]}><Input.Password autoComplete="current-password" placeholder="请输入密码" /></Form.Item>
-            <Button type="primary" htmlType="submit" loading={loading} block>登录</Button>
-          </Form>
-          <Typography.Text className="auth-footnote">登录凭据由云端运行环境统一配置</Typography.Text>
+        <section className="auth-panel" aria-labelledby="sign-in">
+          <div className="auth-cover">
+            <div className="auth-brand">
+              <span className="brand-mark" aria-hidden="true" />
+              <div><strong>{t('brand')}</strong><small>{t('service')}</small></div>
+            </div>
+            <p>{t('tagline')}</p>
+          </div>
+          <div className="auth-content">
+            <div className="auth-locale"><LanguageSwitch /></div>
+            <div className="auth-heading">
+              <Typography.Title id="sign-in" level={1}>{t('signInTitle')}</Typography.Title>
+              <Typography.Text type="secondary">{t('signInHint')}</Typography.Text>
+            </div>
+            {error && <Alert type={error === 'signInCodeRequired' ? 'info' : 'error'} showIcon message={t(error)} />}
+            <Form form={form} layout="vertical" requiredMark={false} onFinish={onFinish}
+              disabled={loading} onValuesChange={(change) => {
+                if ('username' in change || 'password' in change) onIdentityChange();
+              }}>
+              <Form.Item name="username" label={t('username')} rules={[{ required: true, message: t('usernameHint') }]}>
+                <Input autoComplete="username" placeholder={t('usernameHint')} />
+              </Form.Item>
+              <Form.Item name="password" label={t('password')} rules={[{ required: true, message: t('passwordHint') }]}>
+                <Input.Password autoComplete="current-password" placeholder={t('passwordHint')} />
+              </Form.Item>
+              {needsCode && (
+                <Form.Item name="otp" label={t('authenticatorCode')} preserve={false}
+                  rules={[{ required: true, pattern: /^[0-9]{6}$/, message: t('authenticatorHint') }]}>
+                  <Input autoComplete="one-time-code" inputMode="numeric" maxLength={6} autoFocus
+                    placeholder={t('authenticatorHint')} />
+                </Form.Item>
+              )}
+              <Button type="primary" htmlType="submit" loading={loading} block>{t('signIn')}</Button>
+            </Form>
+            <details className="auth-help">
+              <summary>{t('signInHelp')}</summary>
+              <p>{t('signInFooter')}</p>
+            </details>
+          </div>
         </section>
       </main>
     </ConfigProvider>

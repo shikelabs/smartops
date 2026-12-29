@@ -168,7 +168,7 @@ def get_agent_dispatcher(
     from center.backend.app.agents.codex_execution import CodexExecutionClient
     from center.backend.app.agents.interaction import InteractionAgent
     from center.backend.app.agents.model_factory import (
-        ai_runtime_registration_enabled,
+        eligible_agent_types,
         build_diagnosis_model_client,
         build_execution_task_planner,
         build_execution_risk_model_client,
@@ -179,6 +179,7 @@ def get_agent_dispatcher(
     from center.backend.app.agents.supervisor import SupervisorAgent
     from center.backend.app.worker.collection import enqueue_collection_run
 
+    eligible = eligible_agent_types(session)
     dispatcher = AgentDispatcher(
         {
             "approval": ApprovalAgent(
@@ -193,7 +194,7 @@ def get_agent_dispatcher(
                 session,
                 codex_executor=(
                     CodexExecutionClient(session)
-                    if ai_runtime_registration_enabled(session) and codex_execution_enabled()
+                    if "diagnosis" in eligible and codex_execution_enabled()
                     else None
                 ),
             ),
@@ -213,7 +214,7 @@ def get_agent_dispatcher(
             ),
         }
     )
-    if ai_runtime_registration_enabled(session):
+    if "diagnosis" in eligible:
         dispatcher.register(
             "diagnosis",
             DiagnosisAgent(

@@ -53,6 +53,13 @@ _SECRET_TEXT_PATTERNS = (
 
 
 class AgentRuntimeStatusResponse(BaseModel):
+    requested_mode: str
+    approved_stage: str
+    action_stage: bool
+    eligible_handlers: list[str]
+    max_model_calls: int
+    diagnosis_locale: str | None = None
+    max_followup_rounds: int
     runtime_mode: str
     enabled: bool
     session_counts: dict[str, int]

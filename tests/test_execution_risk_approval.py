@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+import pytest
 from sqlalchemy import select
 
 from aiops_common.agent_contracts import RiskProposal
@@ -20,6 +21,8 @@ from center.backend.app.models import (
     ExecutionTask,
     RiskAssessment,
 )
+
+pytestmark = pytest.mark.usefixtures("active_agent_stage")
 
 
 class _RiskModel:
@@ -354,13 +357,13 @@ def _seed_capability_workflow(session):
     return task, risk_task
 
 
-def _seed_planned_workflow(session, *, risk_level: str, tool_name: str):
+def _seed_planned_workflow(session, *, risk_level: str, tool_name: str, mode: str = "active"):
     runtime = AgentRuntimeRepository(session).create_session(
         kind="operator_execution",
         goal="执行测试任务",
         trigger_source="console",
         asset_ids=["asset_000001"],
-        runtime_mode="active",
+        runtime_mode=mode,
     )
     task = ExecutionTask(
         execution_task_id=f"optask_{risk_level.lower()}",
@@ -415,3 +418,40 @@ def _seed_planned_workflow(session, *, risk_level: str, tool_name: str):
         max_attempts=2,
     )
     return task, risk_task
+
+
+def test_risk_review_cannot_issue_a_grant_after_an_active_runtime_is_capped(monkeypatch):
+    engine, factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_MODE", "active")
+    monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE", "diagnosis")
+    with factory() as session:
+        _, task = _seed_planned_workflow(session, risk_level="R0", tool_name="execution.observe.v1")
+        claimed = AgentRuntimeRepository(session).claim_task(task.task_id)
+        def forbidden(*args):
+            pytest.fail("a downgraded session may not call a model or issue an execution task")
+        with pytest.raises(ValueError, match="runtime mode"):
+            ExecutionRiskApprovalAgent(session, model_client=forbidden, task_enqueuer=forbidden).run(claimed)
+        assert session.scalar(select(ExecutionGrant)) is None
+        assert session.scalar(select(ApprovalRequest)) is None
+
+
+@pytest.mark.parametrize("mode", ["shadow", "diagnosis"])
+def test_readonly_risk_assessment_never_issues_approval_or_execution(mode, monkeypatch):
+    engine, factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE", mode)
+    enqueued = []
+    model = _RiskModel(RiskProposal(
+        suggested_risk="R0", risk_reasons=["只读"], affected_assets=["asset_000001"],
+        change_scope="只读", possible_failures=["无法访问"], required_approval_role=None,
+    ))
+    with factory() as session:
+        record, task = _seed_planned_workflow(session, risk_level="R0", tool_name="execution.observe.v1", mode=mode)
+        claimed = AgentRuntimeRepository(session).claim_task(task.task_id)
+        result = ExecutionRiskApprovalAgent(session, model_client=model, task_enqueuer=enqueued.append).run(claimed)
+        assert result.output_summary["outcome"] == f"{mode}_assessed"
+        assert session.get(ExecutionTask, record.execution_task_id, populate_existing=True).status == "planned"
+        assert session.scalar(select(ExecutionGrant)) is None
+        assert session.scalar(select(ApprovalRequest)) is None
+        assert not enqueued

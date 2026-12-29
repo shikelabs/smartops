@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
@@ -37,7 +38,7 @@ from center.backend.app.models import (
 )
 from center.backend.app.services.cloud_heartbeat import CloudHeartbeatResult
 from center.backend.app.services.incidents import ApprovalRepository
-from center.backend.app.services.licenses import CloudLicenseActivationError
+from center.backend.app.services.licenses import CloudLicenseActivationError, LicenseStatusRepository
 from center.backend.app.state import state
 
 
@@ -57,8 +58,7 @@ def test_center_asset_and_collection_job_api_write_to_database(tmp_path) -> None
     app.dependency_overrides[center_main.get_agent_runtime_mode] = lambda: "active"
     state.assets.clear()
     state.collection_jobs.clear()
-    state.license_claims = _active_claims()
-    state.last_heartbeat_at = datetime.now(timezone.utc)
+    _install_active_license(session_factory)
 
     try:
         client = TestClient(app)
@@ -339,7 +339,7 @@ def test_ai_config_status_reports_managed_service_without_customer_secret_instru
         assert body["provider"] == "smartops_managed"
         assert body["credential_policy"] == "cloud_managed"
         assert body["customer_visible_secret"] is False
-        assert body["message"] == "托管 AI 服务未启用：请联系 SmartOps 云授权后台开通。"
+        assert body["message"] == "托管 AI 服务未启用：请联系 玄雀 WardFinch 云授权后台开通。"
         assert "SMARTOPS_AI" not in str(body)
         assert "API_KEY" not in str(body)
     finally:
@@ -488,8 +488,7 @@ def test_collection_job_creation_validates_asset_ids_from_database() -> None:
     app.dependency_overrides[get_session] = override_session
     state.assets.clear()
     state.collection_jobs.clear()
-    state.license_claims = _active_claims()
-    state.last_heartbeat_at = datetime.now(timezone.utc)
+    _install_active_license(session_factory)
 
     try:
         client = TestClient(app)
@@ -519,8 +518,7 @@ def test_collection_job_creation_persists_schedule_timezone_and_next_run() -> No
     app.dependency_overrides[get_session] = override_session
     state.assets.clear()
     state.collection_jobs.clear()
-    state.license_claims = _active_claims()
-    state.last_heartbeat_at = datetime.now(timezone.utc)
+    _install_active_license(session_factory)
 
     try:
         client = TestClient(app)
@@ -575,8 +573,7 @@ def test_collection_job_creation_defaults_timezone_to_asia_shanghai_when_omitted
     app.dependency_overrides[get_session] = override_session
     state.assets.clear()
     state.collection_jobs.clear()
-    state.license_claims = _active_claims()
-    state.last_heartbeat_at = datetime.now(timezone.utc)
+    _install_active_license(session_factory)
 
     try:
         client = TestClient(app)
@@ -625,8 +622,7 @@ def test_collection_job_creation_rejects_invalid_schedule_in_chinese() -> None:
     app.dependency_overrides[get_session] = override_session
     state.assets.clear()
     state.collection_jobs.clear()
-    state.license_claims = _active_claims()
-    state.last_heartbeat_at = datetime.now(timezone.utc)
+    _install_active_license(session_factory)
 
     try:
         client = TestClient(app)
@@ -669,8 +665,7 @@ def test_collection_job_creation_rejects_invalid_timezone_in_chinese() -> None:
     app.dependency_overrides[get_session] = override_session
     state.assets.clear()
     state.collection_jobs.clear()
-    state.license_claims = _active_claims()
-    state.last_heartbeat_at = datetime.now(timezone.utc)
+    _install_active_license(session_factory)
 
     try:
         client = TestClient(app)
@@ -718,8 +713,7 @@ def test_collection_job_run_api_creates_queued_run_and_enqueues_without_inline_e
     app.dependency_overrides[center_main.get_agent_task_enqueuer] = lambda: enqueue
     app.dependency_overrides[center_main.get_agent_runtime_mode] = lambda: "active"
     app.dependency_overrides[center_main.get_ssh_runner] = lambda: ssh_runner
-    state.license_claims = _active_claims()
-    state.last_heartbeat_at = datetime.now(timezone.utc)
+    _install_active_license(session_factory)
 
     try:
         client = TestClient(app)
@@ -784,8 +778,7 @@ def test_collection_job_run_returns_503_and_audits_when_enqueue_fails(tmp_path) 
     app.dependency_overrides[center_main.get_raw_log_store] = lambda: FileRawLogStore(root=tmp_path)
     app.dependency_overrides[center_main.get_agent_task_enqueuer] = lambda: _FailingCollectionRunEnqueuer("broker unavailable")
     app.dependency_overrides[center_main.get_agent_runtime_mode] = lambda: "active"
-    state.license_claims = _active_claims()
-    state.last_heartbeat_at = datetime.now(timezone.utc)
+    _install_active_license(session_factory)
 
     try:
         client = TestClient(app)
@@ -847,8 +840,7 @@ def test_collection_job_run_returns_chinese_409_when_job_already_has_active_run(
     app.dependency_overrides[get_session] = override_session
     app.dependency_overrides[center_main.get_agent_task_enqueuer] = lambda: enqueue
     app.dependency_overrides[center_main.get_agent_runtime_mode] = lambda: "active"
-    state.license_claims = _active_claims()
-    state.last_heartbeat_at = datetime.now(timezone.utc)
+    _install_active_license(session_factory)
 
     try:
         client = TestClient(app)
@@ -887,8 +879,7 @@ def test_collection_job_disable_and_enable_persist_and_recompute_cron_next_run()
             yield session
 
     app.dependency_overrides[get_session] = override_session
-    state.license_claims = _active_claims()
-    state.last_heartbeat_at = datetime.now(timezone.utc)
+    _install_active_license(session_factory)
 
     try:
         client = TestClient(app)
@@ -938,8 +929,7 @@ def test_collection_job_enable_keeps_manual_next_run_none_and_toggle_returns_404
             yield session
 
     app.dependency_overrides[get_session] = override_session
-    state.license_claims = _active_claims()
-    state.last_heartbeat_at = datetime.now(timezone.utc)
+    _install_active_license(session_factory)
 
     try:
         client = TestClient(app)
@@ -989,8 +979,7 @@ def test_collection_job_toggle_requires_collection_capability() -> None:
     claims = _active_claims()
     claims.enabled_features.remove("collection")
     app.dependency_overrides[get_session] = override_session
-    state.license_claims = claims
-    state.last_heartbeat_at = datetime.now(timezone.utc)
+    _install_active_license(session_factory, claims)
 
     try:
         response = TestClient(app).post("/api/collection/jobs/job_capability/disable")
@@ -1004,7 +993,7 @@ def test_collection_job_toggle_requires_collection_capability() -> None:
         app.dependency_overrides.clear()
 
 
-def test_collection_run_worker_uses_asset_credential_backed_ssh_executor(tmp_path) -> None:
+def test_collection_run_worker_uses_asset_credential_backed_ssh_executor(tmp_path, active_agent_stage) -> None:
     engine, session_factory = create_sqlite_memory_session_factory()
     initialize_database(engine)
     ssh_runner = _RecordingSSHRunner()
@@ -1022,9 +1011,7 @@ def test_collection_run_worker_uses_asset_credential_backed_ssh_executor(tmp_pat
         raw_log_root=tmp_path,
         ssh_runner=ssh_runner,
     )
-    app.dependency_overrides[center_main.get_agent_runtime_mode] = lambda: "active"
-    state.license_claims = _active_claims()
-    state.last_heartbeat_at = datetime.now(timezone.utc)
+    _install_active_license(session_factory)
 
     try:
         client = TestClient(app)
@@ -1110,8 +1097,7 @@ def test_asset_test_ssh_uses_asset_credential_backed_runner() -> None:
 
     app.dependency_overrides[get_session] = override_session
     app.dependency_overrides[center_main.get_ssh_runner] = lambda: ssh_runner
-    state.license_claims = _active_claims()
-    state.last_heartbeat_at = datetime.now(timezone.utc)
+    _install_active_license(session_factory)
 
     try:
         client = TestClient(app)
@@ -1168,8 +1154,7 @@ def test_credential_api_writes_encrypted_secret_to_database_without_leaking_it()
 
     app.dependency_overrides[get_session] = override_session
     state.credentials.clear()
-    state.license_claims = _active_claims()
-    state.last_heartbeat_at = datetime.now(timezone.utc)
+    _install_active_license(session_factory)
 
     try:
         client = TestClient(app)
@@ -1218,8 +1203,7 @@ def test_im_channel_api_persists_three_channel_types_without_leaking_secrets() -
             yield session
 
     app.dependency_overrides[get_session] = override_session
-    state.license_claims = _active_claims()
-    state.last_heartbeat_at = datetime.now(timezone.utc)
+    _install_active_license(session_factory)
 
     try:
         client = TestClient(app)
@@ -1278,8 +1262,7 @@ def test_im_channel_test_endpoint_delivers_safe_test_message(monkeypatch) -> Non
 
     monkeypatch.setattr(center_main, "send_webhook", fake_send_webhook, raising=False)
     app.dependency_overrides[get_session] = override_session
-    state.license_claims = _active_claims()
-    state.last_heartbeat_at = datetime.now(timezone.utc)
+    _install_active_license(session_factory)
 
     try:
         client = TestClient(app)
@@ -1303,7 +1286,7 @@ def test_im_channel_test_endpoint_delivers_safe_test_message(monkeypatch) -> Non
                 "channel_type": "feishu",
                 "webhook_url": "https://im.example.test/feishu/token",
                 "message": {
-                    "title": "SmartOps 通知接入测试",
+                    "title": "玄雀 WardFinch 通知接入测试",
                     "risk_level": "测试",
                     "approval_url": "本消息用于验证 IM 通道可用性，无需审批。",
                 },
@@ -1350,8 +1333,7 @@ def test_im_command_endpoint_lists_analyzes_and_creates_safe_approval(monkeypatc
     app.dependency_overrides[get_session] = override_session
     app.dependency_overrides[center_main.get_ai_provider] = lambda: fake_ai
     state.approval_store = InMemoryApprovalTokenStore()
-    state.license_claims = _active_claims()
-    state.last_heartbeat_at = datetime.now(timezone.utc)
+    _install_active_license(session_factory)
 
     with session_factory() as session:
         session.add(
@@ -1375,7 +1357,7 @@ def test_im_command_endpoint_lists_analyzes_and_creates_safe_approval(monkeypatc
                 "channel_id": "im_000001",
                 "conversation_id": "oc_demo",
                 "sender_id": "user_demo",
-                "text": "@SmartOps 查看异常",
+                "text": "@WardFinch 查看异常",
             },
         )
         assert listed.status_code == 200
@@ -1389,7 +1371,7 @@ def test_im_command_endpoint_lists_analyzes_and_creates_safe_approval(monkeypatc
                 "channel_id": "im_000001",
                 "conversation_id": "oc_demo",
                 "sender_id": "user_demo",
-                "text": "@SmartOps 分析 inc_im_nginx",
+                "text": "@玄雀 分析 inc_im_nginx",
             },
         )
         assert analyzed.status_code == 200
@@ -1436,34 +1418,23 @@ def test_im_command_endpoint_approves_and_rejects_pending_approval() -> None:
 
     app.dependency_overrides[get_session] = override_session
     app.dependency_overrides[center_main.get_playbook_command_executor] = lambda: _fake_playbook_executor
-    state.license_claims = _active_claims()
-    state.last_heartbeat_at = datetime.now(timezone.utc)
+    _install_active_license(session_factory)
 
     with session_factory() as session:
-        session.add_all(
-            [
-                ApprovalRequest(
-                    approval_request_id="apr_im_approve",
-                    incident_id="inc_im_nginx",
-                    playbook_id="nginx_config_test",
-                    risk_level="R1",
-                    status="pending",
-                    channel_id="im_000001",
-                    approval_group="运维审批组",
-                    params={},
-                ),
-                ApprovalRequest(
-                    approval_request_id="apr_im_reject",
-                    incident_id="inc_im_caddy",
-                    playbook_id="caddy_config_test",
-                    risk_level="R1",
-                    status="pending",
-                    channel_id="im_000002",
-                    approval_group="运维审批组",
-                    params={},
-                ),
-            ]
+        from center.backend.app.schemas import ApprovalRequestCreate
+
+        _seed_actionable_analysis(session, "inc_im_nginx", "nginx_config_test")
+        ApprovalRepository(session).create(
+            "apr_im_approve", "inc_im_nginx",
+            ApprovalRequestCreate(playbook_id="nginx_config_test", risk_level="R1",
+                                  channel_id="im_000001", approval_group="运维审批组"),
         )
+        # History is still viewable and rejectable without a snapshot.
+        session.add(ApprovalRequest(
+            approval_request_id="apr_im_reject", incident_id="inc_im_caddy",
+            playbook_id="caddy_config_test", risk_level="R1", status="pending",
+            channel_id="im_000002", approval_group="运维审批组", params={},
+        ))
         session.commit()
 
     try:
@@ -1527,8 +1498,7 @@ def test_approval_request_sends_im_notification_with_public_token_link(monkeypat
     monkeypatch.setattr(center_main, "deliver_im_notification", fake_deliver_im_notification, raising=False)
     app.dependency_overrides[get_session] = override_session
     state.approval_store = InMemoryApprovalTokenStore()
-    state.license_claims = _active_claims()
-    state.last_heartbeat_at = datetime.now(timezone.utc)
+    _install_active_license(session_factory)
 
     try:
         client = TestClient(app)
@@ -1581,8 +1551,7 @@ def test_public_approval_get_previews_token_without_consuming_it() -> None:
     app.dependency_overrides[get_session] = override_session
     app.dependency_overrides[center_main.get_playbook_command_executor] = lambda: _fake_playbook_executor
     state.approval_store = InMemoryApprovalTokenStore()
-    state.license_claims = _active_claims()
-    state.last_heartbeat_at = datetime.now(timezone.utc)
+    _install_active_license(session_factory)
 
     try:
         client = TestClient(app)
@@ -1635,8 +1604,7 @@ def test_public_approval_executes_playbook_through_asset_ssh_runner() -> None:
     app.dependency_overrides[get_session] = override_session
     app.dependency_overrides[center_main.get_ssh_runner] = lambda: ssh_runner
     state.approval_store = InMemoryApprovalTokenStore()
-    state.license_claims = _active_claims()
-    state.last_heartbeat_at = datetime.now(timezone.utc)
+    _install_active_license(session_factory)
 
     try:
         client = TestClient(app)
@@ -1716,8 +1684,7 @@ def test_incident_analysis_and_public_approval_flow_write_to_database() -> None:
     state.approval_requests.clear()
     state.action_runs.clear()
     state.approval_store = InMemoryApprovalTokenStore()
-    state.license_claims = _active_claims()
-    state.last_heartbeat_at = datetime.now(timezone.utc)
+    _install_active_license(session_factory)
     app.dependency_overrides[center_main.get_ai_provider] = lambda: _RecordingAIProvider()
     app.dependency_overrides[center_main.get_playbook_command_executor] = lambda: _fake_playbook_executor
 
@@ -1817,8 +1784,7 @@ def test_incident_analysis_uses_provider_context_and_persists_outbound_audit() -
 
     app.dependency_overrides[get_session] = override_session
     app.dependency_overrides[center_main.get_ai_provider] = lambda: fake_provider
-    state.license_claims = _active_claims()
-    state.last_heartbeat_at = datetime.now(timezone.utc)
+    _install_active_license(session_factory)
 
     try:
         client = TestClient(app)
@@ -1856,8 +1822,7 @@ def test_event_center_exposes_ai_result_and_only_allows_actionable_approval() ->
 
     app.dependency_overrides[get_session] = override_session
     app.dependency_overrides[center_main.get_ai_provider] = lambda: _NoActionAIProvider()
-    state.license_claims = _active_claims()
-    state.last_heartbeat_at = datetime.now(timezone.utc)
+    _install_active_license(session_factory)
 
     try:
         client = TestClient(app)
@@ -1922,8 +1887,7 @@ def test_stale_or_intermediate_diagnosis_cannot_be_approved() -> None:
             yield session
 
     app.dependency_overrides[get_session] = override_session
-    state.license_claims = _active_claims()
-    state.last_heartbeat_at = datetime.now(timezone.utc)
+    _install_active_license(session_factory)
     try:
         with session_factory() as session:
             session.add(
@@ -2179,8 +2143,7 @@ def test_console_approval_executes_playbook_and_writes_action_run() -> None:
     app.dependency_overrides[get_session] = override_session
     app.dependency_overrides[center_main.get_playbook_command_executor] = lambda: _fake_playbook_executor
     state.approval_store = InMemoryApprovalTokenStore()
-    state.license_claims = _active_claims()
-    state.last_heartbeat_at = datetime.now(timezone.utc)
+    _install_active_license(session_factory)
 
     try:
         client = TestClient(app)
@@ -2222,7 +2185,9 @@ def test_console_approval_executes_playbook_and_writes_action_run() -> None:
         app.dependency_overrides.clear()
 
 
-def test_p0_operational_closed_loop_surfaces_recent_chain_on_dashboard(tmp_path) -> None:
+def test_p0_operational_closed_loop_surfaces_recent_chain_on_dashboard(tmp_path, monkeypatch) -> None:
+    # Exercise the deployed default all the way through synchronous analysis and approval.
+    monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_MODE", "off")
     engine, session_factory = create_sqlite_memory_session_factory()
     initialize_database(engine)
     ssh_runner = _RecordingSSHRunner()
@@ -2236,15 +2201,13 @@ def test_p0_operational_closed_loop_surfaces_recent_chain_on_dashboard(tmp_path)
     app.dependency_overrides[center_main.get_raw_log_store] = lambda: FileRawLogStore(root=tmp_path)
     app.dependency_overrides[center_main.get_ssh_runner] = lambda: ssh_runner
     app.dependency_overrides[center_main.get_ai_provider] = lambda: fake_ai
-    app.dependency_overrides[center_main.get_agent_task_enqueuer] = lambda: _InlineCollectionRunEnqueuer(
+    app.dependency_overrides[center_main.get_collection_run_enqueuer] = lambda: _InlineCollectionRunEnqueuer(
         session_factory=session_factory,
         raw_log_root=tmp_path,
         ssh_runner=ssh_runner,
-    )
-    app.dependency_overrides[center_main.get_agent_runtime_mode] = lambda: "active"
+    )._run_collection
     state.approval_store = InMemoryApprovalTokenStore()
-    state.license_claims = _active_claims()
-    state.last_heartbeat_at = datetime.now(timezone.utc)
+    _install_active_license(session_factory)
 
     try:
         client = TestClient(app)
@@ -2292,7 +2255,8 @@ def test_p0_operational_closed_loop_surfaces_recent_chain_on_dashboard(tmp_path)
 
         run_response = client.post(f"/api/collection/jobs/{job_response.json()['job_id']}/run")
         assert run_response.status_code == 202
-        assert run_response.json()["status"] == "success"
+        run_result = client.get(f"/api/collection/runs/{run_response.json()['run_id']}")
+        assert run_result.json()["status"] == "success"
 
         incidents = client.get("/api/incidents").json()["items"]
         incident = next(item for item in incidents if item["title"] == "Nginx 上游超时")
@@ -2458,8 +2422,7 @@ def test_center_dashboard_summarizes_local_operations_loop() -> None:
         session.commit()
 
     app.dependency_overrides[get_session] = override_session
-    state.license_claims = _active_claims()
-    state.last_heartbeat_at = datetime.now(timezone.utc)
+    _install_active_license(session_factory)
 
     try:
         client = TestClient(app)
@@ -2489,7 +2452,7 @@ def test_center_dashboard_summarizes_local_operations_loop() -> None:
             "pending_approvals": 1,
             "executed_actions": 2,
             "verified_actions": 2,
-            "audit_events": 1,
+            "audit_events": 2,  # Activation and the seeded operational audit.
         }
         assert body["recent_items"][0]["title"] == "Nginx 5xx 响应异常"
         assert body["recent_items"][0]["type"] == "incident"
@@ -2539,8 +2502,7 @@ def test_weekly_report_api_generates_and_lists_persisted_report() -> None:
         session.commit()
 
     app.dependency_overrides[get_session] = override_session
-    state.license_claims = _active_claims()
-    state.last_heartbeat_at = datetime.now(timezone.utc)
+    _install_active_license(session_factory)
 
     try:
         client = TestClient(app)
@@ -2550,7 +2512,7 @@ def test_weekly_report_api_generates_and_lists_persisted_report() -> None:
         body = created.json()
         assert body["report_id"].startswith("weekly_")
         assert body["health_score"] == 0
-        assert "# SmartOps 运维周报" in body["content_markdown"]
+        assert "# 玄雀 WardFinch 运维周报" in body["content_markdown"]
         assert body["stats"]["problems_found"] == 1
         assert body["stats"]["problems_handled"] == 0
 
@@ -2619,8 +2581,7 @@ def test_collection_run_list_and_detail_api_reads_database_state() -> None:
         session.commit()
 
     app.dependency_overrides[get_session] = override_session
-    state.license_claims = _active_claims()
-    state.last_heartbeat_at = datetime.now(timezone.utc)
+    _install_active_license(session_factory)
 
     try:
         client = TestClient(app)
@@ -2676,6 +2637,11 @@ def test_collection_run_list_and_detail_api_reads_database_state() -> None:
         assert missing.json()["detail"] == "collection run not found"
     finally:
         app.dependency_overrides.clear()
+
+
+def _install_active_license(session_factory, claims: LicenseClaims | None = None) -> None:
+    with session_factory() as session:
+        LicenseStatusRepository(session).upsert(claims or _active_claims(), "active", datetime.now(timezone.utc))
 
 
 def _active_claims() -> LicenseClaims:
@@ -2906,3 +2872,123 @@ class _InlineCollectionRunEnqueuer:
                 raw_log_store=FileRawLogStore(root=self.raw_log_root),
                 executor=center_main.DatabaseSSHCommandExecutor(session, self.ssh_runner),
             )
+
+
+@pytest.mark.parametrize("route", ["console", "public"])
+@pytest.mark.parametrize("invalid", ["missing", "changed", "revoked", "disabled", "secret", "scope"])
+def test_approval_decisions_recheck_live_authority_and_never_trust_client_snapshots(route, invalid, monkeypatch):
+    engine, factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+
+    def override_session():
+        with factory() as scoped:
+            yield scoped
+
+    def unexpected_command(*args, **kwargs):
+        pytest.fail("Refused approval must not dispatch an action")
+
+    monkeypatch.setitem(app.dependency_overrides, get_session, override_session)
+    monkeypatch.setitem(app.dependency_overrides, center_main.get_playbook_command_executor, lambda: unexpected_command)
+    monkeypatch.setattr(state, "approval_store", InMemoryApprovalTokenStore())
+    monkeypatch.setattr(state, "license_claims", _active_claims())
+    monkeypatch.setattr(state, "last_heartbeat_at", datetime.now(timezone.utc))
+    client = TestClient(app)
+    with factory() as session:
+        LicenseStatusRepository(session).upsert(state.license_claims, "active", state.last_heartbeat_at)
+        _seed_actionable_analysis(session, "inc_bound", "nginx_config_test")
+        session.get(Incident, "inc_bound").asset_ids = ["asset_allowed"]
+        session.commit()
+    params = {"asset_id": "other_asset" if invalid == "scope" else "asset_allowed"}
+    if invalid == "secret":
+        params["extra"] = {"password": "private-fixture-value"}
+    created = client.post("/api/incidents/inc_bound/approval-requests", json={
+        "playbook_id": "nginx_config_test", "risk_level": "R1", "channel_id": "console",
+        "approval_group": "oncall", "params": params,
+        "action_snapshot": {"incident_id": "forged", "playbook_sha256": "forged"},
+    })
+    if invalid in {"secret", "scope"}:
+        assert created.status_code in (400, 409, 422)
+        assert "private-fixture-value" not in created.text
+        with factory() as session:
+            assert not session.scalar(select(ApprovalRequest))
+        return
+    assert created.status_code == 201
+    approval_id = created.json()["approval_request_id"]
+    token = created.json()["public_approval_token"]
+    with factory() as session:
+        saved = session.get(ApprovalRequest, approval_id)
+        assert saved.action_snapshot["incident_id"] == "inc_bound"
+        assert saved.action_snapshot["playbook_sha256"] != "forged"
+        if invalid == "missing":
+            saved.action_snapshot = None
+        if invalid == "changed":
+            session.get(Incident, "inc_bound").evidence_revision += 1
+        if invalid == "revoked":
+            session.delete(LicenseStatusRepository(session).latest())
+            monkeypatch.setattr(state, "license_claims", None)
+        if invalid == "disabled":
+            LicenseStatusRepository(session).upsert(_active_claims(), "disabled", datetime.now(timezone.utc))
+        session.commit()
+    url = f"/api/public/approvals/{token}" if route == "public" else f"/api/approvals/{approval_id}/approve"
+    refused = client.post(url, json={"action": "approve"})
+    assert refused.status_code == (403 if invalid in {"revoked", "disabled"} else 409)
+    assert client.get(f"/api/public/approvals/{token}").status_code == 200
+    with factory() as session:
+        assert session.get(ApprovalRequest, approval_id).status == "pending"
+        assert not session.scalar(select(ActionRun))
+
+
+@pytest.mark.parametrize("invalid", ["disabled", "removed", "mismatched", "malformed"])
+def test_console_and_managed_ai_use_live_installation_not_stale_memory(invalid, monkeypatch):
+    engine, factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+
+    def override_session():
+        with factory() as session:
+            yield session
+
+    monkeypatch.setitem(app.dependency_overrides, get_session, override_session)
+    monkeypatch.setattr(state, "license_claims", _active_claims())
+    monkeypatch.setattr(state, "last_heartbeat_at", datetime.now(timezone.utc))
+    client = TestClient(app)
+    with factory() as session:
+        repository = LicenseStatusRepository(session)
+        installation = repository.upsert(state.license_claims, "active", state.last_heartbeat_at, _active_token())
+        assert client.get("/api/license/status").json()["status"] == "active"
+        assert client.get("/api/ai/config").json()["configured"]
+        if invalid == "disabled":
+            installation.status = "disabled"
+        elif invalid == "removed":
+            session.delete(installation)
+        elif invalid == "mismatched":
+            installation.license_id = "different"
+        else:
+            installation.token_payload = {"malformed": True}
+        session.commit()
+    observed = client.get("/api/license/status").json()
+    assert observed["status"] in {"unlicensed", "read_only"}
+    assert observed["enabled_features"] == []
+    assert not client.get("/api/ai/config").json()["configured"]
+    with factory() as session:
+        assert center_main.get_ai_provider(session, None) is None
+        with pytest.raises(center_main.HTTPException):
+            center_main.get_execution_task_planner(session, None)
+    assert client.get("/api/assets").status_code == 200
+    assert client.post("/api/assets", json={
+        "hostname": "limited", "ip": "192.0.2.1", "asset_type": "host", "os_type": "linux",
+    }).status_code == 403
+
+
+def test_guard_refreshes_a_cached_installation_after_scheduler_revocation(install_execution_license):
+    engine, factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    with factory() as session:
+        install_execution_license(session)
+        record = LicenseStatusRepository(session).latest()
+        guard = center_main.GuardClient()
+        assert guard.check_persisted_feature(session, "playbook_execution")
+        with factory() as scheduler:
+            LicenseStatusRepository(scheduler).latest().status = "disabled"
+            scheduler.commit()
+        assert not guard.check_persisted_feature(session, "playbook_execution")
+        assert record.status == "disabled"

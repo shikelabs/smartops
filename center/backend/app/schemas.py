@@ -4,7 +4,7 @@ from datetime import date
 from email.utils import parseaddr
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 
 from center.backend.app.services.collection_jobs import (
@@ -142,6 +142,7 @@ class SMTPTestRequest(BaseModel):
 
 
 class NotificationPoliciesUpdate(BaseModel):
+    event_locales: dict[str, Literal["zh-CN", "en-US"]] | None = None
     recipient_groups: dict[str, list[str]] = Field(default_factory=dict)
     event_groups: dict[str, list[str]] = Field(default_factory=dict)
     enabled_events: dict[str, bool] = Field(default_factory=dict)
@@ -455,7 +456,12 @@ def validate_credential_secret(credential_type: CredentialType, secret: dict[str
         raise PydanticCustomError("credential_secret", "凭据密钥字段不能为空")
 
 
+class IMChannelLocaleUpdate(BaseModel):
+    locale: Literal["zh-CN", "en-US"]
+
+
 class IMChannelCreate(BaseModel):
+    locale: Literal["zh-CN", "en-US"] = "zh-CN"
     channel_type: Literal["feishu", "dingtalk", "wecom"]
     webhook_url: str
     signing_secret: str | None = None
@@ -502,6 +508,40 @@ class DirectIMInboundMessage(BaseModel):
     sender_name: str | None = Field(default=None, max_length=255)
     context_token: str | None = Field(default=None, max_length=4096)
     text: str = Field(min_length=1, max_length=4000)
+
+
+class RiskReviewDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    expected_version: int = Field(ge=0)
+    evidence_revision: int = Field(ge=1)
+    state: Literal[
+        "investigating", "confirmed", "pending_remediation", "remediating", "verifying",
+        "resolved", "accepted", "false_positive", "waived",
+    ]
+    reason: Literal[
+        "reassess", "evidence_checked", "work_planned", "work_started", "work_completed",
+        "verified", "impact_accepted", "expected_activity", "temporary_control",
+    ]
+    duration_days: int | None = Field(default=None, ge=1, le=30)
+    verification_run_id: str | None = Field(default=None, min_length=1, max_length=64)
+
+    @model_validator(mode="after")
+    def require_decision_scope(self) -> "RiskReviewDecision":
+        timed = self.state in {"accepted", "false_positive", "waived"}
+        if timed != (self.duration_days is not None):
+            raise ValueError("仅限时决定需要指定有效期")
+        if (self.state == "resolved") != (self.verification_run_id is not None):
+            raise ValueError("仅确认已解决时需要复核批次")
+        return self
+
+
+class HostBaselineReview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal["publish", "restore"]
+    expected_version: int = Field(ge=0, strict=True)
+    review_id: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
 class CollectionJobCreate(BaseModel):
@@ -566,4 +606,4 @@ class PublicApprovalDecision(BaseModel):
 
 
 class AIAnalyzeRequest(BaseModel):
-    data_policy: Literal["strict", "controlled_raw", "full_raw_authorized"] = "controlled_raw"
+    data_policy: Literal["strict", "controlled_raw", "full_raw_authorized"] = "strict"

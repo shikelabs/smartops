@@ -1,3 +1,4 @@
+import { translate } from '../i18n';
 import { useEffect, useMemo, useState } from 'react';
 import {
   Button,
@@ -109,30 +110,30 @@ type Props = {
   copyText: (text: string, labelText?: string) => Promise<void>;
 };
 
-const categoryText: Record<string, string> = {
-  host: '主机',
-  network: '网络设备',
-  database: '数据库',
-  middleware: '中间件',
-  container: '容器',
-  cloud: '云资源',
-  web: 'Web 服务',
-};
+const categoryText = (): Record<string, string> => ({
+  host: translate('host'),
+  network: translate('networkDevice'),
+  database: translate('database'),
+  middleware: translate('middleware'),
+  container: translate('container'),
+  cloud: translate('cloudResource'),
+  web: translate('webService'),
+});
 
-const capabilityText: Record<string, string> = {
-  managed: '仅纳管',
-  monitoring: '监控采集',
-  inspection: '巡检采集',
-  execution: '可执行',
-};
+const capabilityText = (): Record<string, string> => ({
+  managed: translate('inventoryOnly'),
+  monitoring: translate('monitoring'),
+  inspection: translate('inspections'),
+  execution: translate('executionEnabled'),
+});
 
-const healthText: Record<string, string> = {
-  healthy: '健康',
-  warning: '需关注',
-  unreachable: '登录探测失败',
-  unknown: '未知',
-  failed: '异常',
-};
+const healthText = (): Record<string, string> => ({
+  healthy: translate('healthy'),
+  warning: translate('needsAttention'),
+  unreachable: translate('signInCheckFailed'),
+  unknown: translate('unknown'),
+  failed: translate('abnormal'),
+});
 
 function label(map: Record<string, string>, value?: string | null) {
   if (!value) return '-';
@@ -183,7 +184,7 @@ function platformTree(platforms: AssetPlatform[]): DataNode[] {
   platforms.forEach((platform) => groups.set(platform.category, [...(groups.get(platform.category) ?? []), platform]));
   return [...groups.entries()].map(([category, items]) => ({
     key: `category:${category}`,
-    title: label(categoryText, category),
+    title: label(categoryText(), category),
     selectable: false,
     children: items.map((platform) => ({
       key: `platform:${platform.platform_id}`,
@@ -197,7 +198,7 @@ export function AssetManagement({ assets, credentials, collectionJobs, collectio
   const [nodes, setNodes] = useState<AssetNode[]>([]);
   const [structureLoading, setStructureLoading] = useState(true);
   const [structureError, setStructureError] = useState<string | null>(null);
-  const [filterMode, setFilterMode] = useState<'组织树' | '类型树'>('组织树');
+  const [filterMode, setFilterMode] = useState<'organization' | 'type'>('organization');
   const [search, setSearch] = useState('');
   const [selectedPlatformId, setSelectedPlatformId] = useState<string | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
@@ -233,7 +234,7 @@ export function AssetManagement({ assets, credentials, collectionJobs, collectio
       setNodes(nodeResponse.items);
       setStructureError(null);
     } catch {
-      setStructureError('平台或组织树加载失败，请刷新后重试。');
+      setStructureError(translate('couldNotLoadThePlatformOrOrganization'));
     } finally {
       setStructureLoading(false);
     }
@@ -311,15 +312,15 @@ export function AssetManagement({ assets, credentials, collectionJobs, collectio
   }
 
   return (
-    <section className="asset-management" aria-label="资产管理">
+    <section className="asset-management" aria-label={translate('assets')}>
       <div className="asset-toolbar">
         <Space wrap>
-          {!readonly ? <Button type="primary" icon={<Plus size={16} />} onClick={() => openAssetEditor('new')}>新增资产</Button> : null}
-          {!readonly ? <Button icon={<ListPlus size={16} />} onClick={() => setAssetBatchOpen(true)}>批量录入</Button> : null}
-          {!readonly ? <Button icon={<Settings2 size={16} />} onClick={() => setPlatformDrawer(true)}>平台管理</Button> : null}
-          {!readonly ? <Button icon={<FolderTree size={16} />} onClick={() => setNodeDrawer(true)}>节点管理</Button> : null}
+          {!readonly ? <Button type="primary" icon={<Plus size={16} />} onClick={() => openAssetEditor('new')}>{translate('addAsset')}</Button> : null}
+          {!readonly ? <Button icon={<ListPlus size={16} />} onClick={() => setAssetBatchOpen(true)}>{translate('bulkEntry')}</Button> : null}
+          {!readonly ? <Button icon={<Settings2 size={16} />} onClick={() => setPlatformDrawer(true)}>{translate('platforms')}</Button> : null}
+          {!readonly ? <Button icon={<FolderTree size={16} />} onClick={() => setNodeDrawer(true)}>{translate('nodes')}</Button> : null}
         </Space>
-        <Input.Search allowClear value={search} onChange={(event) => setSearch(event.target.value)} placeholder="搜索名称、地址、平台或节点" className="asset-search" />
+        <Input.Search allowClear value={search} onChange={(event) => setSearch(event.target.value)} placeholder={translate('searchByNameAddressPlatformOrNode')} className="asset-search" />
       </div>
 
       <div className="asset-workspace">
@@ -328,27 +329,27 @@ export function AssetManagement({ assets, credentials, collectionJobs, collectio
             block
             value={filterMode}
             onChange={(value) => {
-              setFilterMode(value as '组织树' | '类型树');
+              setFilterMode(value as 'organization' | 'type');
               setSelectedNodeId(null);
               setSelectedPlatformId(null);
             }}
-            options={['组织树', '类型树']}
+            options={[{ value: 'organization', label: translate('organization') }, { value: 'type', label: translate('type') }]}
           />
           <div className="asset-filter-heading"><ListTree size={15} />{filterMode}</div>
           {structureError ? <Alert type="warning" showIcon message={structureError} /> : null}
-          {structureLoading ? <Typography.Text type="secondary">正在加载树结构...</Typography.Text> : <Tree
+          {structureLoading ? <Typography.Text type="secondary">{translate('loadingTree')}</Typography.Text> : <Tree
             blockNode
             showLine
             className="asset-filter-tree"
-            treeData={filterMode === '组织树' ? buildNodeTree(nodes) : platformTree(platforms)}
-            selectedKeys={filterMode === '组织树' ? selectedNodeId ? [selectedNodeId] : [] : selectedPlatformId ? [`platform:${selectedPlatformId}`] : []}
+            treeData={filterMode === 'organization' ? buildNodeTree(nodes) : platformTree(platforms)}
+            selectedKeys={filterMode === 'organization' ? selectedNodeId ? [selectedNodeId] : [] : selectedPlatformId ? [`platform:${selectedPlatformId}`] : []}
             onSelect={(keys) => {
               const key = String(keys[0] ?? '');
-              if (filterMode === '组织树') setSelectedNodeId(key || null);
-              if (filterMode === '类型树' && key.startsWith('platform:')) setSelectedPlatformId(key.slice('platform:'.length));
+              if (filterMode === 'organization') setSelectedNodeId(key || null);
+              if (filterMode === 'type' && key.startsWith('platform:')) setSelectedPlatformId(key.slice('platform:'.length));
             }}
           />}
-          {(selectedNodeId || selectedPlatformId) ? <Button type="link" size="small" onClick={() => { setSelectedNodeId(null); setSelectedPlatformId(null); }}>清除筛选</Button> : null}
+          {(selectedNodeId || selectedPlatformId) ? <Button type="link" size="small" onClick={() => { setSelectedNodeId(null); setSelectedPlatformId(null); }}>{translate('clearFilters')}</Button> : null}
         </aside>
 
         <div className="asset-table-pane">
@@ -357,23 +358,23 @@ export function AssetManagement({ assets, credentials, collectionJobs, collectio
             size="small"
             loading={loading}
             scroll={{ x: 980 }}
-            pagination={{ size: 'small', pageSize: 20, showSizeChanger: false, showTotal: (total) => `共 ${total} 台资产` }}
+            pagination={{ size: 'small', pageSize: 20, showSizeChanger: false, showTotal: (total) => translate('totalAssets', { v0: total }) }}
             dataSource={filteredAssets}
             columns={[
-              { title: '名称', dataIndex: 'hostname', width: 150, render: (value: string, row: AssetRow) => <Button type="link" className="asset-name-link" onClick={() => setAssetDetail(row)}>{value}</Button> },
-              { title: '地址', dataIndex: 'ip', width: 148 },
-              { title: '端口', dataIndex: 'ssh_port', width: 74 },
-              { title: '平台', dataIndex: 'platform_name', width: 128, render: (value: string | null, row: AssetRow) => value || label(categoryText, row.asset_type) },
-              { title: '节点', dataIndex: 'node_path', width: 170, render: (value: string | null) => value || '-' },
-              { title: '状态', dataIndex: 'health_status', width: 94, render: (value: string) => <Tag color={healthColor(value)}>{label(healthText, value)}</Tag> },
-              { title: '技术 ID', dataIndex: 'asset_id', width: 150, render: (value: string) => <Typography.Text code>{value}</Typography.Text> },
+              { title: translate('name'), dataIndex: 'hostname', width: 150, render: (value: string, row: AssetRow) => <Button type="link" className="asset-name-link" onClick={() => setAssetDetail(row)}>{value}</Button> },
+              { title: translate('address'), dataIndex: 'ip', width: 148 },
+              { title: translate('port'), dataIndex: 'ssh_port', width: 74 },
+              { title: translate('platform'), dataIndex: 'platform_name', width: 128, render: (value: string | null, row: AssetRow) => value || label(categoryText(), row.asset_type) },
+              { title: translate('node'), dataIndex: 'node_path', width: 170, render: (value: string | null) => value || '-' },
+              { title: translate('status'), dataIndex: 'health_status', width: 94, render: (value: string) => <Tag color={healthColor(value)}>{label(healthText(), value)}</Tag> },
+              { title: translate('technicalId'), dataIndex: 'asset_id', width: 150, render: (value: string) => <Typography.Text code>{value}</Typography.Text> },
               {
-                title: '操作', fixed: 'right', width: readonly ? 92 : 176,
+                title: translate('actions'), fixed: 'right', width: readonly ? 92 : 176,
                 render: (_, row: AssetRow) => (
                   <Space size={4}>
-                    <Tooltip title="复制资产 ID"><Button type="text" size="small" icon={<ClipboardCopy size={15} />} onClick={() => void copyText(row.asset_id, '资产 ID')} /></Tooltip>
-                    {!readonly ? <Tooltip title="编辑资产"><Button type="text" size="small" icon={<Pencil size={15} />} onClick={() => openAssetEditor(row)} /></Tooltip> : null}
-                    {!readonly ? <Popconfirm title="删除此资产？" description="该操作不可撤销。" okText="删除" cancelText="取消" okButtonProps={{ danger: true }} onConfirm={() => void mutate('资产已删除', () => request(`/api/assets/${row.asset_id}`, jsonRequest('DELETE')))}><Tooltip title="删除资产"><Button type="text" danger size="small" icon={<Trash2 size={15} />} /></Tooltip></Popconfirm> : null}
+                    <Tooltip title={translate('copyAssetId')}><Button type="text" size="small" icon={<ClipboardCopy size={15} />} onClick={() => void copyText(row.asset_id, translate('assetId'))} /></Tooltip>
+                    {!readonly ? <Tooltip title={translate('editAsset')}><Button type="text" size="small" icon={<Pencil size={15} />} onClick={() => openAssetEditor(row)} /></Tooltip> : null}
+                    {!readonly ? <Popconfirm title={translate('deleteThisAsset')} description={translate('thisActionIsIrreversible')} okText={translate('delete')} cancelText={translate('cancel')} okButtonProps={{ danger: true }} onConfirm={() => void mutate(translate('assetDeleted'), () => request(`/api/assets/${row.asset_id}`, jsonRequest('DELETE')))}><Tooltip title={translate('deleteAsset')}><Button type="text" danger size="small" icon={<Trash2 size={15} />} /></Tooltip></Popconfirm> : null}
                   </Space>
                 ),
               },
@@ -382,18 +383,18 @@ export function AssetManagement({ assets, credentials, collectionJobs, collectio
         </div>
       </div>
 
-      <Drawer title="批量录入资产" width={1040} rootClassName="asset-batch-drawer" open={assetBatchOpen} onClose={() => setAssetBatchOpen(false)} destroyOnClose>
+      <Drawer title={translate('addAssetsInBulk')} width={1040} rootClassName="asset-batch-drawer" open={assetBatchOpen} onClose={() => setAssetBatchOpen(false)} destroyOnClose>
         <AssetBatchEntry working={working} request={request} runAction={runAction} onCreated={loadStructure} onClose={() => setAssetBatchOpen(false)} />
       </Drawer>
 
       <Modal
-        title={assetEditor === 'new' ? '新增资产' : `编辑资产：${assetEditor?.hostname ?? ''}`}
+        title={assetEditor === 'new' ? translate('addAsset') : translate('editAssetLabel', { v0: assetEditor?.hostname ?? '' })}
         width={720}
         rootClassName="asset-editor-modal"
         open={Boolean(assetEditor)}
         confirmLoading={working}
-        okText="保存"
-        cancelText="取消"
+        okText={translate('save')}
+        cancelText={translate('cancel')}
         onCancel={() => setAssetEditor(null)}
         onOk={() => assetForm.submit()}
       >
@@ -423,29 +424,29 @@ export function AssetManagement({ assets, credentials, collectionJobs, collectio
                 : { username: values.login_account?.trim(), password: values.password }),
             };
             result = await mutate(
-              '资产已保存，正在自动探测登录方式和系统类型',
+              translate('assetSavedCheckingTheSignInMethod'),
               () => request('/api/assets/batch', jsonRequest('POST', { items: [item] })),
             );
           } else {
-            result = await mutate('资产已更新', () => request(`/api/assets/${assetEditor?.asset_id}`, jsonRequest('PATCH', body)));
+            result = await mutate(translate('assetUpdated'), () => request(`/api/assets/${assetEditor?.asset_id}`, jsonRequest('PATCH', body)));
           }
           if (result !== null) setAssetEditor(null);
         }}>
-          <Form.Item name="hostname" label="名称" rules={[{ required: true, message: '请输入资产名称' }]}><Input /></Form.Item>
+          <Form.Item name="hostname" label={translate('name')} rules={[{ required: true, message: translate('enterTheAssetName') }]}><Input /></Form.Item>
           <div className="asset-form-row asset-form-address-row">
-            <Form.Item name="ip" label="地址" rules={[{ required: true, message: '请输入地址' }]}><Input placeholder="10.0.0.10" /></Form.Item>
-            <Form.Item name="ssh_port" label="端口" rules={[{ required: true, message: '请输入端口' }]}><InputNumber min={1} max={65535} className="asset-number-input" /></Form.Item>
+            <Form.Item name="ip" label={translate('address')} rules={[{ required: true, message: translate('enterAnAddress') }]}><Input placeholder="10.0.0.10" /></Form.Item>
+            <Form.Item name="ssh_port" label={translate('port')} rules={[{ required: true, message: translate('enterAPort') }]}><InputNumber min={1} max={65535} className="asset-number-input" /></Form.Item>
           </div>
           {assetEditor === 'new' ? <div className="asset-form-row asset-form-credential-row">
             <Form.Item
               name="login_account"
-              label="账号 / 已有凭据"
-              rules={[{ required: true, whitespace: true, message: '请输入账号或选择已有凭据' }]}
-              extra="手动输入账号时需填写密码；选择已有凭据时直接使用已保存的密文。"
+              label={translate('accountOrSavedCredential')}
+              rules={[{ required: true, whitespace: true, message: translate('enterAnAccountOrSelectASaved') }]}
+              extra={translate('enterAPasswordForANewAccount')}
             >
               <AutoComplete
                 options={credentialOptions}
-                placeholder="输入登录账号，或选择已有凭据"
+                placeholder={translate('enterAnAccountOrSelectASavedLabel')}
                 filterOption={(inputValue, option) => String(option?.label ?? '').toLocaleLowerCase().includes(inputValue.toLocaleLowerCase())}
                 onSelect={(_value, option) => {
                   assetForm.setFieldValue('credential_id', option.credentialId);
@@ -461,65 +462,65 @@ export function AssetManagement({ assets, credentials, collectionJobs, collectio
             <Form.Item name="credential_id" hidden><Input /></Form.Item>
             <Form.Item
               name="password"
-              label="密码"
+              label={translate('password')}
               dependencies={['credential_id']}
               rules={[({ getFieldValue }) => ({
                 validator: async (_, value) => {
                   if (getFieldValue('credential_id') || (typeof value === 'string' && value.length > 0)) return;
-                  throw new Error('请输入登录密码');
+                  throw new Error(translate('enterTheSignInPassword'));
                 },
               })]}
             >
               <Input.Password
                 autoComplete="new-password"
                 disabled={Boolean(selectedCredentialId)}
-                placeholder={selectedCredentialId ? '使用已保存的密文凭据' : '请输入登录密码'}
+                placeholder={selectedCredentialId ? translate('useSavedEncryptedCredential') : translate('enterTheSignInPassword')}
               />
             </Form.Item>
           </div> : null}
           <div className="asset-form-row asset-form-catalog-row">
-            <Form.Item name="platform_id" label="资产平台" rules={[{ required: true, message: '请选择资产平台' }]}><Select options={platforms.map((platform) => ({ value: platform.platform_id, label: platform.name, disabled: !platform.enabled }))} onChange={onPlatformChange} /></Form.Item>
-            <Form.Item name="node_id" label="归属节点"><Select allowClear options={nodes.map((node) => ({ value: node.node_id, label: node.path || node.name }))} /></Form.Item>
+            <Form.Item name="platform_id" label={translate('assetPlatform')} rules={[{ required: true, message: translate('selectAnAssetPlatform') }]}><Select options={platforms.map((platform) => ({ value: platform.platform_id, label: platform.name, disabled: !platform.enabled }))} onChange={onPlatformChange} /></Form.Item>
+            <Form.Item name="node_id" label={translate('parentNode')}><Select allowClear options={nodes.map((node) => ({ value: node.node_id, label: node.path || node.name }))} /></Form.Item>
           </div>
-          {assetEditor === 'new' ? <Alert className="asset-discovery-note" type="info" showIcon message="系统类型由登录探测自动识别并回填" /> : null}
-          <Form.Item name="tags" label="标签"><Input placeholder="生产，Web 服务" /></Form.Item>
+          {assetEditor === 'new' ? <Alert className="asset-discovery-note" type="info" showIcon message={translate('theSignInCheckDetectsAndFills')} /> : null}
+          <Form.Item name="tags" label={translate('tags')}><Input placeholder={translate('productionWebService')} /></Form.Item>
         </Form>
       </Modal>
 
-      <Drawer title={assetDetail ? `资产详情：${assetDetail.hostname}` : '资产详情'} width={680} open={Boolean(assetDetail)} onClose={() => setAssetDetail(null)}>
+      <Drawer title={assetDetail ? translate('assetDetails', { v0: assetDetail.hostname }) : translate('assetDetailsLabel')} width={680} open={Boolean(assetDetail)} onClose={() => setAssetDetail(null)}>
         {assetDetail ? <Tabs items={[
-          { key: 'basic', label: '基本信息', children: <Descriptions column={1} bordered size="small">
-            <Descriptions.Item label="名称">{assetDetail.hostname}</Descriptions.Item>
-            <Descriptions.Item label="地址">{assetDetail.ip}</Descriptions.Item>
-            <Descriptions.Item label="端口">{assetDetail.ssh_port}</Descriptions.Item>
-            <Descriptions.Item label="平台">{assetDetail.platform_name || assetDetail.platform_id || '-'}</Descriptions.Item>
-            <Descriptions.Item label="节点">{assetDetail.node_path || assetDetail.node_id || '-'}</Descriptions.Item>
-            <Descriptions.Item label="兼容类型">{assetDetail.asset_type}</Descriptions.Item>
-            <Descriptions.Item label="系统类型">{assetDetail.os_type}</Descriptions.Item>
-            <Descriptions.Item label="状态"><Tag color={healthColor(assetDetail.health_status)}>{label(healthText, assetDetail.health_status)}</Tag></Descriptions.Item>
-            <Descriptions.Item label="技术 ID"><Typography.Text code>{assetDetail.asset_id}</Typography.Text></Descriptions.Item>
+          { key: 'basic', label: translate('details'), children: <Descriptions column={1} bordered size="small">
+            <Descriptions.Item label={translate('name')}>{assetDetail.hostname}</Descriptions.Item>
+            <Descriptions.Item label={translate('address')}>{assetDetail.ip}</Descriptions.Item>
+            <Descriptions.Item label={translate('port')}>{assetDetail.ssh_port}</Descriptions.Item>
+            <Descriptions.Item label={translate('platform')}>{assetDetail.platform_name || assetDetail.platform_id || '-'}</Descriptions.Item>
+            <Descriptions.Item label={translate('node')}>{assetDetail.node_path || assetDetail.node_id || '-'}</Descriptions.Item>
+            <Descriptions.Item label={translate('legacyType')}>{assetDetail.asset_type}</Descriptions.Item>
+            <Descriptions.Item label={translate('operatingSystem')}>{assetDetail.os_type}</Descriptions.Item>
+            <Descriptions.Item label={translate('status')}><Tag color={healthColor(assetDetail.health_status)}>{label(healthText(), assetDetail.health_status)}</Tag></Descriptions.Item>
+            <Descriptions.Item label={translate('technicalId')}><Typography.Text code>{assetDetail.asset_id}</Typography.Text></Descriptions.Item>
           </Descriptions> },
-          { key: 'credential', label: '账号凭据', children: <AssetCredentialBindings asset={assetDetail} credentials={credentials} role={role} working={working} request={request} runAction={runAction} /> },
-          { key: 'inspection', label: '巡检记录', children: <AssetRelatedRecords kind="inspection" assetId={assetDetail.asset_id} collectionJobs={collectionJobs} collectionRuns={collectionRuns} incidents={incidents} approvals={approvals} actionRuns={actionRuns} request={request} /> },
-          { key: 'incident', label: '关联事件', children: <AssetRelatedRecords kind="incident" assetId={assetDetail.asset_id} collectionJobs={collectionJobs} collectionRuns={collectionRuns} incidents={incidents} approvals={approvals} actionRuns={actionRuns} request={request} /> },
-          { key: 'approval', label: '审批执行', children: <AssetRelatedRecords kind="approval" assetId={assetDetail.asset_id} collectionJobs={collectionJobs} collectionRuns={collectionRuns} incidents={incidents} approvals={approvals} actionRuns={actionRuns} request={request} /> },
-          { key: 'activity', label: '活动记录', children: <AssetRelatedRecords kind="activity" assetId={assetDetail.asset_id} collectionJobs={collectionJobs} collectionRuns={collectionRuns} incidents={incidents} approvals={approvals} actionRuns={actionRuns} request={request} /> },
+          { key: 'credential', label: translate('credentials'), children: <AssetCredentialBindings asset={assetDetail} credentials={credentials} role={role} working={working} request={request} runAction={runAction} /> },
+          { key: 'inspection', label: translate('inspectionHistory'), children: <AssetRelatedRecords kind="inspection" assetId={assetDetail.asset_id} collectionJobs={collectionJobs} collectionRuns={collectionRuns} incidents={incidents} approvals={approvals} actionRuns={actionRuns} request={request} /> },
+          { key: 'incident', label: translate('relatedIncidents'), children: <AssetRelatedRecords kind="incident" assetId={assetDetail.asset_id} collectionJobs={collectionJobs} collectionRuns={collectionRuns} incidents={incidents} approvals={approvals} actionRuns={actionRuns} request={request} /> },
+          { key: 'approval', label: translate('approvalsAndActions'), children: <AssetRelatedRecords kind="approval" assetId={assetDetail.asset_id} collectionJobs={collectionJobs} collectionRuns={collectionRuns} incidents={incidents} approvals={approvals} actionRuns={actionRuns} request={request} /> },
+          { key: 'activity', label: translate('activity'), children: <AssetRelatedRecords kind="activity" assetId={assetDetail.asset_id} collectionJobs={collectionJobs} collectionRuns={collectionRuns} incidents={incidents} approvals={approvals} actionRuns={actionRuns} request={request} /> },
         ]} /> : null}
       </Drawer>
 
-      <Drawer title="平台管理" width={720} open={platformDrawer} onClose={() => { setPlatformDrawer(false); setPlatformEditor(null); }} extra={!readonly ? <Button type="primary" icon={<Plus size={16} />} onClick={() => openPlatformEditor('new')}>新增平台</Button> : null}>
+      <Drawer title={translate('platforms')} width={720} open={platformDrawer} onClose={() => { setPlatformDrawer(false); setPlatformEditor(null); }} extra={!readonly ? <Button type="primary" icon={<Plus size={16} />} onClick={() => openPlatformEditor('new')}>{translate('addPlatform')}</Button> : null}>
         <Table rowKey="platform_id" size="small" loading={structureLoading} pagination={false} scroll={{ x: 660 }} dataSource={platforms} columns={[
-          { title: '名称', dataIndex: 'name', width: 150 },
-          { title: '分类', dataIndex: 'category', width: 105, render: (value: string) => label(categoryText, value) },
-          { title: '协议', dataIndex: 'protocols', width: 120, render: (value: string[]) => value.join(' / ') || '-' },
-          { title: '能力', dataIndex: 'capability_level', width: 105, render: (value: string, row: AssetPlatform) => <Tag color={row.builtin ? 'blue' : 'default'}>{row.builtin ? label(capabilityText, value) : '仅纳管'}</Tag> },
-          { title: '资产', dataIndex: 'asset_count', width: 68 },
-          { title: '操作', width: 108, render: (_, row: AssetPlatform) => readonly ? '-' : row.builtin ? <Tooltip title="内置平台受保护，不能编辑或删除"><Space size={2}><Button type="text" size="small" disabled icon={<Pencil size={15} />} /><Button type="text" size="small" danger disabled icon={<Trash2 size={15} />} /></Space></Tooltip> : <Space size={4}><Button type="text" size="small" icon={<Pencil size={15} />} onClick={() => openPlatformEditor(row)} /><Popconfirm title="删除此自定义平台？" okText="删除" cancelText="取消" okButtonProps={{ danger: true }} onConfirm={() => void mutate('自定义平台已删除', () => request(`/api/asset-platforms/${row.platform_id}`, jsonRequest('DELETE')))}><Button type="text" danger size="small" icon={<Trash2 size={15} />} /></Popconfirm></Space> },
+          { title: translate('name'), dataIndex: 'name', width: 150 },
+          { title: translate('category'), dataIndex: 'category', width: 105, render: (value: string) => label(categoryText(), value) },
+          { title: translate('protocol'), dataIndex: 'protocols', width: 120, render: (value: string[]) => value.join(' / ') || '-' },
+          { title: translate('capabilities'), dataIndex: 'capability_level', width: 105, render: (value: string, row: AssetPlatform) => <Tag color={row.builtin ? 'blue' : 'default'}>{row.builtin ? label(capabilityText(), value) : translate('inventoryOnly')}</Tag> },
+          { title: translate('asset'), dataIndex: 'asset_count', width: 68 },
+          { title: translate('actions'), width: 108, render: (_, row: AssetPlatform) => readonly ? '-' : row.builtin ? <Tooltip title={translate('builtInPlatformsAreProtectedFromEditing')}><Space size={2}><Button type="text" size="small" disabled icon={<Pencil size={15} />} /><Button type="text" size="small" danger disabled icon={<Trash2 size={15} />} /></Space></Tooltip> : <Space size={4}><Button type="text" size="small" icon={<Pencil size={15} />} onClick={() => openPlatformEditor(row)} /><Popconfirm title={translate('deleteThisCustomPlatform')} okText={translate('delete')} cancelText={translate('cancel')} okButtonProps={{ danger: true }} onConfirm={() => void mutate(translate('customPlatformDeleted'), () => request(`/api/asset-platforms/${row.platform_id}`, jsonRequest('DELETE')))}><Button type="text" danger size="small" icon={<Trash2 size={15} />} /></Popconfirm></Space> },
         ]} />
-        <Modal title={platformEditor === 'new' ? '新增自定义平台' : `编辑平台：${platformEditor?.name ?? ''}`} open={Boolean(platformEditor)} confirmLoading={working} okText="保存" cancelText="取消" onCancel={() => setPlatformEditor(null)} onOk={() => platformForm.submit()}>
+        <Modal title={platformEditor === 'new' ? translate('addCustomPlatform') : translate('editPlatform', { v0: platformEditor?.name ?? '' })} open={Boolean(platformEditor)} confirmLoading={working} okText={translate('save')} cancelText={translate('cancel')} onCancel={() => setPlatformEditor(null)} onOk={() => platformForm.submit()}>
           <Form form={platformForm} layout="vertical" onFinish={async (values) => {
             let fieldSchema: unknown;
-            try { fieldSchema = parseFieldSchema(values.field_schema); } catch { platformForm.setFields([{ name: 'field_schema', errors: ['字段定义必须是 JSON 对象'] }]); return; }
+            try { fieldSchema = parseFieldSchema(values.field_schema); } catch { platformForm.setFields([{ name: 'field_schema', errors: [translate('fieldDefinitionsMustBeAJsonObject')] }]); return; }
             const body = {
               name: values.name,
               category: values.category,
@@ -531,38 +532,38 @@ export function AssetManagement({ assets, credentials, collectionJobs, collectio
               ...(platformEditor === 'new' ? { platform_id: values.platform_id } : {}),
             };
             const result = platformEditor === 'new'
-              ? await mutate('自定义平台已创建', () => request('/api/asset-platforms', jsonRequest('POST', body)))
-              : await mutate('自定义平台已更新', () => request(`/api/asset-platforms/${platformEditor?.platform_id}`, jsonRequest('PATCH', body)));
+              ? await mutate(translate('customPlatformCreated'), () => request('/api/asset-platforms', jsonRequest('POST', body)))
+              : await mutate(translate('customPlatformUpdated'), () => request(`/api/asset-platforms/${platformEditor?.platform_id}`, jsonRequest('PATCH', body)));
             if (result !== null) setPlatformEditor(null);
           }}>
-            {platformEditor === 'new' ? <Form.Item name="platform_id" label="平台 ID" rules={[{ required: true, message: '请输入平台 ID' }, { pattern: /^[a-z][a-z0-9_]{0,63}$/, message: '仅限小写字母、数字和下划线' }]}><Input /></Form.Item> : null}
-            <Form.Item name="name" label="平台名称" rules={[{ required: true, message: '请输入平台名称' }]}><Input /></Form.Item>
-            <Form.Item name="category" label="分类" rules={[{ required: true, message: '请选择分类' }]}><Select options={Object.entries(categoryText).map(([value, text]) => ({ value, label: text }))} /></Form.Item>
-            <Form.Item name="protocols" label="协议" rules={[{ required: true, message: '请选择协议' }]}><Select mode="tags" options={['ssh', 'https', 'http', 'snmp', 'jdbc'].map((value) => ({ value }))} /></Form.Item>
-            <Form.Item name="default_port" label="默认端口"><InputNumber min={1} max={65535} className="asset-number-input" /></Form.Item>
-            <Form.Item label="能力"><Tag color="default">仅纳管</Tag></Form.Item>
-            <Form.Item name="field_schema" label="字段定义 (JSON)"><Input.TextArea rows={4} /></Form.Item>
+            {platformEditor === 'new' ? <Form.Item name="platform_id" label={translate('platformId')} rules={[{ required: true, message: translate('enterAPlatformId') }, { pattern: /^[a-z][a-z0-9_]{0,63}$/, message: translate('useLowercaseLettersNumbersAndUnderscoresOnly') }]}><Input /></Form.Item> : null}
+            <Form.Item name="name" label={translate('platformName')} rules={[{ required: true, message: translate('enterAPlatformName') }]}><Input /></Form.Item>
+            <Form.Item name="category" label={translate('category')} rules={[{ required: true, message: translate('selectACategory') }]}><Select options={Object.entries(categoryText()).map(([value, text]) => ({ value, label: text }))} /></Form.Item>
+            <Form.Item name="protocols" label={translate('protocol')} rules={[{ required: true, message: translate('selectAProtocol') }]}><Select mode="tags" options={['ssh', 'https', 'http', 'snmp', 'jdbc'].map((value) => ({ value }))} /></Form.Item>
+            <Form.Item name="default_port" label={translate('defaultPort')}><InputNumber min={1} max={65535} className="asset-number-input" /></Form.Item>
+            <Form.Item label={translate('capabilities')}><Tag color="default">{translate('inventoryOnly')}</Tag></Form.Item>
+            <Form.Item name="field_schema" label={translate('fieldDefinitionsJson')}><Input.TextArea rows={4} /></Form.Item>
           </Form>
         </Modal>
       </Drawer>
 
-      <Drawer title="节点管理" width={680} open={nodeDrawer} onClose={() => { setNodeDrawer(false); setNodeEditor(null); }} extra={!readonly ? <Button type="primary" icon={<Plus size={16} />} onClick={() => openNodeEditor('new')}>新增节点</Button> : null}>
+      <Drawer title={translate('nodes')} width={680} open={nodeDrawer} onClose={() => { setNodeDrawer(false); setNodeEditor(null); }} extra={!readonly ? <Button type="primary" icon={<Plus size={16} />} onClick={() => openNodeEditor('new')}>{translate('addNode')}</Button> : null}>
         <Table rowKey="node_id" size="small" loading={structureLoading} pagination={false} scroll={{ x: 600 }} dataSource={nodes} columns={[
-          { title: '名称', dataIndex: 'name', width: 140 },
-          { title: '路径', dataIndex: 'path', width: 210 },
-          { title: '资产', dataIndex: 'asset_count', width: 72 },
-          { title: '技术 ID', dataIndex: 'node_id', width: 150, render: (value: string) => <Typography.Text code>{value}</Typography.Text> },
-          { title: '操作', width: 96, render: (_, row: AssetNode) => readonly ? '-' : <Space size={4}><Button type="text" size="small" icon={<Pencil size={15} />} onClick={() => openNodeEditor(row)} /><Popconfirm title="删除此节点？" description="节点下仍有资产时，服务端会拒绝删除。" okText="删除" cancelText="取消" okButtonProps={{ danger: true }} onConfirm={() => void mutate('节点已删除', () => request(`/api/asset-nodes/${row.node_id}`, jsonRequest('DELETE')))}><Button type="text" danger size="small" icon={<Trash2 size={15} />} /></Popconfirm></Space> },
+          { title: translate('name'), dataIndex: 'name', width: 140 },
+          { title: translate('path'), dataIndex: 'path', width: 210 },
+          { title: translate('asset'), dataIndex: 'asset_count', width: 72 },
+          { title: translate('technicalId'), dataIndex: 'node_id', width: 150, render: (value: string) => <Typography.Text code>{value}</Typography.Text> },
+          { title: translate('actions'), width: 96, render: (_, row: AssetNode) => readonly ? '-' : <Space size={4}><Button type="text" size="small" icon={<Pencil size={15} />} onClick={() => openNodeEditor(row)} /><Popconfirm title={translate('deleteThisNode')} description={translate('removeItsAssetsFirstTheServerWill')} okText={translate('delete')} cancelText={translate('cancel')} okButtonProps={{ danger: true }} onConfirm={() => void mutate(translate('nodeDeleted'), () => request(`/api/asset-nodes/${row.node_id}`, jsonRequest('DELETE')))}><Button type="text" danger size="small" icon={<Trash2 size={15} />} /></Popconfirm></Space> },
         ]} />
-        <Modal title={nodeEditor === 'new' ? '新增节点' : `编辑节点：${nodeEditor?.name ?? ''}`} open={Boolean(nodeEditor)} confirmLoading={working} okText="保存" cancelText="取消" onCancel={() => setNodeEditor(null)} onOk={() => nodeForm.submit()}>
+        <Modal title={nodeEditor === 'new' ? translate('addNode') : translate('editNode', { v0: nodeEditor?.name ?? '' })} open={Boolean(nodeEditor)} confirmLoading={working} okText={translate('save')} cancelText={translate('cancel')} onCancel={() => setNodeEditor(null)} onOk={() => nodeForm.submit()}>
           <Form form={nodeForm} layout="vertical" onFinish={async (values) => {
             const result = nodeEditor === 'new'
-              ? await mutate('节点已创建', () => request('/api/asset-nodes', jsonRequest('POST', values)))
-              : await mutate('节点已更新', () => request(`/api/asset-nodes/${nodeEditor?.node_id}`, jsonRequest('PATCH', values)));
+              ? await mutate(translate('nodeCreated'), () => request('/api/asset-nodes', jsonRequest('POST', values)))
+              : await mutate(translate('nodeUpdated'), () => request(`/api/asset-nodes/${nodeEditor?.node_id}`, jsonRequest('PATCH', values)));
             if (result !== null) setNodeEditor(null);
           }}>
-            <Form.Item name="name" label="节点名称" rules={[{ required: true, message: '请输入节点名称' }]}><Input /></Form.Item>
-            <Form.Item name="parent_id" label="上级节点"><Select allowClear options={nodes.filter((node) => node.node_id !== (nodeEditor === 'new' ? undefined : nodeEditor?.node_id)).map((node) => ({ value: node.node_id, label: node.path || node.name }))} /></Form.Item>
+            <Form.Item name="name" label={translate('nodeName')} rules={[{ required: true, message: translate('enterANodeName') }]}><Input /></Form.Item>
+            <Form.Item name="parent_id" label={translate('parentNodeLabel')}><Select allowClear options={nodes.filter((node) => node.node_id !== (nodeEditor === 'new' ? undefined : nodeEditor?.node_id)).map((node) => ({ value: node.node_id, label: node.path || node.name }))} /></Form.Item>
           </Form>
         </Modal>
       </Drawer>

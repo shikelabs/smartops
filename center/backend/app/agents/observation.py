@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from center.backend.app.agents.modes import effective_session_runtime_mode
 from center.backend.app.agents.contracts import new_agent_id
 from center.backend.app.agents.repository import (
     ClaimedAgentTask,
@@ -120,9 +121,8 @@ class ObservationAgent:
         if task.agent_type != "observation":
             raise ValueError("observation agent received a task for another agent")
         runtime_session = self.session.get(AgentSession, task.session_id)
-        if runtime_session is None or runtime_session.runtime_mode not in {
-            "diagnosis",
-            "active",
+        if runtime_session is None or effective_session_runtime_mode(runtime_session.runtime_mode) not in {
+            "diagnosis", "active",
         }:
             raise ValueError("observation agent takeover is disabled for this runtime mode")
         result = self.tool_registry.invoke(
@@ -452,6 +452,8 @@ def _validated_template(request: ObservationRequest) -> dict[str, object]:
     )
     if template is None:
         raise ValueError(f"observation template is not registered: {request.template_id}")
+    if template.get("requires_explicit_job") and (not request.job_id or request.purpose == "diagnosis_followup"):
+        raise ValueError("observation requires an explicit inspection job")
     declared_checks = {
         str(command["id"])
         for command in list(template.get("commands") or [])

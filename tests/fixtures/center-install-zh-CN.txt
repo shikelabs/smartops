@@ -1,0 +1,14 @@
+# 先核对整包校验值，安装后在本地中心激活许可证。
+(
+  set -eu
+  set -- ./smartops-center-linux-amd64-*.run
+  [ "$#" -eq 1 ] && [ -f "$1" ] || { echo '当前目录须包含一个本地中心安装包。' >&2; exit 1; }
+  bundle="$1"
+  actual="$(sha256sum < "$bundle")"
+  [ "${actual%% *}" = '@CHECKSUM@' ] || { echo '整包 SHA-256 校验失败，未运行安装包。' >&2; exit 1; }
+  chmod +x "$bundle"
+  "$bundle" verify --require-signed
+  "$bundle" check --cloud-url 'https://cloud.example.test:8443' --public-url 'https://center.example.test' --lang zh-CN
+  sudo "$bundle" install --cloud-url 'https://cloud.example.test:8443' --public-url 'https://center.example.test' --lang zh-CN
+  sudo "$bundle" health --lang zh-CN
+)

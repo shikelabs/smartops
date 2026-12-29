@@ -5,12 +5,14 @@ from datetime import datetime
 from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, JSON, String, UniqueConstraint, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
+from aiops_common.mfa import MfaAccount
+
 
 class Base(DeclarativeBase):
     pass
 
 
-class CloudAdminUser(Base):
+class CloudAdminUser(MfaAccount, Base):
     __tablename__ = "cloud_admin_users"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -24,6 +26,7 @@ class CloudAuthSession(Base):
     __tablename__ = "cloud_auth_sessions"
 
     token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    mfa_revision: Mapped[int] = mapped_column(Integer, default=0, server_default='0', nullable=False)
     user_id: Mapped[int] = mapped_column(Integer, ForeignKey("cloud_admin_users.id"), nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)

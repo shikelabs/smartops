@@ -45,6 +45,8 @@ from center.backend.app.models import (
 # 测试数据工厂
 # ---------------------------------------------------------------------------
 
+pytestmark = pytest.mark.usefixtures("active_agent_stage")
+
 
 def _seed_execution_user(session, *, user_id: int = 1) -> User:
     user = User(
@@ -226,11 +228,12 @@ class TestExecutionResult:
 
 
 class TestExecutionAgent:
-    def test_queued_returns_waiting_external(self) -> None:
+    def test_queued_returns_waiting_external(self, install_execution_license) -> None:
         """审批通过且快照有效时，Agent 返回 waiting_external 等待 actions worker。"""
         engine, session_factory = create_sqlite_memory_session_factory()
         initialize_database(engine)
         with session_factory() as session:
+            install_execution_license(session)
             _seed_execution_user(session)
             runtime_session = _seed_execution_session(session)
             _seed_incident(session)
@@ -254,6 +257,8 @@ class TestExecutionAgent:
             assert result.state == "waiting_external"
             assert result.output_summary["status"] == "queued"
             assert result.output_summary["action_run_id"] == "act_exec_1"
+            queued = session.get(ActionRun, "act_exec_1")
+            assert queued.session_id == task.session_id and queued.agent_task_id == task.task_id
 
     def test_wrong_agent_type_raises(self) -> None:
         """非 execution_verification 类型的任务被拒绝。"""
@@ -382,11 +387,12 @@ class TestExecutionAgent:
             with pytest.raises(ToolExecutionError, match="tool handler failed"):
                 agent.run(task)
 
-    def test_idempotent_reuses_existing_queued_action_run(self) -> None:
+    def test_idempotent_reuses_existing_queued_action_run(self, install_execution_license) -> None:
         """同 approval_request_id 已有 queued ActionRun 时复用，不重复创建。"""
         engine, session_factory = create_sqlite_memory_session_factory()
         initialize_database(engine)
         with session_factory() as session:
+            install_execution_license(session)
             _seed_execution_user(session)
             runtime_session = _seed_execution_session(session)
             _seed_incident(session)
@@ -420,11 +426,12 @@ class TestExecutionAgent:
             assert result.output_summary["action_run_id"] == "act_exec_idem"
             assert result.output_summary["status"] == "queued"
 
-    def test_guard_license_denied_raises(self) -> None:
+    def test_guard_license_denied_raises(self, install_execution_license) -> None:
         """Guard 检查许可证能力不足时抛出异常。"""
         engine, session_factory = create_sqlite_memory_session_factory()
         initialize_database(engine)
         with session_factory() as session:
+            install_execution_license(session)
             _seed_execution_user(session)
             runtime_session = _seed_execution_session(session)
             _seed_incident(session)
@@ -469,25 +476,28 @@ class TestSnapshotVerification:
             # 不应抛出异常
             _verify_approval_snapshot(approval, session)
 
-    def test_missing_snapshot_is_ok(self) -> None:
-        """旧审批无快照时向后兼容，记录审计但不报错。"""
-        engine, session_factory = create_sqlite_memory_session_factory()
+    @pytest.mark.parametrize("snapshot", [None, {}])
+    def test_missing_snapshot_requires_new_approval(self, snapshot) -> None:
+        engine, factory = create_sqlite_memory_session_factory()
         initialize_database(engine)
-        with session_factory() as session:
-            _seed_execution_user(session)
+        with factory() as session:
             _seed_incident(session)
-            approval = _seed_approval(session, action_snapshot=None)
-            _verify_approval_snapshot(approval, session)
+            approval = _seed_approval(session, action_snapshot=snapshot)
+            with pytest.raises(ValueError, match="snapshot missing"):
+                _verify_approval_snapshot(approval, session)
 
-    def test_empty_snapshot_is_ok(self) -> None:
-        """空快照字典向后兼容。"""
-        engine, session_factory = create_sqlite_memory_session_factory()
+    @pytest.mark.parametrize("change", [
+        {"playbook_sha256": ""}, {"incident_id": "other"}, {"asset_ids": ["other"]},
+        {"evidence_revision": 2}, {"risk_level": "R2"}, {"validated_params": {}},
+    ])
+    def test_snapshot_must_match_current_action(self, change) -> None:
+        engine, factory = create_sqlite_memory_session_factory()
         initialize_database(engine)
-        with session_factory() as session:
-            _seed_execution_user(session)
+        with factory() as session:
             _seed_incident(session)
-            approval = _seed_approval(session, action_snapshot={})
-            _verify_approval_snapshot(approval, session)
+            approval = _seed_approval(session, action_snapshot={**_build_test_snapshot(), **change})
+            with pytest.raises(ValueError):
+                _verify_approval_snapshot(approval, session)
 
     def test_params_changed_raises(self) -> None:
         """审批后参数被修改时重验失败。"""
@@ -540,7 +550,19 @@ class TestActionRunManagement:
                 approval_request_id="apr_1",
                 action_run_id="act_create_1",
             )
-            action_run = _create_action_run(session, request)
+            from center.backend.app.agents.tools import ToolExecutionContext
+
+            runtime = _seed_execution_session(session)
+            repository = AgentRuntimeRepository(session)
+            job = repository.enqueue_task(runtime.session_id, "execution_verification", "复核申请",
+                                          request.model_dump(), "execution:apr_1")
+            task = repository.claim_task(job.task_id)
+            context = ToolExecutionContext(
+                session_id=runtime.session_id, task_id=task.task_id, step_id=task.step_id,
+                agent_type="execution_verification", actor_user_id=None, actor_role=None,
+            )
+            action_run = _create_action_run(session, request, context)
+            assert action_run.agent_task_id == task.task_id and action_run.session_id == runtime.session_id
             assert action_run.status == "queued"
             assert action_run.action_run_id == "act_create_1"
             session.commit()
@@ -568,8 +590,8 @@ class TestActionRunManagement:
             assert found is not None
             assert found.action_run_id == "act_find_1"
 
-    def test_find_existing_terminal_returns_none(self) -> None:
-        """已有终态 ActionRun 时返回 None 允许重建。"""
+    def test_replayed_terminal_action_preserves_its_final_result(self) -> None:
+        """终态动作不得重新下发，也不可复用于不同审批。"""
         engine, session_factory = create_sqlite_memory_session_factory()
         initialize_database(engine)
         for terminal_status in ("success", "failed", "uncertain", "cancelled"):
@@ -586,7 +608,9 @@ class TestActionRunManagement:
                     action_run_id=f"act_term_{terminal_status}",
                 )
                 found = _find_existing_action_run(session, request)
-                assert found is None, f"expected None for status={terminal_status}"
+                assert found is action_run and found.status == terminal_status
+                with pytest.raises(ValueError, match="different approval"):
+                    _find_existing_action_run(session, request.model_copy(update={"approval_request_id": "other"}))
 
     def test_find_nonexistent_returns_none(self) -> None:
         """不存在的 ActionRun 返回 None。"""
@@ -777,11 +801,12 @@ class TestExecutionDispatcher:
 
 
 class TestExecutionFinalization:
-    def test_finalize_on_success(self) -> None:
+    def test_finalize_on_success(self, install_execution_license) -> None:
         """actions worker 执行成功后终结 agent task。"""
         engine, session_factory = create_sqlite_memory_session_factory()
         initialize_database(engine)
         with session_factory() as session:
+            install_execution_license(session)
             _seed_execution_user(session)
             runtime_session = _seed_execution_session(session)
             _seed_incident(session)
@@ -817,11 +842,12 @@ class TestExecutionFinalization:
             assert finalized_task is not None
             assert finalized_task.status == "succeeded"
 
-    def test_finalize_on_failed(self) -> None:
+    def test_finalize_on_failed(self, install_execution_license) -> None:
         """actions worker 执行失败后终结 agent task 为 failed。"""
         engine, session_factory = create_sqlite_memory_session_factory()
         initialize_database(engine)
         with session_factory() as session:
+            install_execution_license(session)
             _seed_execution_user(session)
             runtime_session = _seed_execution_session(session)
             _seed_incident(session)
@@ -881,11 +907,12 @@ class TestExecutionFinalization:
             success = finalize_execution_task(session, "act_no_agent", "success")
             assert not success
 
-    def test_finalize_uncertain_status(self) -> None:
+    def test_finalize_uncertain_status(self, install_execution_license) -> None:
         """uncertain 状态也能正常终结为 failed。"""
         engine, session_factory = create_sqlite_memory_session_factory()
         initialize_database(engine)
         with session_factory() as session:
+            install_execution_license(session)
             _seed_execution_user(session)
             runtime_session = _seed_execution_session(session)
             _seed_incident(session)
@@ -950,3 +977,46 @@ class TestApprovalSnapshot:
                 asset_ids=[],
                 risk_level="R0",  # type: ignore[arg-type]
             )
+
+
+def test_execution_cannot_assume_an_active_license_when_none_is_persisted():
+    from sqlalchemy import select
+    from center.backend.app.models import ActionRun
+
+    engine, factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    with factory() as session:
+        _seed_execution_user(session)
+        runtime = _seed_execution_session(session)
+        _seed_incident(session)
+        _seed_approval(session, action_snapshot=_build_test_snapshot())
+        repo = AgentRuntimeRepository(session)
+        task = repo.enqueue_task(
+            runtime.session_id, "execution_verification", "missing license",
+            {"approval_request_id": "apr_exec_1", "action_run_id": "act_exec_1"}, "guard:missing",
+        )
+        with pytest.raises(ToolExecutionError, match="tool handler failed"):
+            ExecutionAgent(session).run(repo.claim_task(task.task_id))
+        assert session.scalar(select(ActionRun)) is None
+
+
+def test_agent_rechecks_runtime_stage_before_queuing_an_action(monkeypatch, install_execution_license):
+    engine, factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_MODE", "active")
+    monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE", "diagnosis")
+    with factory() as session:
+        install_execution_license(session)
+        _seed_execution_user(session)
+        runtime = _seed_execution_session(session)
+        _seed_incident(session)
+        _seed_approval(session, action_snapshot=_build_test_snapshot())
+        repository = AgentRuntimeRepository(session)
+        task = repository.enqueue_task(
+            runtime.session_id, "execution_verification", "核对授权",
+            {"approval_request_id": "apr_exec_1", "action_run_id": "act_exec_1"},
+            "execution:apr_exec_1",
+        )
+        with pytest.raises(ValueError, match="takeover is disabled"):
+            ExecutionAgent(session).run(repository.claim_task(task.task_id))
+        assert session.get(ActionRun, "act_exec_1") is None

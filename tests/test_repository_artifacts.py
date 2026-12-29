@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import re
 import subprocess
 import tarfile
 import shutil
@@ -175,8 +177,18 @@ def test_dsh_research_invariants_and_provider_contract_is_complete() -> None:
         assert forbidden in text
 
 
+def _translated_source(path: Path) -> str:
+    """Include only Chinese labels that the component actually references."""
+    source = path.read_text()
+    src = next(parent for parent in path.parents if parent.name == "src")
+    labels = json.loads((src / "locales/zh-CN/console.json").read_text())
+    keys = re.findall(r"translate\('([a-zA-Z0-9_]+)'", source)
+    return "\n".join([source, *(labels[key] for key in keys)])
+
+
 def _frontend_tsx_source(frontend: str) -> str:
-    return "\n".join(path.read_text() for path in sorted((ROOT / frontend / "src").rglob("*.tsx")))
+    src = ROOT / frontend / "src"
+    return "\n".join(path.read_text() for path in [*sorted(src.rglob("*.tsx")), *sorted((src / "locales/zh-CN").glob("*.json"))])
 
 
 def _write_release_manifest(path: Path, manifest: dict) -> None:
@@ -258,7 +270,7 @@ def test_online_compose_and_install_scripts_are_present() -> None:
 
 def test_install_migrates_before_starting_cloud_backend() -> None:
     install_script = (ROOT / "scripts/install.sh").read_text()
-    datastore_start = 'up -d postgres redis\n'
+    datastore_start = 'up -d --wait postgres redis\n'
     migrate = '"$ROOT_DIR/scripts/migrate.sh" --no-restart'
     service_start = 'up -d --no-build'
 
@@ -282,7 +294,8 @@ def test_encryption_keys_are_generated_and_passed_to_their_own_backend_services(
     migrate_script = (ROOT / "scripts/migrate.sh").read_text()
 
     assert "SMARTOPS_CENTER_ENCRYPTION_KEY=" in env_example
-    assert "openssl rand" in install_script
+    assert "wardfinch_random_value" in install_script
+    assert "openssl rand" in (ROOT / "scripts/preflight.sh").read_text()
     assert "SMARTOPS_CENTER_ENCRYPTION_KEY" in compose["services"]["center-backend"]["environment"]
     assert "SMARTOPS_CENTER_ENCRYPTION_KEY" in compose["services"]["center-worker"]["environment"]
     assert "SMARTOPS_CENTER_ENCRYPTION_KEY" not in compose["services"]["cloud-backend"]["environment"]
@@ -404,7 +417,12 @@ def test_agent_runtime_is_an_independent_packaged_service() -> None:
         assert runtime["environment"]["SMARTOPS_CODEX_EXECUTION_ENABLED"] == (
             "${SMARTOPS_CODEX_EXECUTION_ENABLED:-true}"
         )
+        for role in ("center-backend", "center-agent-runtime"):
+            assert services[role]["environment"]["SMARTOPS_DIAGNOSIS_LOCALE"] == "${SMARTOPS_DIAGNOSIS_LOCALE:-}"
+        for role in ("center-worker", "center-agent-actions", "center-scheduler"):
+            assert "SMARTOPS_DIAGNOSIS_LOCALE" not in services[role]["environment"]
         assert set(runtime["environment"]) == {
+            "SMARTOPS_DIAGNOSIS_LOCALE",
             "DATABASE_URL",
             "REDIS_URL",
             "SMARTOPS_CLOUD_URL",
@@ -476,6 +494,8 @@ def test_agent_actions_has_a_dedicated_packaged_consumer() -> None:
             "DATABASE_URL",
             "REDIS_URL",
             "SMARTOPS_CENTER_ENCRYPTION_KEY",
+            "SMARTOPS_AGENT_RUNTIME_MODE",
+            "SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE",
         }
         for dependency in ("postgres", "redis"):
             assert worker["depends_on"][dependency]["condition"] == "service_healthy"
@@ -514,7 +534,7 @@ def test_agent_runtime_stays_stopped_until_migration_succeeds() -> None:
 
 
 def test_model_route_assignment_ui_requires_a_usable_default_route() -> None:
-    source = (ROOT / "cloud/frontend/src/ModelManagement.tsx").read_text()
+    source = _translated_source(ROOT / "cloud/frontend/src/ModelManagement.tsx")
 
     assert "const selectedRoutesAreUsable = selectedIds.length > 0" in source
     assert "selectedRoutes.every((route) => route.enabled && route.targets.some((target) => target.available))" in source
@@ -769,9 +789,9 @@ def test_automatic_inspection_ui_exposes_controlled_schedules_and_run_history() 
     assert "window.setInterval" not in source
     assert "run.status === 'queued' || run.status === 'running'" in source
     assert "runMessage(run)" in source
-    assert '<Descriptions.Item label="失败详情">{run.error_summary' not in source
+    assert '>{run.error_summary' not in source
     assert 'name="ssh_port"' in source
-    assert 'label="SSH 端口"' in source
+    assert "label={translate('sshPort')}" in source
 
 
 def test_automatic_inspection_compose_has_durable_queue_and_worker_only_raw_logs() -> None:
@@ -872,7 +892,7 @@ def test_automatic_inspection_migration_and_delivery_guides_cover_operations() -
     stop_workers = install_script.index(
         "stop center-worker center-scheduler center-agent-runtime center-codex-runtime center-agent-actions"
     )
-    start_dependencies = install_script.index("up -d postgres redis\n")
+    start_dependencies = install_script.index("up -d --wait postgres redis\n")
     run_migrations = install_script.index('"$ROOT_DIR/scripts/migrate.sh" --no-restart')
     start_all_services = install_script.index("up -d --no-build")
     assert stop_workers < start_dependencies < run_migrations < start_all_services
@@ -998,8 +1018,8 @@ def test_management_frontends_default_to_chinese_customer_visible_copy() -> None
     combined = "\n".join([center_source, cloud_source])
 
     for required_copy in (
-        "SmartOps 本地中心",
-        "SmartOps 云授权后台",
+        "玄雀 WardFinch 本地中心",
+        "玄雀 WardFinch 云授权后台",
         "总览",
         "资产管理",
         "账号凭据",
@@ -1024,7 +1044,7 @@ def test_management_frontends_default_to_chinese_customer_visible_copy() -> None
             assert literal not in combined
 
 
-def test_management_frontends_follow_smartops_visual_system() -> None:
+def test_management_frontends_follow_wardfinch_visual_system() -> None:
     center_source = _frontend_tsx_source("center/frontend")
     cloud_source = _frontend_tsx_source("cloud/frontend")
     center_css = (ROOT / "center/frontend/src/styles.css").read_text().lower()
@@ -1033,7 +1053,7 @@ def test_management_frontends_follow_smartops_visual_system() -> None:
     for label_text in ("资产管理", "账号凭据", "事件分析", "审批执行", "报告中心", "消息接入", "AI 服务", "操作历史"):
         assert label_text in center_source
 
-    for legacy_label in ("资产与凭据", "事件与分析", "审批与执行"):
+    for legacy_label in ("资产与凭据", "事件与分析"):
         assert legacy_label not in center_source
 
     assert "width={216}" in center_source
@@ -1041,13 +1061,13 @@ def test_management_frontends_follow_smartops_visual_system() -> None:
 
     assert "--ops-bg: #070c17" in center_css
     assert "--ops-bg-accent: #12203a" in center_css
-    assert "--ops-primary: #37d67a" in center_css
+    assert "--ops-primary: var(--wf-mint)" in center_css
     assert "--ops-primary-strong: #12a8c8" in center_css
     assert "--ops-accent: #ffd166" in center_css
     assert "--ops-ink: #e8f0ff" in center_css
     assert "--ops-muted: #93a6c4" in center_css
     assert "--ops-border: rgba(148, 197, 255, 0.16)" in center_css
-    assert "#37d67a" in cloud_css
+    assert "--cloud-primary: var(--wf-mint)" in cloud_css
     assert "#60a5fa" in cloud_css
 
     for stylesheet in (center_css, cloud_css):
@@ -1077,7 +1097,7 @@ def test_cloud_frontend_uses_distinct_dark_operations_theme() -> None:
     assert "--cloud-nav-bg: #0e1720" in styles
     assert "--cloud-surface: #141e27" in styles
     assert "--cloud-ink: #f1f5f9" in styles
-    assert "--cloud-primary: #37d67a" in styles
+    assert "--cloud-primary: var(--wf-mint)" in styles
 
 
 def test_center_frontend_uses_web_arcade_inspired_dark_theme() -> None:
@@ -1088,7 +1108,7 @@ def test_center_frontend_uses_web_arcade_inspired_dark_theme() -> None:
     assert "algorithm: antdTheme.darkAlgorithm" in source
     assert "colorBgLayout: '#070c17'" in source
     assert "colorBgContainer: '#142036'" in source
-    assert "colorPrimary: '#37d67a'" in source
+    assert "colorPrimary: '#70e1c1'" in source
     assert "colorWarning: '#ffd166'" in source
     assert "--ops-surface: rgba(20, 32, 54, 0.78)" in styles
     assert "--ops-surface-strong: rgba(12, 21, 38, 0.94)" in styles
@@ -1097,17 +1117,18 @@ def test_center_frontend_uses_web_arcade_inspired_dark_theme() -> None:
 
 def test_management_frontends_use_chinese_component_locale_and_titles() -> None:
     expectations = {
-        "center/frontend": "SmartOps 本地中心",
-        "cloud/frontend": "SmartOps 云授权后台",
+        "center/frontend": "玄雀 WardFinch 本地中心",
+        "cloud/frontend": "玄雀 WardFinch 云授权后台",
     }
 
     for frontend, title in expectations.items():
         source = (ROOT / frontend / "src/main.tsx").read_text()
         html = (ROOT / frontend / "index.html").read_text()
 
-        assert "import zhCN from 'antd/locale/zh_CN';" in source
+        i18n = (ROOT / frontend / "src/i18n.tsx").read_text()
+        assert "antd/locale/zh_CN" in i18n and "antd/locale/en_US" in i18n
         assert "<ConfigProvider" in source
-        assert "locale={zhCN}" in source
+        assert "locale={locale}" in source
         assert '<html lang="zh-CN">' in html
         assert f"<title>{title}</title>" in html
 
@@ -1120,37 +1141,27 @@ def test_management_sidebar_navigation_is_stateful_and_clickable() -> None:
         source = (ROOT / frontend / "src/main.tsx").read_text()
 
         assert "const [activeSection, setActiveSection] = useState" in source
-        assert "selectedKeys={[activeSection]}" in source
+        selected = "sectionGroup" if frontend == "center/frontend" else "activeSection"
+        assert f"selectedKeys={{[{selected}]}}" in source
         assert "onClick={({ key }) => setActiveSection(key as" in source
         assert render_function in source
 
 
 def test_center_navigation_matches_product_information_architecture() -> None:
     source = (ROOT / "center/frontend/src/main.tsx").read_text()
-    expected_labels = (
-        "总览",
-        "资产管理",
-        "账号凭据",
-        "巡检任务",
-        "事件中心",
-        "工单审批",
-        "操作历史",
-        "报告中心",
-        "消息接入",
-        "通知设置",
-        "许可证",
-        "用户管理",
-        "系统设置",
-    )
-
-    positions = [source.index(f"label: '{label}'") for label in expected_labels]
-    assert positions == sorted(positions)
+    primary = source.split('<Menu', 1)[1].split('</Layout.Sider>', 1)[0]
+    assert re.findall(r"label: t\('nav_(\w+)'\)", primary) == [
+        "brief", "assets", "collection", "security", "incidents", "actions", "reports", "settings",
+    ]
+    for section in ("overview", "credentials", "approvals", "execution", "audit", "im", "notifications", "license", "users"):
+        assert f"t('nav_{section}')" in source
+    assert "activeKey={activeSection}" in source
     assert "label: 'AI 服务'" not in source
     assert (ROOT / "center/frontend/src/settings/SystemSettings.tsx").exists()
 
 
 def test_center_risk_policy_settings_frontend_exists() -> None:
-    source = (ROOT / "center/frontend/src/settings/RiskPolicySettings.tsx").read_text()
+    source = _translated_source(ROOT / "center/frontend/src/settings/RiskPolicySettings.tsx")
     assert "风险等级" in source
     assert "判定规则" in source
     assert "审批矩阵" in source
@@ -1164,9 +1175,9 @@ def test_center_execution_center_exposes_ai_planned_task_creation() -> None:
     main = (ROOT / "center/frontend/src/main.tsx").read_text()
     page_path = ROOT / "center/frontend/src/execution/ExecutionCenter.tsx"
 
-    assert "label: '执行中心'" in main
+    assert "label: t('nav_execution')" in main
     assert page_path.exists()
-    source = page_path.read_text()
+    source = _translated_source(page_path)
     for required in (
         "/api/execution-tasks",
         "/api/approvals",
@@ -1230,8 +1241,8 @@ def test_center_user_management_is_a_real_role_aware_feature_page() -> None:
     page_path = ROOT / "center/frontend/src/users/UserManagement.tsx"
 
     assert page_path.exists()
-    source = page_path.read_text()
-    assert "label: '用户管理'" in main
+    source = _translated_source(page_path)
+    assert "label: t('nav_users')" in main
     assert "<UserManagement" in main
     for endpoint in (
         "/api/users",
@@ -1284,13 +1295,19 @@ def test_center_role_ui_separates_daily_operations_from_admin_actions() -> None:
 
     assert "const canManage = role === 'system_admin' || role === 'operations_user'" in source
     assert "const canManage = role === 'system_admin'" in source
-    assert "currentUser.role === 'system_admin' ? [{ key: 'users'" in source
+    assert "const admin = currentUser.role === 'system_admin'" in source
+    settings = source.split("{ key: settingsKey, items: [", 1)[1].split("] : []),", 1)[0]
+    assert "admin ? [" in settings
+    assert all(f"key: '{name}'" in settings for name in ("users", "settings", "im", "notifications"))
     for action in ("新建巡检任务", "AI 分析", "发起审批", "批准", "拒绝", "生成周报", "激活许可证", "手动心跳"):
         assert action in source
 
 
 def test_center_management_pages_expose_customer_operational_actions() -> None:
     source = _frontend_tsx_source("center/frontend")
+    bindings = (ROOT / "center/frontend/src/assets/AssetCredentialBindings.tsx").read_text()
+    assert "/connection-tests" in bindings
+    assert "translate('testConnection')" in bindings and "testConnection(row)" in bindings
 
     for api_path in (
         "/api/assets",
@@ -1309,7 +1326,7 @@ def test_center_management_pages_expose_customer_operational_actions() -> None:
         "刷新",
         "新增资产",
         "新增凭据",
-        "测试 SSH",
+        "测试连接",
         "新建巡检任务",
         "立即运行",
         "AI 分析",
@@ -1377,7 +1394,7 @@ def test_im_interaction_design_is_documented_for_hermes_like_flow() -> None:
 
 
 def test_center_dashboard_recent_loop_table_surfaces_chain_fields() -> None:
-    source = (ROOT / "center/frontend/src/main.tsx").read_text()
+    source = _translated_source(ROOT / "center/frontend/src/main.tsx")
 
     for field_name in (
         "ai_summary",
@@ -1399,7 +1416,7 @@ def test_center_dashboard_recent_loop_table_surfaces_chain_fields() -> None:
 
 
 def test_center_frontend_translates_operational_api_errors_to_chinese() -> None:
-    source = (ROOT / "center/frontend/src/main.tsx").read_text()
+    source = _translated_source(ROOT / "center/frontend/src/main.tsx")
 
     for backend_detail in (
         "AI provider is not configured",
@@ -1419,12 +1436,15 @@ def test_center_frontend_translates_operational_api_errors_to_chinese() -> None:
 
 
 def test_center_incident_approval_defaults_to_r1_reload_playbooks() -> None:
-    source = (ROOT / "center/frontend/src/main.tsx").read_text()
+    source = _translated_source(ROOT / "center/frontend/src/main.tsx")
 
     assert "return 'caddy_reload';" in source
     assert "return 'nginx_reload';" in source
     assert "/api/playbooks" in source
     assert "renderPlaybookSafetyNote" in source
+    assert "incident.asset_ids.includes(item.asset_id)" in source
+    assert "options={approvalTargets.map(" in source
+    assert "asset_id: incident.asset_ids[0]" not in source
     for copy in ("风险等级", "需要审批", "审计分类", "只读验证", "服务变更"):
         assert copy in source
 
@@ -1436,32 +1456,33 @@ def test_center_forms_keep_modal_open_when_submit_action_fails() -> None:
     assert source.count("if (!result) return;") >= 5
 
 
-def test_center_overview_exposes_first_use_wizard() -> None:
-    source = _frontend_tsx_source("center/frontend")
+def test_center_has_one_first_inspection_flow_without_claiming_ssh_or_ai_success() -> None:
+    src = ROOT / "center/frontend/src"
+    main = (src / "main.tsx").read_text()
+    brief = (src / "overview/OperationsBrief.tsx").read_text()
+    for obsolete in ("FirstUseStep", "renderFirstUseWizard", "buildFirstUseSteps", "hasAssetCredential", "hasAiAnalysis"):
+        assert obsolete not in main
+    assert ".first-use" not in (src / "styles.css").read_text()
+    assert "function FirstInspection(" in brief
+    assert "onOpen(next.section)" in brief
+    for key, target in (("setupLicense", "license"), ("setupHost", "assets"), ("setupJob", "collection")):
+        assert re.search(rf"title: t\('{key}'\).*section: '{target}'", brief)
+    assert "c.completed && c.completed === c.jobs" in brief
+    assert "!data.pending_approvals" in brief
+    assert "!data.open_incidents" in brief
+    assert "setActiveSection('brief')" in main
 
-    assert "buildFirstUseSteps" in source
-    assert "renderFirstUseWizard" in source
-    for copy in (
-        "首次使用向导",
-        "完成度",
-        "激活许可证",
-        "新增资产",
-        "新增凭据",
-        "测试 SSH",
-        "新建巡检任务",
-        "运行巡检",
-        "配置 AI",
-    ):
-        assert copy in source
 
-    for action in (
-        "ctx.setModal('license')",
-        "ctx.setModal('asset')",
-        "ctx.setActiveSection('credentials')",
-        "ctx.setActiveSection('collection')",
-        "ctx.setActiveSection('incidents')",
-    ):
-        assert action in source
+def test_brief_exposes_integrity_changes_and_links_directly_to_review():
+    src = ROOT / "center/frontend/src"
+    main = (src / "main.tsx").read_text()
+    brief = (src / "overview/OperationsBrief.tsx").read_text()
+    baselines = (src / "security/HostBaselines.tsx").read_text()
+    assert "file_integrity" in brief
+    assert "onOpen('baselines')" in brief
+    assert "section === 'baselines'" in main
+    assert "names.get(id) !== id" in baselines
+    assert "restore || !host.changed_files.length" in baselines
 
 
 def test_center_ai_config_page_exposes_status_and_test_action() -> None:
@@ -1480,7 +1501,7 @@ def test_center_ai_config_page_exposes_status_and_test_action() -> None:
         "服务状态",
         "检查服务",
         "托管 AI",
-        "模型和供应商凭据由 SmartOps 云授权后台统一托管",
+        "模型和供应商凭据由 玄雀 WardFinch 云授权后台统一托管",
         "本地中心不可见",
         "安全边界",
     ):
@@ -1501,18 +1522,18 @@ def test_center_ai_config_page_exposes_status_and_test_action() -> None:
 
 
 def test_center_initial_load_failures_identify_the_affected_module_and_endpoint() -> None:
-    source = (ROOT / "center/frontend/src/main.tsx").read_text()
+    source = _translated_source(ROOT / "center/frontend/src/main.tsx")
 
     assert "loadInitialData" in source
     assert "${label}（${endpoint}）" in source
     assert "以下模块暂未加载" in source
-    assert "'AI 服务状态'" in source
+    assert "translate('aiServiceStatus')" in source
     assert "'/api/ai/config'" in source
 
 
 def test_center_error_tips_include_a_safe_diagnostic_summary() -> None:
-    source = (ROOT / "center/frontend/src/main.tsx").read_text()
-    execution_source = (ROOT / "center/frontend/src/execution/ExecutionCenter.tsx").read_text()
+    source = _translated_source(ROOT / "center/frontend/src/main.tsx")
+    execution_source = _translated_source(ROOT / "center/frontend/src/execution/ExecutionCenter.tsx")
 
     for required in (
         "故障类别：上游服务异常",
@@ -1549,13 +1570,13 @@ def test_center_frontend_optimizes_hashed_assets_for_remote_delivery() -> None:
 
 
 def test_center_initial_get_requests_retry_transient_gateway_failures() -> None:
-    source = (ROOT / "center/frontend/src/main.tsx").read_text()
+    source = _translated_source(ROOT / "center/frontend/src/main.tsx")
 
     for required in (
         "INITIAL_LOAD_RETRY_DELAYS_MS",
         "isTransientLoadFailure",
-        "请求失败：(502|503|504)",
-        "已自动重试 ${attempts} 次",
+        "[502, 503, 504].includes(err.status)",
+        "已自动重试 {{v0}} 次",
     ):
         assert required in source
 
@@ -1655,7 +1676,8 @@ def test_center_action_run_detail_is_customer_readable() -> None:
 
     assert "verification-check-list" in source
     assert "action-output" in source
-    assert "setDetail({ title: `执行详情：${row.action_run_id}`, content: renderActionRunDetail(row) })" in source
+    assert "translate('executionDetails', { v0: row.action_run_id })" in source
+    assert "content: renderActionRunDetail(row)" in source
 
 
 def test_center_ui_visual_baseline_is_product_grade() -> None:
@@ -1711,15 +1733,15 @@ def test_asset_management_uses_selected_platform_default_port() -> None:
 
 
 def test_asset_create_form_uses_bindings_instead_of_the_legacy_credential_field() -> None:
-    source = (ROOT / "center/frontend/src/assets/AssetManagement.tsx").read_text()
+    source = _translated_source(ROOT / "center/frontend/src/assets/AssetManagement.tsx")
 
     assert "兼容凭据（旧字段）" not in source
     assert "credential_id: values.credential_id" not in source
-    assert "key: 'credential', label: '账号凭据'" in source
+    assert "key: 'credential', label: translate('credentials')" in source
 
 
 def test_asset_create_form_uses_compact_discovery_onboarding_layout() -> None:
-    source = (ROOT / "center/frontend/src/assets/AssetManagement.tsx").read_text()
+    source = _translated_source(ROOT / "center/frontend/src/assets/AssetManagement.tsx")
     styles = (ROOT / "center/frontend/src/styles.css").read_text()
 
     for required in (
@@ -1734,7 +1756,7 @@ def test_asset_create_form_uses_compact_discovery_onboarding_layout() -> None:
         "系统类型由登录探测自动识别并回填",
     ):
         assert required in source
-    assert '<Form.Item name="os_type" label="系统类型">' not in source
+    assert '<Form.Item name="os_type"' not in source
     assert (
         ".asset-form-address-row,\n"
         ".asset-form-credential-row {\n"
@@ -1744,7 +1766,7 @@ def test_asset_create_form_uses_compact_discovery_onboarding_layout() -> None:
 
 
 def test_cloud_ui_visual_baseline_is_product_grade() -> None:
-    source = (ROOT / "cloud/frontend/src/main.tsx").read_text()
+    source = _translated_source(ROOT / "cloud/frontend/src/main.tsx")
     styles = (ROOT / "cloud/frontend/src/styles.css").read_text()
 
     for copy in (
@@ -1794,7 +1816,7 @@ def test_cloud_ui_visual_baseline_is_product_grade() -> None:
 
 
 def test_cloud_management_pages_expose_customer_operational_actions() -> None:
-    source = (ROOT / "cloud/frontend/src/main.tsx").read_text()
+    source = _frontend_tsx_source("cloud/frontend")
 
     assert 'method: "POST"' in source
     assert "/api/cloud/licenses" in source
@@ -1810,7 +1832,7 @@ def test_cloud_management_pages_expose_customer_operational_actions() -> None:
 
 
 def test_cloud_model_gateway_ui_exposes_routes_and_usage_records() -> None:
-    source = (ROOT / "cloud/frontend/src/ModelGateway.tsx").read_text()
+    source = _translated_source(ROOT / "cloud/frontend/src/ModelGateway.tsx")
 
     for required in (
         "模型路由",
@@ -1830,19 +1852,20 @@ def test_cloud_license_form_keeps_modal_open_when_create_fails() -> None:
     assert "if (!result) return;" in source
 
 
-def test_cloud_install_command_uses_real_release_flow_not_placeholder_domain() -> None:
+def test_cloud_install_command_uses_signed_center_bundle_and_activates_after_sign_in() -> None:
     source = (ROOT / "cloud/frontend/src/main.tsx").read_text()
-
-    assert "https://example.smartops.local/install.sh" not in source
     assert "window.location.origin" in source
-    for required in (
-        "smartops-commercial-v1-online-*.tar.gz",
-        "SMARTOPS_CLOUD_URL",
-        "SMARTOPS_LICENSE_KEY",
-        "scripts/install.sh",
-        "scripts/migrate.sh",
-    ):
+    for required in ("smartops-center-linux-amd64-*.run", "verify --require-signed", "check --cloud-url",
+                     "install --cloud-url", "--lang", "health", "InstallCommand"):
         assert required in source
+    for obsolete in ("YOUR_LICENSE_KEY", "SMARTOPS_LICENSE_KEY=", "smartops-commercial-v1-online-",
+                     "scripts/install.sh", "scripts/migrate.sh"):
+        assert obsolete not in source
+    assert "translate('packageSignature')" not in source
+    assert "t('signed')" not in source
+    assert "httpsOrigin" in source and "disabled={!valid}" in source
+    assert source.index("sha256sum") < source.index("chmod +x") < source.index("verify --require-signed")
+    assert "checksumMismatch" in source and "[a-f0-9]{64}" in source
 
 
 def test_deployment_guide_contains_chinese_first_use_smoke_flow() -> None:
@@ -1861,7 +1884,7 @@ def test_deployment_guide_contains_chinese_first_use_smoke_flow() -> None:
         "Webhook 地址",
         "签名密钥",
         "发送测试",
-        "测试 SSH",
+        "测试连接",
         "新建采集任务",
         "运行采集",
         "AI 分析",
@@ -1926,7 +1949,189 @@ def test_center_lands_on_read_only_operations_brief():
     assert "if (activeSection === 'brief')" in main
     brief = (ROOT / "center/frontend/src/overview/OperationsBrief.tsx").read_text()
     assert "/api/dashboard/brief" in brief
-    for label in ("AI 运维管家", "管家动态", "查看依据", "巡检记录", "数据暂不可用", "结果待核实"):
-        assert label in brief
+    labels = (ROOT / "center/frontend/src/locales/zh-CN/common.json").read_text()
+    for label in ("AI 运维与安全管家", "管家动态", "查看依据", "巡检记录", "数据暂不可用", "结果待核实"):
+        assert label in labels
     assert "AbortController" in brief and "visibilitychange" in brief
     assert "postBody" not in brief
+
+
+def test_wardfinch_bilingual_entry_points():
+    import json
+
+    for service in ("center", "cloud"):
+        frontend = ROOT / service / "frontend"
+        dependencies = json.loads((frontend / "package.json").read_text())["dependencies"]
+        assert {"i18next", "react-i18next"} <= dependencies.keys()
+        app = (frontend / "src/main.tsx").read_text()
+        assert app.count("<LanguageSwitch") >= 2
+        assert "locale={zhCN}" not in app
+        assert "WardFinch" in (frontend / "index.html").read_text()
+        zh, en = [json.loads((frontend / "src/locales" / lang / "common.json").read_text())
+                  for lang in ("zh-CN", "en-US")]
+        assert zh.keys() == en.keys()
+        assert all(zh.values()) and all(en.values())
+
+
+def test_security_and_reports_have_bilingual_read_only_presentations():
+    import json
+
+    src = ROOT / "center/frontend/src"
+    events = (src / "events/EventApprovalManagement.tsx").read_text()
+    assert "login_investigation" in events and "same_source_assets" in events
+    assert "evidence_revision" in events and "AbortController" in events
+    assert "data_policy: 'strict'" in events
+    reports = _frontend_tsx_source("center/frontend")
+    assert "format=html&locale=both" in reports and "?locale=" in reports
+    for lang in ("zh-CN", "en-US"):
+        labels = json.loads((src / "locales" / lang / "common.json").read_text())
+        for label in ("identitySecurity", "investigation", "evidenceTimeline", "login_after_failure",
+                      "privilege_change_after_login", "failure_only", "reviewAdvice", "exportBoth"):
+            assert labels[label]
+
+
+def test_console_translation_resources_and_placeholders_are_complete():
+    import json
+    import re
+
+    for service in ("center", "cloud"):
+        src = ROOT / service / "frontend/src"
+        for filename in ("common.json", "console.json"):
+            zh, en = [json.loads((src / "locales" / lang / filename).read_text()) for lang in ("zh-CN", "en-US")]
+            assert zh.keys() == en.keys()
+            for key, original in zh.items():
+                translation = en[key]
+                assert original.strip() and translation.strip(), key
+                assert sorted(re.findall(r"{{(\w+)}}", original)) == sorted(re.findall(r"{{(\w+)}}", translation)), key
+        sources = "\n".join(
+            file.read_text() for suffix in ("*.ts", "*.tsx") for file in src.rglob(suffix)
+        )
+        used = set(re.findall(r"translate\('([a-zA-Z0-9_]+)'", sources))
+        if service == "center":
+            assert "translate(detail.title," in sources
+            used.update(("incidentDetails", "aiAnalysisLabel"))
+        assert used and used == set(en)
+
+
+def test_wardfinch_console_brand_and_shared_build_assets():
+    from xml.etree import ElementTree
+
+    for filename, title in (("README.md", "# WardFinch"), ("README_cn.md", "# 玄雀 WardFinch")):
+        readme = (ROOT / filename).read_text()
+        assert readme.startswith(title + "\n")
+        for name in re.findall(r"!\[.*?\]\((.*?)\)", readme):
+            assert (ROOT / name).is_file()
+    mark = ElementTree.parse(ROOT / "frontend_shared/wardfinch.svg").getroot()
+    assert mark.get("viewBox") and not any(node.tag.endswith("script") for node in mark.iter())
+    for service in ("center", "cloud"):
+        app = ROOT / service / "frontend"
+        assert "frontend_shared/wardfinch.svg" in (app / "index.html").read_text()
+        assert "frontend_shared/wardfinch.svg" in (app / "src/styles.css").read_text()
+        assert "COPY frontend_shared frontend_shared" in (app / "Dockerfile").read_text()
+
+
+def test_center_notification_language_controls_are_independent_of_console_locale():
+    root = ROOT / "center/frontend/src"
+    settings = (root / "notifications/NotificationSettings.tsx").read_text()
+    channel_table = (root / "im/MessageIntegration.tsx").read_text()
+    assert "name={['event_locales', event.key]}" in settings
+    assert "event_locales: values.event_locales" in settings
+    assert 'name="locale"' in (root / "main.tsx").read_text()
+    assert '/api/im/channels/${row.channel_id}/locale' in channel_table
+    assert 'row.locale' in channel_table
+
+
+def test_security_center_opens_local_coverage_and_reuses_the_evidence_view():
+    root = ROOT / "center/frontend/src"
+    assert "case 'security':" in (root / "main.tsx").read_text()
+    assert "onOpen('security')" in (root / "overview/OperationsBrief.tsx").read_text()
+    view = (root / "security/SecurityCenter.tsx").read_text()
+    assert "/api/security/coverage" in view
+    assert "<EventDetail" in view and "AbortController" in view
+
+def test_onboarding_is_conditional_and_uses_real_brief_data():
+    source = (ROOT / "center/frontend/src/overview/OperationsBrief.tsx").read_text()
+    assert "FirstInspection" in source and "setupStep" in source
+    assert "last_manual" in source and "manualInspection" in source
+    assert "setupLicense" in source and "setupHost" in source and "setupJob" in source
+    assert "onOpen(next.section)" in source
+    assert "postBody" not in source
+    assert (ROOT / "docs/brand/wardfinch.png").read_bytes().startswith(b"\x89PNG")
+
+
+def test_file_baselines_require_explicit_review_and_use_the_same_job_form():
+    root = ROOT / "center/frontend/src"
+    security = (root / "security/SecurityCenter.tsx").read_text()
+    assert "<HostBaselines" in security
+    baselines = (root / "security/HostBaselines.tsx").read_text()
+    assert "/api/security/baselines" in baselines
+    assert "expected_version" in baselines and "review_id" in baselines
+    assert "canReview" in baselines and "Modal" in baselines
+    assert "file_hashes" not in baselines
+    assert "linux_file_integrity" in (root / "main.tsx").read_text()
+    assert "inspectionTemplateLabel" in (root / "inspections/InspectionManagement.tsx").read_text()
+
+
+def test_rule_inventory_is_bilingual_and_opens_existing_inspection_form():
+    from aiops_common.rules import default_rules
+
+    src = ROOT / "center/frontend/src"
+    main = (src / "main.tsx").read_text()
+    assert "case 'rules':" in main and "openInspection" in main
+    display = (src / "security/RuleInventory.tsx").read_text()
+    assert "'/api/security/rules'" in display and "inspectionTemplateLabel" in display
+    assert "onCreate(" in display and "postBody" not in display
+    for locale in ("zh-CN", "en-US"):
+        labels = json.loads((src / "locales" / locale / "common.json").read_text())
+        for rule in default_rules():
+            assert labels[f"rule_{rule.id}"]
+            for source in rule.source_types:
+                assert labels[f"ruleSource_{source}"]
+
+
+def test_every_runtime_consumer_receives_both_rollout_limits():
+    for name in ("docker-compose.yaml", "docker-compose.center.yaml"):
+        services = yaml.safe_load((ROOT / "deploy/docker-compose" / name).read_text())["services"]
+        for service in ("center-backend", "center-scheduler", "center-worker", "center-agent-runtime",
+                        "center-agent-actions"):
+            env = services[service]["environment"]
+            for key in ("SMARTOPS_AGENT_RUNTIME_MODE", "SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE"):
+                assert env[key] == "${" + key + ":-off}"
+
+
+def test_center_runtime_view_is_read_only_and_uses_the_existing_status_endpoint():
+    src = ROOT / "center/frontend/src/settings"
+    assert "<AgentRuntimeStatus" in (src / "SystemSettings.tsx").read_text()
+    status = (src / "AgentRuntimeStatus.tsx").read_text()
+    for key in ("requested_mode", "approved_stage", "runtime_mode", "eligible_handlers",
+                "action_stage", "task_counts", "/api/agent/runtime/status", "no-store"):
+        assert key in status
+    assert "postBody" not in status
+
+
+def test_login_pages_share_accessible_identity_and_private_first_use_help():
+    identity = (ROOT / "frontend_shared/identity.css").read_text()
+    assert "--wf-mint: #70e1c1" in identity.lower()
+    assert "wardfinch-landscape.svg" in identity
+    assert ":focus-visible" in identity
+    for service in ("center", "cloud"):
+        src = ROOT / service / "frontend/src"
+        view = (src / "main.tsx").read_text()
+        assert "frontend_shared/identity.css" in (src / "styles.css").read_text()
+        assert 'autoComplete="username"' in view and 'autoComplete="current-password"' in view
+        assert "<summary>{t('signInHelp')}</summary>" in view
+        for locale in ("zh-CN", "en-US"):
+            resources = json.loads((src / "locales" / locale / "common.json").read_text())
+            assert resources["signInHelp"] and resources["signInFooter"]
+            assert "SMARTOPS_" not in resources["signInFooter"]
+
+
+def test_risk_review_is_shared_by_event_and_security_views():
+    src = ROOT / "center/frontend/src"
+    events = (src / "events/EventApprovalManagement.tsx").read_text()
+    assert "<RiskReview" in events and "risk_review" in events
+    assert "<EventDetail" in (src / "security/SecurityCenter.tsx").read_text()
+    risk = (src / "events/RiskReview.tsx").read_text()
+    for field in ("risk-reviews", "evidence_revision", "verification_run_id", "no-store",
+                  "expected_version", "next_states", "duration_days", "canReview"):
+        assert field in risk

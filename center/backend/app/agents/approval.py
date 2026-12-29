@@ -6,10 +6,12 @@ import os
 from pathlib import Path
 from typing import Annotated, Any, Callable, Literal
 
+import yaml
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
+from center.backend.app.agents.modes import effective_session_runtime_mode
 from center.backend.app.agents.repository import (
     AgentRuntimeRepository,
     ClaimedAgentTask,
@@ -128,10 +130,10 @@ class ApprovalAgent:
                 model_client=self.execution_risk_model,
                 task_enqueuer=self.task_enqueuer,
             ).run(task)
-        runtime_session = self.session.get(AgentSession, task.session_id)
+        runtime_session = self.session.get(AgentSession, task.session_id, populate_existing=True)
         if runtime_session is None:
             raise ValueError("approval agent session does not exist")
-        if runtime_session.runtime_mode != "active":
+        if effective_session_runtime_mode(runtime_session.runtime_mode) != "active":
             raise ValueError(
                 "approval agent takeover is disabled for this runtime mode"
             )
@@ -278,7 +280,7 @@ def _build_approval_snapshot(request: ApprovalAgentRequest) -> ApprovalSnapshot:
     计算 playbook 文件的 SHA256 和规范化参数（去秘密后）的 SHA256，
     供执行 Agent 在审批后重验内容未被篡改。
     若 Playbook 文件尚不存在（如未来的 R2 Playbook），快照的 playbook_sha256 为空，
-    执行 Agent 将跳过文件哈希对比。
+    此类快照不能用于执行，须重新发起审批。
     """
     try:
         playbook_path = _resolve_playbook_path(request.playbook_id)
@@ -314,8 +316,7 @@ def _resolve_playbook_path(playbook_id: str) -> Path:
     """查找 Playbook 文件路径，供快照哈希计算使用。"""
     root = Path(__file__).resolve().parents[4] / "playbooks"
     for path in root.glob("**/*.yaml"):
-        raw_text = path.read_text()
-        if f"id: {playbook_id}" in raw_text or f'id: "{playbook_id}"' in raw_text or f"id: '{playbook_id}'" in raw_text:
+        if (yaml.safe_load(path.read_text()) or {}).get("id") == playbook_id:
             return path
     raise FileNotFoundError(f"playbook not found: {playbook_id}")
 
@@ -401,7 +402,12 @@ def _deliver_approval_notifications_impl(
     if channel is None or not channel.enabled:
         return
     message = build_approval_message(
-        title=f"需要审批：{approval.playbook_id}（事件 {approval.incident_id}）",
+        title=(
+            f"Approval required · {approval.playbook_id} (incident {approval.incident_id})"
+            if channel.locale == "en-US"
+            else f"需要审批：{approval.playbook_id}（事件 {approval.incident_id}）"
+        ),
+        locale=channel.locale,
         approval_url=approval_url,
         risk_level=approval.risk_level,
     )

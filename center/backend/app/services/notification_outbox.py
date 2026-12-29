@@ -39,12 +39,15 @@ def create_incident_notification_event(
                 severity=severity,
             )
         )
+        # These models use foreign keys without ORM relationships. Insert
+        # the parent first while retaining the caller's transaction.
+        session.flush()
 
     delivery_ids: list[str] = []
-    channel_ids = session.scalars(
-        select(IMChannel.channel_id).where(IMChannel.enabled.is_(True)).order_by(IMChannel.channel_id)
+    channels = session.execute(
+        select(IMChannel.channel_id, IMChannel.locale).where(IMChannel.enabled.is_(True)).order_by(IMChannel.channel_id)
     )
-    for channel_id in channel_ids:
+    for channel_id, locale in channels:
         delivery_id = _stable_id("nod", event_id, channel_id)
         delivery_ids.append(delivery_id)
         if session.get(NotificationOutboxDelivery, delivery_id) is None:
@@ -53,9 +56,13 @@ def create_incident_notification_event(
                     delivery_id=delivery_id,
                     event_id=event_id,
                     channel_id=channel_id,
+                    locale=locale,
                     status="pending",
                 )
             )
+    if delivery_ids:
+        # Repeated calls in the same non-autoflushing session must reuse rows.
+        session.flush()
     return delivery_ids
 
 

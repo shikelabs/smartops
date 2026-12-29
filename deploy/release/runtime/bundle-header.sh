@@ -3,17 +3,26 @@ set -eu
 
 MARKER="__SMARTOPS_PAYLOAD_BELOW__"
 SELF="$0"
+PAYLOAD_SHA256="__PAYLOAD_SHA256__"
 
 usage() {
   cat <<'EOF'
-用法：
-  ./smartops-*.run verify
-  ./smartops-*.run extract --target <目录>
-  sudo ./smartops-*.run install [--config <配置文件>] [--install-root <目录>]
-  sudo ./smartops-*.run upgrade [--config <配置文件>] [--install-root <目录>]
-  sudo ./smartops-*.run health [--install-root <目录>]
-  sudo ./smartops-*.run rollback [--install-root <目录>]
-  sudo ./smartops-*.run uninstall [--install-root <目录>] [--purge-data]
+玄雀 WardFinch · 用法 / Usage
+  ./smartops-*.run check [--config <file>] [--lang zh-CN|en-US]
+  ./smartops-*.run verify [--require-signed]
+  ./smartops-*.run extract --target <directory>
+  sudo ./smartops-*.run install [--config <file>] [--install-root <directory>] [--lang zh-CN|en-US]
+  sudo ./smartops-*.run upgrade [--config <file>] [--install-root <directory>]
+  sudo ./smartops-*.run health [--install-root <directory>]
+  sudo ./smartops-*.run mfa-enable|mfa-rotate|mfa-disable [--lang zh-CN|en-US]
+  sudo ./smartops-*.run rollback [--install-root <directory>]
+  sudo ./smartops-*.run uninstall [--install-root <directory>] [--purge-data]
+
+首次安装本地中心 / First Center installation
+  ./smartops-center-*.run check --cloud-url https://cloud.example.org [--public-url https://center.example.org]
+  sudo ./smartops-center-*.run install --cloud-url https://cloud.example.org [--public-url https://center.example.org]
+安装与管理命令支持 --lang zh-CN|en-US / Installation and management accept --lang zh-CN|en-US.
+离线指南 / Offline guides: docs/zh-CN/quick-start.md · docs/en-US/quick-start.md
 EOF
 }
 
@@ -28,18 +37,20 @@ payload_line() {
 
 safe_archive() {
   archive="$1"
-  if ! tar -tzf "$archive" | awk '
+  tar -tzf "$archive" > "$temp_dir/paths"
+  if ! awk '
     /^\// {bad=1}
     /(^|\/)\.\.($|\/)/ {bad=1}
     END {exit bad ? 1 : 0}
-  '; then
+  ' "$temp_dir/paths"; then
     echo "安装包损坏：载荷包含不安全路径。" >&2
     exit 1
   fi
-  if tar -tvzf "$archive" | awk '
+  tar -tvzf "$archive" > "$temp_dir/entries"
+  if awk '
     substr($1, 1, 1) == "l" || substr($1, 1, 1) == "h" {found=1}
     END {exit found ? 0 : 1}
-  '; then
+  ' "$temp_dir/entries"; then
     echo "安装包损坏：载荷不允许包含符号链接或硬链接。" >&2
     exit 1
   fi
@@ -50,6 +61,12 @@ extract_payload() {
   archive="$destination/payload.tar.gz"
   mkdir -p "$destination"
   tail -n "+$(payload_line)" "$SELF" > "$archive"
+  # Check all compressed bytes, including metadata and padding, before tar sees them.
+  actual="$(sha256sum < "$archive")"
+  if [ "${actual%% *}" != "$PAYLOAD_SHA256" ]; then
+    echo "安装包载荷校验失败。 / Payload checksum mismatch." >&2
+    exit 1
+  fi
   safe_archive "$archive"
   tar -xzf "$archive" -C "$destination"
   rm -f "$archive"
@@ -77,7 +94,7 @@ verify_payload() {
 
 command_name="${1:-}"
 case "$command_name" in
-  verify|extract|install|upgrade|health|rollback|uninstall) shift ;;
+  verify|extract|check|install|upgrade|health|mfa-enable|mfa-rotate|mfa-disable|rollback|uninstall) shift ;;
   -h|--help|help|"") usage; exit 0 ;;
   *) echo "未知命令：$command_name" >&2; usage >&2; exit 2 ;;
 esac
@@ -94,7 +111,18 @@ verify_payload "$payload_root"
 
 case "$command_name" in
   verify)
-    echo "SmartOps 安装包校验通过。"
+    if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ "$1" != --require-signed ]; }; then
+      usage >&2
+      exit 2
+    fi
+    if [ ! -f "$payload_root/SHA256SUMS.sig" ]; then
+      if [ "${1:-}" = --require-signed ]; then
+        echo "拒绝未签名的安装包。 / Unsigned package rejected." >&2
+        exit 1
+      fi
+      echo "未签名测试包，仅供测试。 / Unsigned test package."
+    fi
+    echo "玄雀 WardFinch 安装包校验通过。 / Package verified."
     ;;
   extract)
     target=""

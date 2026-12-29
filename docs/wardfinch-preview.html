@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="zh-CN" data-format="md">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data: file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>玄雀 WardFinch</title>
+<link rel="icon" href="../frontend_shared/wardfinch.svg">
+<style>
+  :root { color-scheme:light; font:15px/1.55 system-ui, "PingFang SC", sans-serif; color:#092333; background:#f2f6f5; }
+  * { box-sizing:border-box; }
+  body,h1,p,figure { margin:0; }
+  button,select { cursor:pointer; font:inherit; color:inherit; }
+  button:disabled { opacity:.4; cursor:default; }
+  a { text-decoration:none; color:inherit; }
+  :focus-visible { outline:3px solid #087d6b; outline-offset:3px; }
+  .bar { background:#092333; color:white; }
+  .top,main { width:min(95%,1480px); margin:auto; }
+  .top,.brand,.tools,.actions,.controls,footer { display:flex; align-items:center; gap:12px; }
+  .top { justify-content:space-between; min-height:72px; }
+  .brand { font-weight:710; letter-spacing:-.03em; font-size:21px; }
+  .tools a { color:#c2efe5; font-size:14px; padding:6px 10px; }
+  .tools a:hover,footer a { text-decoration:underline; text-underline-offset:4px; }
+  select,.controls button,dialog button { border:1px solid #becfcc; border-radius:8px; background:#fff; color:#12323f; padding:7px 11px; }
+  #language { background:#153544; color:white; border-color:#4c6b72; }
+  .bar :focus-visible { outline-color:#70e1c1; }
+  main { display:grid; grid-template-columns:228px minmax(0,1fr); gap:clamp(22px,3vw,46px); padding:30px 0; }
+  #sections { align-self:start; display:grid; gap:3px; }
+  #sections strong { color:#536d73; font-size:12px; font-weight:630; margin:20px 10px 6px; letter-spacing:.05em; }
+  #sections strong:first-child { margin-top:0; }
+  #sections a { display:flex; gap:12px; padding:9px 11px; align-items:center; border-radius:9px; font-size:14px; font-weight:530; }
+  #sections a:hover,.controls button:enabled:hover { background:#e2eeeb; }
+  #sections a[aria-current] { color:#075148; background:#c5f3e4; font-weight:700; }
+  #sections a[aria-current] span { color:#075148; }
+  #sections span,.position { font:550 12px/1.4 ui-monospace,monospace; color:#547077; }
+  #choose { display:none; }
+  article { min-width:0; }
+  .actions,footer { justify-content:space-between; }
+  .controls { gap:7px; }
+  .controls button { min-width:39px; height:36px; padding:4px 10px; line-height:22px; font-size:18px; }
+  .controls #zoom { font-size:14px; font-weight:600; }
+  h1 { font-size:clamp(24px,2.2vw,34px); letter-spacing:-.025em; line-height:1.25; }
+  #note { margin:10px 0 20px; font-size:16px; color:#3e5d61; max-width:90ch; }
+  figure { background:#fff; border:1px solid #d3e1de; border-radius:15px; overflow:hidden; box-shadow:0 8px 28px #0923330c; }
+  figure button { display:block; padding:0; border:0; width:100%; cursor:zoom-in; background:transparent; }
+  figure button:focus-visible { outline-offset:-4px; outline-color:#70e1c1; }
+  #screen { display:block; width:100%; height:auto; }
+  #screen.paper { max-width:880px; margin:auto; }
+  footer { flex-wrap:wrap; color:#486269; padding:16px 0; font-size:13px; }
+  footer nav { display:flex; gap:8px 18px; flex-wrap:wrap; font-weight:620; }
+  footer a { color:#075f56; }
+  dialog { background:#0a1b22; border:0; padding:0; width:98vw; height:96vh; max-width:none; max-height:none; border-radius:12px; }
+  dialog::backdrop { background:#05161eda; }
+  dialog form { position:sticky; top:0; padding:8px; text-align:right; background:#092333; }
+  dialog img { display:block; margin:auto; }
+  @media(max-width:960px) {
+    main { display:block; padding-top:18px; }
+    #sections { display:none; }
+    #choose { display:block; width:100%; max-width:100%; margin:0 0 20px; font-weight:600; }
+    .top,main { width:92%; }
+  }
+  @media(max-width:640px) {
+    .tools a { display:none; }
+    .top { min-height:60px; }
+    .brand { font-size:17px; gap:7px; }
+    .brand img { width:29px; height:29px; }
+    #language { font-size:13px; padding:6px; }
+    .actions { align-items:flex-start; flex-direction:column; gap:12px; }
+    .position { flex:1; }
+    .controls { width:100%; }
+    #note { font-size:14px; margin-bottom:14px; }
+    figure { border-radius:8px; }
+  }
+</style>
+</head>
+<body>
+<header class="bar">
+  <div class="top">
+    <a class="brand" href="#zh-CN/brief" id="home"><img width="36" height="36" src="../frontend_shared/wardfinch.svg" alt=""><span>玄雀 WardFinch</span></a>
+    <div class="tools">
+      <a data-guide="design-review"></a><a data-guide="quick-start"></a><a class="mark" href="brand/preview.html"></a>
+      <select id="language" aria-label="语言 / Language"><option value="zh-CN">简体中文</option><option value="en-US">English</option></select>
+    </div>
+  </div>
+</header>
+<main>
+  <nav id="sections" aria-label="界面 / Screens"></nav>
+  <article>
+    <select id="choose" aria-label="界面 / Screens"></select>
+    <div class="actions">
+      <h1 aria-live="polite"></h1>
+      <div class="controls">
+        <span class="position"></span>
+        <button id="prev">←</button><button id="next">→</button><button id="zoom"></button>
+      </div>
+    </div>
+    <p id="note"></p>
+    <figure><button id="enlarge"><img id="screen" alt=""></button></figure>
+    <footer>
+      <span id="disclosure"></span>
+      <nav aria-label="资料 / Documents">
+        <a data-guide="design-review"></a><a data-guide="implementation-plan"></a>
+        <a data-guide="quick-start"></a><a class="mark" href="brand/preview.html"></a>
+      </nav>
+    </footer>
+  </article>
+</main>
+<dialog aria-label="原图 / Full size">
+  <form method="dialog"><button id="close"></button></form>
+  <img id="detail" alt="">
+</dialog>
+<script>
+const sections = [
+  ['brief','管家简报','Operations Brief','先看运行状态和安全风险。选择优先事项，查看依据或进入调查。','Check operational health and security risks together. Open the priority item to review its evidence.'],
+  ['coverage','身份安全','Identity security','先看哪些主机有近期认证记录，再核对批次之间能否衔接。两项信息分别显示。','See which hosts have recent authentication records and where consecutive samples might have gaps.'],
+  ['baseline','主机基线','Host baselines','管理员核对文件指纹后发布比对标准。回退只改变参照版本，主机文件保持原样。','Administrators review file fingerprints before publishing a baseline. Restoring a reference leaves host files untouched.'],
+  ['listeners','网络监听','Network listeners','查看同一主机、同一任务的 TCP 监听数量变化。全地址监听增加时，先核对服务发布和防火墙策略。','Compare TCP listener counts from one job on the same host. Review service and firewall changes if wildcard listeners increased.'],
+  ['rules','检测规则','Detection rules','查看 11 条内置规则各自需要的证据和计划覆盖。调度成功后仍需核对采集结果。','Review the evidence sources for 11 built-in rules. Check actual results separately from scheduled coverage.'],
+  ['review','登录调查','Sign-in investigation','沿时间线核对认证失败、成功登录和管理员组变更。现有证据不足以确认入侵。','Trace failed authentication, a successful sign-in and an admin group change. This evidence cannot confirm a compromise.'],
+  ['analysis','AI 分析','AI analysis','模型调用预算用尽时仍可查看本地证据。缺少有效的最终结论时，审批入口保持关闭。','Local evidence remains visible when the model budget runs out. Approval requires a current final analysis.'],
+  ['risk','风险复核','Risk review','记录复核依据和期限。到期或证据变化时，风险重新进入待调查状态。','Record a reason and an expiry. A changed finding or expired exception returns the risk to investigation.'],
+  ['sign-in-report','双语调查报告','Bilingual report','报告引用证据编号，以 UTC 时间排序。中英文使用同一组事实，隐藏账号、来源地址和原始日志。','Both languages cite the same facts in UTC. Account names, source addresses and raw log lines stay out of the report.'],
+  ['install','生成安装命令','Installation command','服务商在 Cloud 核对授权地址和整包校验值。客户只需部署 Center，安装后在本地激活。','The provider verifies the Cloud URL and bundle checksum. The customer installs only Center and activates it locally.'],
+  ['login','登录本地中心','Center sign-in','登录前选择语言。展开帮助可以找到首次登录和重置密码的说明。','Choose a language before signing in. Expand help for first access and password recovery instructions.'],
+  ['mfa','验证器登录','Authenticator sign-in','启用双重验证后，通过密码校验才会显示动态码输入框。登录时使用验证器中的新动态码。','For enrolled accounts, the code field appears after the password is verified. Use a fresh code from the authenticator app.'],
+  ['setup','首次巡检','First inspection','按引导确认许可、接入一台已授权主机，再运行首次只读巡检。','Confirm the license, connect one authorized host and run the first read-only inspection.'],
+  ['runtime','多 Agent 运行状态','Agent runtime','检查请求阶段、批准上限和实际生效阶段。多 Agent 接管默认为关闭，诊断阶段只读。','Compare the requested mode, approved ceiling and effective mode. Agent takeover defaults to off. Diagnosis stays read-only.'],
+];
+const groups = {0:['运维与安全','Operations and security'],5:['调查与治理','Investigation and review'],9:['安装与使用','Installation and setup']};
+const $ = selector => document.querySelector(selector);
+const number = value => String(value).padStart(2,'0');
+const dialog = $('dialog');
+let active = 0;
+const href = (index, language = $('#language').value) => '#' + language + '/' + sections[index][0];
+const link = index => { if (sections[index]) location.hash = href(index); };
+function render() {
+  const [, language, id] = location.hash.match(/^#(zh-CN|en-US)\/([a-z-]+)$/) || [];
+  const en = language === 'en-US';
+  const locale = en ? 'en-US' : 'zh-CN';
+  const label = en ? 2 : 1;
+  active = Math.max(0, sections.findIndex(row => row[0] === id));
+  const row = sections[active];
+  const title = row[label];
+  document.documentElement.lang = $('#language').value = locale;
+  $('#home').href = href(0);
+  $('#home span').textContent = en ? 'WardFinch' : '玄雀 WardFinch';
+  document.title = title + ' · ' + $('#home span').textContent;
+  const guides = {
+    'design-review': en ? 'Design review' : '设计评审',
+    'implementation-plan': en ? 'Implementation plan' : '实施计划',
+    'quick-start': en ? 'Quick start' : '快速上手',
+  };
+  document.querySelectorAll('[data-guide]').forEach(a => {
+    a.href = locale + '/' + a.dataset.guide + '.' + document.documentElement.dataset.format;
+    a.textContent = guides[a.dataset.guide];
+  });
+  document.querySelectorAll('.mark').forEach(a => { a.textContent = en ? 'Brand mark' : '标志与配色'; });
+  const section = $('#sections');
+  const picker = $('#choose');
+  if (!section.children.length) {
+    sections.forEach((item, index) => {
+      if (groups[index]) section.append(document.createElement('strong'));
+      const a = document.createElement('a');
+      const num = document.createElement('span');
+      num.textContent = number(index + 1);
+      a.append(num,document.createElement('bdi'));
+      section.append(a);
+      picker.add(new Option('',item[0]));
+    });
+  }
+  section.querySelectorAll('strong').forEach((node,i) => {node.textContent = Object.values(groups)[i][label-1];});
+  section.querySelectorAll('a').forEach((node,i) => {
+    node.href = href(i);
+    node.lastChild.textContent = sections[i][label];
+    if (i === active) node.setAttribute('aria-current','page');
+    else node.removeAttribute('aria-current');
+    picker.options[i].text = number(i+1) + '  ' + sections[i][label];
+  });
+  picker.value = row[0];
+  $('h1').textContent = title;
+  $('#note').textContent = row[label+2];
+  $('.position').textContent = number(active+1) + ' / ' + sections.length;
+  $('#prev').disabled = !active;
+  $('#next').disabled = active === sections.length-1;
+  $('#prev').ariaLabel = en ? 'Previous view' : '上一页';
+  $('#next').ariaLabel = en ? 'Next view' : '下一页';
+  $('#zoom').textContent = $('#enlarge').ariaLabel = en ? 'Full size' : '查看原图';
+  $('#close').textContent = en ? 'Close' : '关闭';
+  $('#disclosure').textContent = en ? 'WardFinch · Local preview with simulated data' : '玄雀 WardFinch · 本地预览，使用模拟数据';
+  const paper = row[0] === 'sign-in-report';
+  const image = $('#screen');
+  image.classList.toggle('paper',paper);
+  image.src = 'images/wardfinch-' + row[0] + (paper ? '' : '-' + locale) + '.png';
+  image.alt = title;
+  if (dialog.open) dialog.close();
+}
+function enlarge() {
+  $('#detail').src = $('#screen').src;
+  $('#detail').alt = $('#screen').alt;
+  dialog.showModal();
+  dialog.scrollTo(0,0);
+}
+$('#enlarge').onclick = $('#zoom').onclick = enlarge;
+$('#language').onchange = () => link(active);
+$('#choose').onchange = event => {location.hash = '#' + $('#language').value + '/' + event.target.value;};
+$('#prev').onclick = () => link(active-1);
+$('#next').onclick = () => link(active+1);
+window.addEventListener('keydown',event => {
+  if (dialog.open || event.target.tagName === 'SELECT' || event.metaKey || event.ctrlKey || event.altKey) return;
+  if (event.key === 'ArrowLeft') link(active-1);
+  if (event.key === 'ArrowRight') link(active+1);
+});
+window.addEventListener('hashchange',render);
+render();
+</script>
+</body>
+</html>

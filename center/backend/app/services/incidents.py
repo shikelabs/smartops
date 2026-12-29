@@ -1,22 +1,25 @@
 from __future__ import annotations
 
-from dataclasses import asdict
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import func, select, update
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy.orm import Session, aliased
 
-from aiops_common.ai_context import AIDataPolicy, build_incident_context
 from aiops_common.rules import Incident as RuleIncident
 from aiops_common.rules import LogEvent as RuleLogEvent
 from aiops_common.rules import RuleEngine, default_rules
+from aiops_common.safe_text import assert_no_secret_material
 
+from center.backend.app.agents.modes import configured_agent_runtime_mode
 from center.backend.app.analyzer.provider import AIAnalysisProvider
-from center.backend.app.models import AIAnalysisRecord, ActionRun, ApprovalRequest, Incident, LogEvent
+from center.backend.app.license.guard_client import GuardClient
+from center.backend.app.models import AIAnalysisRecord, ActionRun, ApprovalRequest, Incident
 from center.backend.app.schemas import ApprovalRequestCreate
+from center.backend.app.services.auth_log_windows import authentication_target_is_current
 from center.backend.app.services.audit import record_audit as record_structured_audit
 from center.backend.app.services.smtp_notifications import enqueue_policy_email
+from center.backend.app.services.login_investigation import review_for_evidence
 
 
 def build_incidents_from_log_events(events: list[RuleLogEvent]) -> list[RuleIncident]:
@@ -33,74 +36,55 @@ class IncidentRepository:
     def get(self, incident_id: str) -> Incident | None:
         return self.session.get(Incident, incident_id)
 
-    def latest_analysis(self, incident_id: str) -> AIAnalysisRecord | None:
-        return self.session.scalar(
+    @staticmethod
+    def _current_analyses():
+        """Use the same evidence and finality checks for display and approval."""
+        current = AIAnalysisRecord.evidence_revision == Incident.evidence_revision
+        if configured_agent_runtime_mode() in {"off", "shadow"}:
+            # Before evidence tracking, records had no revision. Retain them only
+            # for untouched incidents that have never had a versioned analysis.
+            tracked = aliased(AIAnalysisRecord)
+            has_provenance = select(tracked.analysis_id).where(
+                tracked.incident_id == Incident.incident_id,
+                tracked.evidence_revision.is_not(None),
+            ).correlate(Incident).exists()
+            current = or_(current, and_(
+                Incident.evidence_revision == 1,
+                AIAnalysisRecord.evidence_revision.is_(None),
+                ~has_provenance,
+            ))
+        return (
             select(AIAnalysisRecord)
-            .where(AIAnalysisRecord.incident_id == incident_id)
+            .join(Incident, Incident.incident_id == AIAnalysisRecord.incident_id)
+            .where(AIAnalysisRecord.is_final.is_(True), current)
             .order_by(AIAnalysisRecord.created_at.desc(), AIAnalysisRecord.analysis_id.desc())
-            .limit(1)
         )
 
     def latest_final_analysis(self, incident: Incident) -> AIAnalysisRecord | None:
-        """Newest final analysis for the incident's current evidence revision.
-
-        Intermediate, stale, and blocked diagnosis records are never eligible.
-        Legacy analyses created before provenance tracking carry a NULL
-        ``evidence_revision`` and remain usable in ``off``/``shadow``.
-        """
-        record = self.session.scalar(
-            select(AIAnalysisRecord)
-            .where(
-                AIAnalysisRecord.incident_id == incident.incident_id,
-                AIAnalysisRecord.is_final.is_(True),
-                AIAnalysisRecord.evidence_revision == incident.evidence_revision,
-            )
-            .order_by(AIAnalysisRecord.created_at.desc(), AIAnalysisRecord.analysis_id.desc())
-            .limit(1)
+        return self.session.scalar(
+            self._current_analyses().where(Incident.incident_id == incident.incident_id).limit(1)
         )
-        if record is not None:
-            return record
-        has_provenance = self.session.scalar(
-            select(AIAnalysisRecord)
-            .where(
-                AIAnalysisRecord.incident_id == incident.incident_id,
-                AIAnalysisRecord.evidence_revision.is_not(None),
-            )
-            .limit(1)
-        )
-        if has_provenance is None:
-            return self.latest_analysis(incident.incident_id)
-        return None
 
     def latest_analyses_by_incident(self) -> dict[str, AIAnalysisRecord]:
         analyses: dict[str, AIAnalysisRecord] = {}
-        incidents = {item.incident_id: item for item in self.list()}
-        records = self.session.scalars(
-            select(AIAnalysisRecord).order_by(AIAnalysisRecord.created_at.desc(), AIAnalysisRecord.analysis_id.desc())
-        )
-        seen: set[str] = set()
-        for record in records:
-            if record.incident_id in seen:
-                continue
-            if record.evidence_revision is not None:
-                incident = incidents.get(record.incident_id)
-                if (
-                    incident is None
-                    or not record.is_final
-                    or record.evidence_revision != incident.evidence_revision
-                ):
-                    continue
-            analyses[record.incident_id] = record
-            seen.add(record.incident_id)
+        for record in self.session.scalars(self._current_analyses()):
+            analyses.setdefault(record.incident_id, record)
         return analyses
 
     def ensure_approval_is_actionable(self, incident_id: str, playbook_id: str) -> None:
         incident = self.get(incident_id)
         if incident is None:
             raise ApprovalEligibilityError("事件不存在。")
+        if incident.status != "open":
+            raise ApprovalEligibilityError("事件已关闭，无法申请审批。")
+        if not authentication_target_is_current(self.session, incident):
+            raise ApprovalEligibilityError("巡检目标已变化，请重新巡检。")
         analysis = self.latest_final_analysis(incident)
         if analysis is None:
             raise ApprovalEligibilityError("请先完成 AI 分析；当前事件没有可审批的处理建议。")
+        original_scope = (analysis.request_audit or {}).get("license_scope")
+        if original_scope is not None and original_scope != GuardClient().authorization_scope(self.session, "ai_analysis"):
+            raise ApprovalEligibilityError("授权范围已变化，请刷新后重新分析。")
         payload = analysis.response_payload if isinstance(analysis.response_payload, dict) else {}
         if not analysis_requires_approval(payload):
             raise ApprovalEligibilityError("该事件最新 AI 分析显示无需审批，不能创建审批请求。")
@@ -124,68 +108,16 @@ class IncidentRepository:
         return incident
 
     def create_analysis(self, incident_id: str, data_policy: str, provider: AIAnalysisProvider) -> dict[str, Any]:
-        incident = self.get_or_create_manual(incident_id)
-        events = self._events_for_incident(incident)
-        context, outbound_audit = build_incident_context(
-            incident_id=incident.incident_id,
-            title=incident.title,
-            asset_ids=incident.asset_ids or [],
-            events=events,
-            policy=AIDataPolicy(data_policy),
-        )
-        provider_response = provider.analyze(context)
-        analysis = {
-            "incident_id": incident_id,
-            **provider_response,
-            "data_policy": data_policy,
-            "created_at": datetime.utcnow().isoformat(),
-        }
-        analysis["approval_required"] = analysis_requires_approval(analysis)
-        request_audit = {**asdict(outbound_audit), **provider.audit_metadata()}
-        self.session.add(
-            AIAnalysisRecord(
-                analysis_id=self._next_analysis_id(),
-                incident_id=incident_id,
-                data_policy=data_policy,
-                request_audit=request_audit,
-                response_payload=analysis,
-            )
-        )
-        record_audit(
-            self.session,
-            "ai_analysis_created",
-            {
-                "incident_id": incident_id,
-                "data_policy": data_policy,
-                "sent_raw_event_count": outbound_audit.sent_raw_event_count,
-                "provider": request_audit.get("provider"),
-            },
-        )
-        self.session.commit()
-        return analysis
+        from center.backend.app.services.manual_analysis import analyze
 
-    def _events_for_incident(self, incident: Incident) -> list[RuleLogEvent]:
-        evidence = incident.evidence if isinstance(incident.evidence, dict) else {}
-        event_ids = evidence.get("event_ids") or []
-        if not event_ids:
-            return []
+        return analyze(self.session, self.get_or_create_manual(incident_id), data_policy, provider)
 
-        records = self.session.scalars(select(LogEvent).where(LogEvent.event_id.in_(event_ids)).order_by(LogEvent.timestamp)).all()
-        return [
-            RuleLogEvent(
-                event_id=record.event_id,
-                asset_id=record.asset_id,
-                source_type=record.source_type,
-                timestamp=record.timestamp,
-                severity=record.severity,
-                message=record.message,
-            )
-            for record in records
-        ]
 
-    def _next_analysis_id(self) -> str:
-        count = int(self.session.scalar(select(func.count()).select_from(AIAnalysisRecord)) or 0)
-        return f"analysis_{count + 1:06d}"
+def bind_approval_license(session: Session, snapshot: dict[str, Any]) -> dict[str, Any]:
+    # A later license cannot retroactively authorize a request made without one.
+    # Keep the scope outside the versioned playbook/tool snapshots.
+    scope = GuardClient().authorization_scope(session, "playbook_execution")
+    return {**snapshot, "license_scope": scope}
 
 
 class ApprovalRepository:
@@ -211,6 +143,39 @@ class ApprovalRepository:
         requested_by_user_id: int | None = None,
         agent_task_id: str | None = None,
     ) -> ApprovalRequest:
+        # Console and IM requests freeze server-owned facts at creation.
+        try:
+            assert_no_secret_material(payload.params, path="approval.params")
+            assert_no_secret_material(payload.action_snapshot, path="approval.snapshot")
+        except ValueError as exc:
+            raise ApprovalEligibilityError("审批参数不得包含凭据或密钥。") from exc
+        snapshot = payload.action_snapshot
+        incident = self.session.get(Incident, incident_id, populate_existing=True, with_for_update=True)
+        if incident is not None and incident.status != "open":
+            raise ApprovalEligibilityError("事件已关闭，无法申请审批。")
+        if incident is not None and not authentication_target_is_current(self.session, incident):
+            raise ApprovalEligibilityError("巡检目标已变化，请重新巡检。")
+        if payload.playbook_id and snapshot is None:
+            from center.backend.app.agents.approval import (
+                ApprovalAgentRequest, _extract_asset_ids, build_approval_snapshot,
+            )
+
+            if incident is None:
+                raise ApprovalEligibilityError("事件不存在。")
+            targets = _extract_asset_ids(payload.params)
+            if incident.asset_ids and (len(targets) != 1 or targets[0] not in incident.asset_ids):
+                raise ApprovalEligibilityError("审批目标不在事件关联的资产范围内。")
+            if len({"asset_id", "target_asset_id", "asset_ids"} & payload.params.keys()) > 1:
+                raise ApprovalEligibilityError("审批请求只能指定一个目标资产。")
+            snapshot = build_approval_snapshot(ApprovalAgentRequest(
+                incident_id=incident_id,
+                evidence_revision=incident.evidence_revision,
+                playbook_id=payload.playbook_id,
+                risk_level=payload.risk_level,
+                params=payload.params,
+                channel_id=payload.channel_id or "console",
+                approval_group=payload.approval_group or "admins",
+            )).model_dump(mode="json")
         approval = ApprovalRequest(
             approval_request_id=approval_request_id,
             incident_id=incident_id,
@@ -223,7 +188,7 @@ class ApprovalRepository:
             requested_by_user_id=requested_by_user_id,
             agent_task_id=agent_task_id,
             params=payload.params,
-            action_snapshot=payload.action_snapshot,
+            action_snapshot=bind_approval_license(self.session, snapshot) if snapshot else None,
         )
         self.session.add(approval)
         record_audit(self.session, "approval_requested", {"approval_request_id": approval_request_id, "incident_id": incident_id})
@@ -231,27 +196,37 @@ class ApprovalRepository:
         enqueue_policy_email(
             self.session,
             "pending_approval",
-            f"SmartOps 待审批：{execution_name}",
+            f"玄雀 WardFinch 待审批：{execution_name}",
             f"事件 {incident_id} 请求执行 {execution_name}，风险等级 {payload.risk_level}，请登录本地中心处理。",
+            english=lambda: (
+                f"WardFinch Approval required · {execution_name}",
+                f"Incident {incident_id} requires approval for {execution_name} ({payload.risk_level}). Review it in Center.",
+                None,
+            ),
             idempotency_key=f"pending_approval:{approval_request_id}",
         )
         self.session.commit()
         self.session.refresh(approval)
         return approval
 
-    def set_status(self, approval_request_id: str, status: str) -> ApprovalRequest | None:
-        approval = self.get(approval_request_id)
-        if approval is None:
-            return None
-        approval.status = status
-        if status in {"approved", "rejected"}:
-            approval.decided_at = datetime.utcnow()
-        record_audit(self.session, "approval_status_changed", {"approval_request_id": approval_request_id, "status": status})
-        self.session.commit()
-        self.session.refresh(approval)
-        return approval
+    def require_execution_license(self) -> None:
+        if not GuardClient().check_persisted_feature(self.session, "playbook_execution"):
+            raise ApprovalEligibilityError("当前许可不允许执行，请先在本地中心检查授权。")
 
-    def set_status_if_pending(self, approval_request_id: str, status: str) -> tuple[ApprovalRequest, bool]:
+    def verify_pending(self, approval: ApprovalRequest) -> None:
+        from center.backend.app.agents.execution import _verify_approval_snapshot
+
+        if approval.status != "pending":
+            raise ApprovalEligibilityError("审批已处理，不能重复处理。")
+        self.require_execution_license()
+        try:
+            _verify_approval_snapshot(approval, self.session)
+        except ValueError as exc:
+            record_audit(self.session, "approval_revalidation_failed",
+                         {"approval_request_id": approval.approval_request_id})
+            raise ApprovalEligibilityError("审批快照缺失或已失效，请重新申请审批。") from exc
+
+    def set_status_if_pending(self, approval_request_id: str, status: str) -> tuple[ApprovalRequest | None, bool]:
         """Compare-and-set a pending approval to ``status``.
 
         Returns ``(approval, True)`` when the transition was applied, or
@@ -291,8 +266,15 @@ class ApprovalRepository:
         approval = self.get(approval_request_id)
         if approval is None:
             return None
-        approval.status = "approved" if action == "approve" else "rejected"
-        approval.decided_at = datetime.utcnow()
+        decision_status = "approved" if action == "approve" else "rejected"
+        applied = self.session.execute(
+            update(ApprovalRequest)
+            .where(ApprovalRequest.approval_request_id == approval_request_id,
+                   ApprovalRequest.status == "pending")
+            .values(status=decision_status, decided_at=datetime.utcnow())
+        )
+        if applied.rowcount != 1:
+            raise ApprovalEligibilityError("审批已处理，不能重复处理。")
         action_run = ActionRun(
             action_run_id=self._next_action_id(),
             approval_request_id=approval_request_id,
@@ -356,8 +338,13 @@ class ApprovalRepository:
         enqueue_policy_email(
             self.session,
             "action_result",
-            f"SmartOps 执行{status_label}：{action_run_id}",
+            f"玄雀 WardFinch 执行{status_label}：{action_run_id}",
             f"执行记录 {action_run_id} 已结束，结果：{status_label}。请登录本地中心查看验证详情。",
+            english=lambda: (
+                f"WardFinch Execution result · {action_run_id}",
+                f"Execution {action_run_id} finished with status {action_run.status}. Review verification details in Center.",
+                None,
+            ),
             idempotency_key=f"action_result:{action_run_id}:{action_run.status}",
         )
         self.session.commit()
@@ -381,7 +368,11 @@ def incident_to_dict(incident: Incident, latest_analysis: AIAnalysisRecord | Non
         "status": incident.status,
         "asset_ids": incident.asset_ids or [],
         "evidence": _evidence_items(incident.evidence),
+        "evidence_revision": incident.evidence_revision,
     }
+    review = review_for_evidence(incident.evidence)
+    if review is not None:
+        result["login_investigation"] = review
     if latest_analysis is not None:
         result["latest_analysis"] = analysis_to_dict(latest_analysis)
     return result
@@ -532,4 +523,6 @@ def _empty_verification_result() -> dict[str, Any]:
 def _evidence_items(evidence: Any) -> Any:
     if isinstance(evidence, dict) and "items" in evidence:
         return evidence["items"]
+    if isinstance(evidence, dict) and "login_investigation" in evidence:
+        return {key: value for key, value in evidence.items() if key != "login_investigation"}
     return evidence or []

@@ -434,3 +434,43 @@ def test_transition_conflict_is_returned_as_http_409(monkeypatch) -> None:
         assert response.json()["detail"] == "Agent 会话状态已变化，请刷新后重试"
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.mark.parametrize("requested,approved,licensed,expected", [
+    ("active", "active", True, "active"),
+    ("active", "diagnosis", True, "diagnosis"),
+    ("shadow", "active", True, "shadow"),
+    ("active", "active", False, "active"),
+    ("private-unknown", "active", True, "off"),
+])
+def test_runtime_status_reports_the_real_dispatcher_and_stage_limits(
+    monkeypatch, install_execution_license, requested, approved, licensed, expected,
+):
+    from aiops_common.runtime_constants import AGENT_TYPES
+    from center.backend.app.agents.worker import get_agent_dispatcher
+
+    client, factory = _client(monkeypatch)
+    try:
+        monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_MODE", requested)
+        monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE", approved)
+        _login(client, "admin")
+        with factory() as session:
+            if licensed:
+                install_execution_license(session)
+            dispatcher = get_agent_dispatcher(session, execution_planner_factory=lambda _: None)
+            expected_handlers = [agent for agent in AGENT_TYPES if dispatcher.has_handler(agent)]
+        response = client.get("/api/agent/runtime/status")
+        assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+        data = response.json()
+        assert data["requested_mode"] == ("off" if requested == "private-unknown" else requested)
+        assert data["approved_stage"] == approved
+        assert data["runtime_mode"] == expected
+        assert data["max_model_calls"] == 4
+        assert data["max_followup_rounds"] == 2
+        assert data["eligible_handlers"] == expected_handlers
+        assert data["action_stage"] is (expected == "active")
+        assert ("diagnosis" in expected_handlers) is (licensed and expected in {"diagnosis", "active"})
+        assert "private-unknown" not in response.text and "signed-installation-token" not in response.text
+        assert not data["task_counts"] and not data["session_counts"]
+    finally:
+        app.dependency_overrides.clear()

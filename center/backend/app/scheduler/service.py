@@ -7,19 +7,17 @@ from zoneinfo import ZoneInfo
 from apscheduler.schedulers.blocking import BlockingScheduler
 from sqlalchemy.orm import Session
 
-from aiops_common.license import LicenseClaims
 from center.backend.app.db.session import SessionLocal
 from center.backend.app.scheduler.agents import dispatch_agent_tasks
 from center.backend.app.scheduler.asset_discovery import dispatch_asset_discovery_jobs
 from center.backend.app.scheduler.collection import dispatch_due_collection_jobs
-from center.backend.app.services.assets import AssetRepository
 from center.backend.app.services.cloud_heartbeat import (
     CloudHeartbeatClient,
     CloudHeartbeatError,
     CloudHeartbeatResult,
     HTTPCloudHeartbeatClient,
+    refresh_heartbeat,
 )
-from center.backend.app.services.licenses import LicenseStatusRepository
 from center.backend.app.services.notification_outbox import dispatch_notification_outbox
 from center.backend.app.services.audit import record_audit
 from center.backend.app.services.reports import WeeklyReportEmailEnqueuer, generate_scheduled_weekly_report
@@ -30,33 +28,12 @@ from center.backend.app.agents.modes import configured_agent_runtime_mode
 from center.backend.app.worker.notifications import enqueue_incident_notification
 
 
-class SchedulerHeartbeatError(RuntimeError):
-    pass
-
-
 def run_heartbeat_cycle(
     session: Session,
     client: CloudHeartbeatClient,
     center_version: str,
 ) -> CloudHeartbeatResult:
-    repository = LicenseStatusRepository(session)
-    record = repository.latest()
-    if record is None:
-        raise SchedulerHeartbeatError("本地中心尚未激活许可证")
-    claims = LicenseClaims.from_payload(record.token_payload)
-    signed_token = repository.get_signed_license_token(record.installation_id)
-    if not signed_token:
-        raise SchedulerHeartbeatError("本地安装令牌缺失，请重新激活许可证")
-
-    result = client.send(
-        installation_id=claims.installation_id,
-        signed_token=signed_token,
-        asset_count=AssetRepository(session).count(),
-        center_version=center_version,
-        enabled_features=list(claims.enabled_features),
-    )
-    repository.upsert(claims, result.status, _parse_cloud_time(result.last_heartbeat_at))
-    return result
+    return refresh_heartbeat(session, client, center_version)
 
 
 def _scheduled_heartbeat() -> None:
@@ -64,8 +41,8 @@ def _scheduled_heartbeat() -> None:
     with SessionLocal() as session:
         try:
             run_heartbeat_cycle(session, client, os.getenv("SMARTOPS_CENTER_VERSION", "0.1.0"))
-        except (CloudHeartbeatError, SchedulerHeartbeatError, ValueError) as exc:
-            record_audit(session, "license_heartbeat_failed", {"error": str(exc)}, source="scheduler", result="failed")
+        except (CloudHeartbeatError, ValueError) as exc:
+            record_audit(session, "license_heartbeat_failed", {"error_type": type(exc).__name__}, source="scheduler", result="failed")
             session.commit()
 
 
@@ -306,13 +283,6 @@ def collection_running_lease_seconds() -> int:
     except ValueError:
         return 300
     return max(60, configured)
-
-
-def _parse_cloud_time(value: str) -> datetime:
-    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    if parsed.tzinfo is None:
-        return parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
 
 
 if __name__ == "__main__":

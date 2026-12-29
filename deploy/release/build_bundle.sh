@@ -28,9 +28,14 @@ mkdir -p "$package_root/images" "$package_root/runtime" "$package_root/docs"
 
 cp "$root_dir/deploy/docker-compose/docker-compose.$platform.yaml" "$package_root/compose.yaml"
 sed "s/VERSION_PLACEHOLDER/$version/g" "$root_dir/deploy/release/$platform.env.example" > "$package_root/bundle.env"
+cp "$root_dir/scripts/preflight.sh" "$package_root/runtime/preflight.sh"
 cp "$root_dir/deploy/release/runtime/platformctl.sh" "$package_root/runtime/platformctl.sh"
 cp "$root_dir/docs/upgrade_guide.md" "$package_root/docs/upgrade_guide.md"
 cp "$root_dir/docs/split_deployment_guide.md" "$package_root/docs/split_deployment_guide.md"
+for locale in zh-CN en-US; do
+  mkdir -p "$package_root/docs/$locale"
+  cp "$root_dir/docs/$locale/quick-start.md" "$package_root/docs/$locale/quick-start.md"
+done
 chmod 755 "$package_root/runtime/platformctl.sh"
 
 case "$platform" in
@@ -91,6 +96,7 @@ commit="${SMARTOPS_BUNDLE_GIT_COMMIT:-$(git -C "$root_dir" rev-parse HEAD 2>/dev
 cat > "$package_root/manifest.yaml" <<EOF
 format_version: 1
 product: smartops
+authorization_contract: wardfinch-v1
 platform: $platform
 version: $version
 architecture: amd64
@@ -133,7 +139,12 @@ fi
 payload="$work_dir/payload.tar.gz"
 (cd "$work_dir" && COPYFILE_DISABLE=1 tar -czf "$payload" "$(basename "$package_root")")
 bundle="$output_dir/smartops-$platform-linux-amd64-$version.run"
-cat "$root_dir/deploy/release/runtime/bundle-header.sh" "$payload" > "$bundle"
+payload_sum="$(sha256sum < "$payload")"
+sed "s/__PAYLOAD_SHA256__/${payload_sum%% *}/" "$root_dir/deploy/release/runtime/bundle-header.sh" > "$bundle"
+cat "$payload" >> "$bundle"
 chmod 755 "$bundle"
 "$bundle" verify >/dev/null
+# Keep the artifact path on stdout. Share this digest separately with recipients.
+bundle_sum="$(sha256sum < "$bundle")"
+printf 'SHA-256  %s  %s\n' "${bundle_sum%% *}" "$(basename "$bundle")" >&2
 printf '%s\n' "$bundle"

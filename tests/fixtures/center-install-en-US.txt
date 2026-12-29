@@ -1,0 +1,14 @@
+# Check the package before running it. Activate the license in Center after installation.
+(
+  set -eu
+  set -- ./smartops-center-linux-amd64-*.run
+  [ "$#" -eq 1 ] && [ -f "$1" ] || { echo 'This directory must contain exactly one Center package.' >&2; exit 1; }
+  bundle="$1"
+  actual="$(sha256sum < "$bundle")"
+  [ "${actual%% *}" = '@CHECKSUM@' ] || { echo 'Package SHA-256 mismatch. The installer did not run.' >&2; exit 1; }
+  chmod +x "$bundle"
+  "$bundle" verify --require-signed
+  "$bundle" check --cloud-url 'https://cloud.example.test:8443' --public-url 'https://center.example.test' --lang en-US
+  sudo "$bundle" install --cloud-url 'https://cloud.example.test:8443' --public-url 'https://center.example.test' --lang en-US
+  sudo "$bundle" health --lang en-US
+)

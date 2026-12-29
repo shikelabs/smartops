@@ -17,7 +17,6 @@ from aiops_common.agent_contracts import (
     SupervisorDecision,
 )
 from aiops_common.agent_prompts import agent_system_prompt
-from aiops_common.diagnosis_instructions import diagnosis_system_prompt
 
 
 CloudAITransport = Callable[[str, dict[str, str], dict[str, Any], int], dict[str, Any]]
@@ -173,7 +172,7 @@ class OpenAICompatibleCloudAIProvider:
         include_contract_schema: bool = False,
         contract_retry: bool = False,
     ) -> dict[str, Any]:
-        system_prompt = _system_prompt(workload)
+        system_prompt = _system_prompt(workload, context)
         if include_contract_schema and self.config.structured_output_mode == "json_object":
             system_prompt += _JSON_OBJECT_SCHEMA_INSTRUCTIONS + json.dumps(
                 _WORKLOAD_RESPONSE_TYPE[workload].model_json_schema(),
@@ -239,7 +238,7 @@ class CodexAppServerCloudAIProvider:
                 "required": ["summary"],
                 "additionalProperties": False,
             }
-            instructions = _system_prompt(workload)
+            instructions = _system_prompt(workload, context)
         else:
             # Codex App Server currently rejects the nested Pydantic schema used
             # by DiagnosisResult (refs, nullable branches and bounded mappings).
@@ -254,7 +253,7 @@ class CodexAppServerCloudAIProvider:
                 separators=(",", ":"),
             )
             instructions = (
-                _system_prompt(workload)
+                _system_prompt(workload, context)
                 + _CODEX_OUTPUT_ENVELOPE_INSTRUCTIONS
                 + "\nThe decoded payload_json must validate exactly against this JSON Schema; "
                 + "do not add fields that are not declared by the schema:\n"
@@ -349,8 +348,8 @@ def _unwrap_codex_output_envelope(payload: dict[str, Any]) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def _system_prompt(workload: AgentWorkload) -> str:
-    return agent_system_prompt(workload)
+def _system_prompt(workload: AgentWorkload, context: dict[str, Any] | None = None) -> str:
+    return agent_system_prompt(workload, prompt_version=(context or {}).get("prompt_version"))
 
 
 # ---------------------------------------------------------------------------

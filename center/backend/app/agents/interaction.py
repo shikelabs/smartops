@@ -15,6 +15,7 @@ from center.backend.app.action.playbook_executor import list_playbook_metadata
 from center.backend.app.agents.command_gate import evaluate_im_command
 from center.backend.app.agents.contracts import AgentEventEnvelope
 from center.backend.app.agents.model_client import AgentModelClient
+from center.backend.app.agents.modes import effective_session_runtime_mode
 from center.backend.app.agents.repository import AgentRuntimeRepository, ClaimedAgentTask
 from center.backend.app.agents.runtime import AgentDispatchResult
 from center.backend.app.agents.tool_registry import ToolRegistry
@@ -171,10 +172,8 @@ class InteractionAgent:
         if task.agent_type != "interaction":
             raise ValueError("interaction agent received a task for another agent")
         runtime_session = self.session.get(AgentSession, task.session_id)
-        if runtime_session is None or runtime_session.runtime_mode not in {
-            "diagnosis",
-            "active",
-        }:
+        mode = effective_session_runtime_mode(runtime_session.runtime_mode if runtime_session else None)
+        if mode not in {"diagnosis", "active"}:
             raise ValueError("interaction takeover is disabled for this runtime mode")
         link = self.session.scalar(
             select(AgentConversationLink).where(
@@ -193,7 +192,7 @@ class InteractionAgent:
             user_message,
             session=self.session,
             actor_user=actor_user,
-            runtime_mode=runtime_session.runtime_mode,
+            runtime_mode=mode,
             channel_id=link.channel_connection_id,
             playbook_executor_factory=self.playbook_executor_factory,
             diagnosis_waker=lambda incident_id: self._wake_diagnosis(
@@ -381,58 +380,18 @@ class InteractionAgent:
             self.session.rollback()
 
     def _wake_diagnosis(self, incident_id: str, session_id: str) -> str | None:
-        incident = self.session.get(Incident, incident_id)
-        if incident is None:
-            return None
-        runtime = AgentRuntimeRepository(self.session)
-        interaction_session = self.session.get(AgentSession, session_id)
-        runtime_mode = (
-            interaction_session.runtime_mode
-            if interaction_session is not None
-            else "diagnosis"
-        )
-        agent_session = self.session.scalar(
-            select(AgentSession)
-            .where(
-                AgentSession.incident_id == incident_id,
-                AgentSession.runtime_mode.in_({"diagnosis", "active"}),
-            )
-            .order_by(AgentSession.created_at.desc(), AgentSession.session_id.desc())
-            .limit(1)
-        )
-        if agent_session is None:
-            agent_session = runtime.create_session(
-                kind="incident_diagnosis",
-                goal=f"诊断事件 {incident_id}",
-                trigger_source="im",
-                incident_id=incident_id,
-                asset_ids=incident.asset_ids or [],
-                evidence_revision=incident.evidence_revision,
-                runtime_mode=runtime_mode,
-            )
-        from center.backend.app.agents.supervisor_repository import ensure_supervisor_state
-        from center.backend.app.models import AgentTask
+        from center.backend.app.services.diagnosis_requests import request_diagnosis
+        from center.backend.app.services.manual_analysis import AnalysisConflict
 
-        ensure_supervisor_state(self.session, agent_session.session_id)
-        idempotency_key = (
-            f"session:{agent_session.session_id}:incident:{incident_id}:revision:"
-            f"{incident.evidence_revision}:diagnosis:0"
-        )
-        existing = self.session.scalar(
-            select(AgentTask).where(AgentTask.idempotency_key == idempotency_key)
-        )
-        task = existing or runtime.enqueue_task(
-            session_id=agent_session.session_id,
-            agent_type="diagnosis",
-            objective=f"诊断事件 {incident_id}",
-            input_refs={
-                "incident_id": incident_id,
-                "evidence_revision": incident.evidence_revision,
-                "diagnosis_round": 0,
-            },
-            idempotency_key=idempotency_key,
-        )
-        return task.task_id
+        incident = self.session.get(Incident, incident_id)
+        interaction = self.session.get(AgentSession, session_id)
+        if incident is None or interaction is None:
+            return None
+        try:
+            result = request_diagnosis(self.session, incident, source="im", runtime_mode=interaction.runtime_mode)
+        except AnalysisConflict:
+            return None
+        return result.get("diagnosis_task_id")
 
 
 __all__ = [

@@ -6,6 +6,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from aiops_common.safe_text import AUTHENTICATOR_FIELD, AUTHENTICATOR_MATERIAL
 from center.backend.app.audit.context import get_request_context
 from center.backend.app.models import SystemAuditLog
 
@@ -29,6 +30,7 @@ _SENSITIVE_KEYS = {
     "webhook_url",
 }
 _SECRET_TEXT_PATTERNS = (
+    AUTHENTICATOR_MATERIAL,
     re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+"),
     re.compile(r"(?i)((?:password|secret|token|api[_-]?key)\s*[:=]\s*)[^\s,;]+"),
     re.compile(r"-----BEGIN [^-]+PRIVATE KEY-----.*?-----END [^-]+PRIVATE KEY-----", re.DOTALL),
@@ -43,6 +45,9 @@ _SAFE_AUDIT_KEYS = {
     "auth_type",
     "center_version",
     "channel_type",
+    "citation_count",
+    "comparison_included",
+    "evidence_revision",
     "created",
     "duration_ms",
     "enabled",
@@ -51,6 +56,7 @@ _SAFE_AUDIT_KEYS = {
     "fields",
     "is_active",
     "is_default",
+    "locale",
     "max_assets",
     "mode",
     "protocol",
@@ -58,6 +64,8 @@ _SAFE_AUDIT_KEYS = {
     "reason",
     "result",
     "retention_days",
+    "restored_from",
+    "version",
     "risk_level",
     "root_hash",
     "sent_raw_event_count",
@@ -151,6 +159,8 @@ def audit_log_to_dict(record: SystemAuditLog, *, include_payload: bool = False) 
 
 def _is_sensitive_key(key: str) -> bool:
     normalized = key.lower().replace("-", "_")
+    if AUTHENTICATOR_FIELD.search(normalized):
+        return True
     return normalized in _SENSITIVE_KEYS or normalized.endswith(("_password", "_secret", "_token", "_private_key"))
 
 

@@ -32,6 +32,8 @@ from center.backend.app.models import (
     Incident,
     LogEvent,
 )
+from center.backend.app.schemas import CollectionJobCreate
+from center.backend.app.services.collection_jobs import CollectionJobRepository
 from center.backend.app.services.licenses import LicenseStatusRepository
 
 
@@ -185,10 +187,13 @@ def test_end_to_end_detection_to_awaiting_operator(monkeypatch) -> None:
                 tags=[],
             )
         )
+        job = CollectionJobRepository(session).create(CollectionJobCreate(
+            name="Gateway checks", template_id="nginx_basic_collect", asset_ids=["asset_web"],
+        ))
         session.add(
             CollectionRun(
                 run_id="run_e2e",
-                job_id="job_e2e",
+                job_id=job.job_id,
                 status="success",
                 trigger_source="scheduled",
             )

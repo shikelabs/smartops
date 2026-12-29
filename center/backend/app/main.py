@@ -62,6 +62,8 @@ from center.backend.app.collector.templates import default_collection_templates
 from center.backend.app.db.session import SessionLocal, get_session
 from center.backend.app.im.webhook import IMWebhookError, build_approval_message, send_webhook
 from center.backend.app.schemas import (
+    HostBaselineReview,
+    RiskReviewDecision,
     ActionRunReconcile,
     AIAnalyzeRequest,
     ApprovalRequestCreate,
@@ -90,6 +92,7 @@ from center.backend.app.schemas import (
     ExecutionTaskCreate,
     ExecutionTaskMessage,
     IMChannelCreate,
+    IMChannelLocaleUpdate,
     IMCommandRequest,
     LicenseActivateRequest,
     LicenseKeyActivateRequest,
@@ -106,7 +109,7 @@ from center.backend.app.schemas import (
     WeeklyReportRunRequest,
 )
 from center.backend.app.services.assets import AssetRepository, asset_to_dict
-from center.backend.app.models import EmailOutboxDelivery, User
+from center.backend.app.models import EmailOutboxDelivery, Incident, User
 from center.backend.app.services.asset_batch import AssetBatchError, AssetBatchRepository
 from center.backend.app.services.asset_discovery import (
     asset_discovery_job_to_dict,
@@ -131,8 +134,19 @@ from center.backend.app.services.cloud_heartbeat import (
     CloudHeartbeatClient,
     CloudHeartbeatError,
     HTTPCloudHeartbeatClient,
+    refresh_heartbeat,
 )
 from center.backend.app.services.dashboard import build_center_dashboard, build_operations_brief
+from center.backend.app.services.rule_inventory import rule_inventory
+from center.backend.app.services.risk_reviews import (
+    ReviewConflict, ReviewForbidden, attach_review_summaries, record_decision, review_detail,
+)
+from center.backend.app.services.security_coverage import security_coverage
+from center.backend.app.services.baseline_scope import InvalidBaselineTargets
+from center.backend.app.services.listener_scope import list_listeners
+from center.backend.app.services.host_baselines import (
+    BaselineConflict, BaselineForbidden, list_baselines, review_baseline,
+)
 from center.backend.app.services.credentials import (
     AssetCredentialBindingRepository,
     CredentialRepository,
@@ -148,6 +162,8 @@ from center.backend.app.services.execution_tasks import (
     execution_task_to_dict,
     list_execution_tasks as load_execution_tasks,
 )
+from center.backend.app.services.diagnosis_requests import attach_diagnosis_progress, request_diagnosis
+from center.backend.app.services.manual_analysis import AnalysisConflict
 from center.backend.app.services.incidents import (
     ApprovalEligibilityError,
     ApprovalRepository,
@@ -173,11 +189,15 @@ from center.backend.app.services.responses_relay import (
 )
 from center.backend.app.services.audit import audit_log_to_dict, record_audit
 from center.backend.app.services.operations import OperationFilters, OperationRepository, operations_csv
+from center.backend.app.services.login_investigation import same_source_asset_count, verified_login_review
+from center.backend.app.report.investigation import login_report_html
+from center.backend.app.report.generator import ReportLocale
 from center.backend.app.services.reports import WeeklyReportRepository, weekly_report_to_dict
 from center.backend.app.services.risk_policies import RiskPolicyError, RiskPolicyRepository
 from center.backend.app.services.smtp_notifications import SMTPNotificationError, SMTPNotificationRepository, delivery_to_dict, policies_to_dict, smtp_configuration_to_dict, smtp_password, test_smtp_configuration
 from center.backend.app.services.users import UserManagementError, UserRepository, user_to_dict
 from center.backend.app.state import CLOUD_SIGNING_SECRET, state
+from center.backend.app.license.guard_client import GuardClient
 from center.backend.app.ssh.executor import AsyncSSHRemoteRunner, DatabaseSSHCommandExecutor, SSHRemoteRunner, resolve_ssh_connection_config
 from center.backend.app.scheduler.asset_discovery import dispatch_asset_discovery_jobs
 from center.backend.app.worker.collection import (
@@ -187,7 +207,7 @@ from center.backend.app.worker.collection import (
 )
 
 
-app = FastAPI(title="SmartOps Center", version="0.1.0", dependencies=[Depends(require_center_access)])
+app = FastAPI(title="WardFinch Center", version="0.1.0", dependencies=[Depends(require_center_access)])
 app.include_router(agent_runtime_router)
 
 
@@ -268,10 +288,10 @@ def get_ai_provider(
     session: Session = Depends(get_session),
     transport: AITransport = Depends(get_ai_gateway_transport),
 ) -> AIAnalysisProvider | None:
-    _restore_license_state_from_database(session)
-    if state.license_claims is None or not state.license_state().can("ai_analysis"):
+    claims = GuardClient().authorized_claims(session, "ai_analysis")
+    if claims is None:
         return None
-    installation_token = LicenseStatusRepository(session).get_signed_license_token(state.license_claims.installation_id)
+    installation_token = LicenseStatusRepository(session).get_signed_license_token(claims.installation_id)
     if not installation_token:
         return None
     return SmartOpsManagedAIProvider(
@@ -287,12 +307,10 @@ def get_execution_task_planner(
     session: Session = Depends(get_session),
     transport: AITransport = Depends(get_ai_gateway_transport),
 ) -> ExecutionTaskPlanner:
-    _restore_license_state_from_database(session)
-    if state.license_claims is None:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="托管 AI 授权未就绪")
-    installation_token = LicenseStatusRepository(session).get_signed_license_token(
-        state.license_claims.installation_id
-    )
+    claims = GuardClient().authorized_claims(session, "ai_analysis", "playbook_execution")
+    if claims is None:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="托管 AI 授权未就绪")
+    installation_token = LicenseStatusRepository(session).get_signed_license_token(claims.installation_id)
     if not installation_token:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="托管 AI 授权令牌不可用")
     return ManagedExecutionTaskPlanner(
@@ -491,7 +509,7 @@ def simulate_risk_policy(
 @app.post("/api/license/activate", response_model=LicenseStatusResponse)
 def activate_license(payload: LicenseActivateRequest, session: Session = Depends(get_session)) -> LicenseStatusResponse:
     _activate_signed_license_token(payload.signed_license_token, session)
-    return _license_status_response()
+    return _license_status_response(session)
 
 
 @app.post("/api/license/activate-key", response_model=LicenseStatusResponse)
@@ -508,7 +526,7 @@ def activate_license_key(
 
     _activate_signed_license_token(signed_license_token, session)
     state.record_audit("license_key_activated", {"asset_count": payload.asset_count, "center_version": payload.center_version})
-    return _license_status_response()
+    return _license_status_response(session)
 
 
 def _activate_signed_license_token(signed_license_token: str, session: Session) -> None:
@@ -517,9 +535,8 @@ def _activate_signed_license_token(signed_license_token: str, session: Session) 
     except LicenseTokenError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
-    state.license_claims = claims
-    state.last_heartbeat_at = datetime.now(timezone.utc)
-    LicenseStatusRepository(session).upsert(claims, "active", state.last_heartbeat_at, signed_license_token=signed_license_token)
+    heartbeat_at = datetime.now(timezone.utc)
+    LicenseStatusRepository(session).upsert(claims, "active", heartbeat_at, signed_license_token=signed_license_token)
     state.record_audit("license_activated", {"license_id": claims.license_id, "installation_id": claims.installation_id})
 
 
@@ -528,52 +545,71 @@ def heartbeat(
     session: Session = Depends(get_session),
     cloud_heartbeat: CloudHeartbeatClient = Depends(get_cloud_heartbeat_client),
 ) -> LicenseStatusResponse:
-    _restore_license_state_from_database(session)
-    if state.license_claims is None:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="license missing")
-    signed_token = LicenseStatusRepository(session).get_signed_license_token(state.license_claims.installation_id)
-    if not signed_token:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="installation token missing; reactivate the license")
     try:
-        result = cloud_heartbeat.send(
-            installation_id=state.license_claims.installation_id,
-            signed_token=signed_token,
-            asset_count=AssetRepository(session).count(),
-            center_version=os.getenv("SMARTOPS_CENTER_VERSION", "0.1.0"),
-            enabled_features=list(state.license_claims.enabled_features),
-        )
+        refresh_heartbeat(session, cloud_heartbeat, os.getenv("SMARTOPS_CENTER_VERSION", "0.1.0"))
     except CloudHeartbeatError as exc:
-        record_audit(
-            session,
-            "license_heartbeat_failed",
-            {"installation_id": state.license_claims.installation_id, "error": str(exc)},
-            result="failed",
-        )
+        record_audit(session, "license_heartbeat_failed", {"error_type": type(exc).__name__}, result="failed")
         session.commit()
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
-    state.last_heartbeat_at = _parse_cloud_time(result.last_heartbeat_at)
-    LicenseStatusRepository(session).upsert(state.license_claims, result.status, state.last_heartbeat_at)
-    state.record_audit("license_heartbeat", {"installation_id": state.license_claims.installation_id})
-    return _license_status_response()
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from None
+    return _license_status_response(session)
 
 
 @app.get("/api/license/status", response_model=LicenseStatusResponse)
 def license_status(session: Session = Depends(get_session)) -> LicenseStatusResponse:
-    _restore_license_state_from_database(session)
-    return _license_status_response()
+    return _license_status_response(session)
+
+
+@app.get("/api/security/coverage")
+def get_security_coverage(response: Response, session: Session = Depends(get_session)) -> dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    return security_coverage(session)
+
+
+@app.get("/api/security/rules")
+def get_rule_inventory(response: Response, session: Session = Depends(get_session)) -> dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    return rule_inventory(session)
+
+
+@app.get("/api/security/listeners")
+def get_tcp_listener_scope(response: Response, session: Session = Depends(get_session)) -> dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    return list_listeners(session)
+
+
+@app.get("/api/security/baselines")
+def get_host_baselines(response: Response, session: Session = Depends(get_session)) -> dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    return list_baselines(session)
+
+
+@app.post("/api/security/baselines/{asset_id}", status_code=status.HTTP_201_CREATED)
+def confirm_host_baseline(
+    asset_id: str, payload: HostBaselineReview, request: Request, session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    actor = current_user(request, session)
+    if actor.role != "system_admin":
+        raise HTTPException(status_code=403, detail="仅系统管理员可确认主机基线")
+    _require_capability("asset_write", session)
+    _require_capability("collection", session)
+    try:
+        return review_baseline(session, asset_id, payload, actor.id)
+    except BaselineForbidden as exc:
+        raise HTTPException(status_code=403, detail="当前许可不允许更新主机基线") from exc
+    except BaselineConflict as exc:
+        raise HTTPException(status_code=409, detail="基线或证据已变化，请刷新后重新核对") from exc
 
 
 @app.get("/api/dashboard/brief")
 def operations_brief(response: Response, session: Session = Depends(get_session)) -> dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
-    _restore_license_state_from_database(session)
-    return build_operations_brief(session, state.license_state())
+    return build_operations_brief(session, GuardClient.current(session).state)
 
 
 @app.get("/api/dashboard")
 def dashboard(session: Session = Depends(get_session)) -> dict[str, Any]:
-    _restore_license_state_from_database(session)
-    return build_center_dashboard(session, state.license_state(), state.license_claims, state.last_heartbeat_at)
+    current = GuardClient.current(session)
+    return build_center_dashboard(session, current.state, current.claims, current.heartbeat_at)
 
 
 @app.get("/api/notification-channels/smtp")
@@ -637,13 +673,11 @@ def retry_notification_delivery(delivery_id: str, session: Session = Depends(get
 
 @app.get("/api/ai/config")
 def ai_config_status(session: Session = Depends(get_session)) -> dict[str, Any]:
-    _restore_license_state_from_database(session)
     return _ai_config_status(session)
 
 
 @app.post("/api/ai/test")
 def test_ai_config(session: Session = Depends(get_session)) -> dict[str, Any]:
-    _restore_license_state_from_database(session)
     config = _ai_config_status(session)
     return {
         **config,
@@ -663,11 +697,11 @@ def create_assets_batch(
     session: Session = Depends(get_session),
     discovery_enqueue: Callable[[str], None] = Depends(get_asset_discovery_enqueuer),
 ) -> dict[str, object]:
-    _require_capability("asset_write", session)
+    claims = _require_capability("asset_write", session)
     try:
         result = AssetBatchRepository(session).create(
             payload,
-            state.license_claims.max_assets if state.license_claims else None,
+            claims.max_assets,
         )
     except AssetBatchError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
@@ -731,7 +765,7 @@ async def preview_asset_import(
     mode: str = Form("create"),
     session: Session = Depends(get_session),
 ) -> dict[str, Any]:
-    _require_capability("asset_write", session)
+    claims = _require_capability("asset_write", session)
     if mode not in {"create", "update"}:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="导入模式仅支持 create 或 update")
     try:
@@ -740,7 +774,7 @@ async def preview_asset_import(
             await file.read(5 * 1024 * 1024 + 1),
             mode,
             getattr(getattr(request.state, "current_user", None), "username", None),
-            state.license_claims.max_assets if state.license_claims else None,
+            claims.max_assets,
         )
     except AssetImportError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
@@ -759,9 +793,9 @@ def get_asset_import(import_id: str, session: Session = Depends(get_session)) ->
 
 @app.post("/api/assets/imports/{import_id}/commit", response_model=AssetImportCommitResponse)
 def commit_asset_import(import_id: str, session: Session = Depends(get_session)) -> dict[str, Any]:
-    _require_capability("asset_write", session)
+    claims = _require_capability("asset_write", session)
     try:
-        record = AssetImportRepository(session).commit(import_id, state.license_claims.max_assets if state.license_claims else None)
+        record = AssetImportRepository(session).commit(import_id, claims.max_assets)
     except AssetImportError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     payload = import_to_dict(record)
@@ -838,9 +872,9 @@ def delete_asset_node(node_id: str, session: Session = Depends(get_session)) -> 
 
 @app.post("/api/assets", status_code=status.HTTP_201_CREATED)
 def create_asset(payload: AssetCreate, session: Session = Depends(get_session)) -> dict[str, object]:
-    _require_capability("asset_write", session)
+    claims = _require_capability("asset_write", session)
     repository = AssetRepository(session)
-    if state.license_claims and repository.count() >= state.license_claims.max_assets:
+    if repository.count() >= claims.max_assets:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="asset limit exceeded")
     try:
         asset = repository.create(payload)
@@ -1049,6 +1083,20 @@ def create_im_channel(payload: IMChannelCreate, session: Session = Depends(get_s
     return im_channel_to_dict(IMChannelRepository(session).create(payload))
 
 
+@app.put("/api/im/channels/{channel_id}/locale")
+def update_im_channel_locale(
+    channel_id: str, payload: IMChannelLocaleUpdate, session: Session = Depends(get_session)
+) -> dict[str, object]:
+    channel = IMChannelRepository(session).get(channel_id)
+    if channel is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="IM channel not found")
+    if channel.locale != payload.locale:
+        channel.locale = payload.locale
+        record_audit(session, "im_channel_locale_updated", {"channel_id": channel_id, "locale": payload.locale}, source="im")
+        session.commit()
+    return im_channel_to_dict(channel)
+
+
 @app.post("/api/im/channels/{channel_id}/test")
 def test_im_channel(channel_id: str, session: Session = Depends(get_session)) -> dict[str, str]:
     channel = IMChannelRepository(session).get(channel_id)
@@ -1058,9 +1106,10 @@ def test_im_channel(channel_id: str, session: Session = Depends(get_session)) ->
         channel.channel_type,
         open_webhook_url(channel.webhook_url_encrypted),
         build_approval_message(
-            title="SmartOps 通知接入测试",
-            approval_url="本消息用于验证 IM 通道可用性，无需审批。",
-            risk_level="测试",
+            title="WardFinch notification test" if channel.locale == "en-US" else "玄雀 WardFinch 通知接入测试",
+            approval_url="No approval required." if channel.locale == "en-US" else "本消息用于验证 IM 通道可用性，无需审批。",
+            risk_level="Test" if channel.locale == "en-US" else "测试",
+            locale=channel.locale,
         ),
         signing_secret=open_signing_secret(channel.signing_secret_encrypted),
     )
@@ -1072,16 +1121,19 @@ def test_im_channel(channel_id: str, session: Session = Depends(get_session)) ->
 @app.post("/api/im/commands")
 def receive_im_command(
     payload: IMCommandRequest,
+    request: Request,
     session: Session = Depends(get_session),
     ai_provider: AIAnalysisProvider | None = Depends(get_ai_provider),
     playbook_executor: PlaybookCommandExecutor | None = Depends(get_playbook_command_executor),
     ssh_runner: SSHRemoteRunner = Depends(get_ssh_runner),
 ) -> dict[str, Any]:
-    _restore_license_state_from_database(session)
     def resolve_executor(params: dict[str, Any]) -> PlaybookCommandExecutor:
         return playbook_executor or _asset_backed_playbook_executor(session, params, ssh_runner)
 
-    return handle_im_command(session, payload, ai_provider=ai_provider, playbook_executor_factory=resolve_executor)
+    return handle_im_command(
+        session, payload, ai_provider=ai_provider, playbook_executor_factory=resolve_executor,
+        actor=getattr(request.state, "current_user", None),
+    )
 
 
 @app.get("/api/im/direct-connections")
@@ -1191,7 +1243,6 @@ def receive_direct_im_message(
     ssh_runner: SSHRemoteRunner = Depends(get_ssh_runner),
 ) -> dict[str, Any]:
     _verify_im_bridge_token(authorization)
-    _restore_license_state_from_database(session)
 
     def resolve_executor(params: dict[str, Any]) -> PlaybookCommandExecutor:
         return playbook_executor or _asset_backed_playbook_executor(session, params, ssh_runner)
@@ -1279,12 +1330,8 @@ def codex_cloud_responses_relay(
     persisted = LicenseStatusRepository(session).get_signed_license_token(claims.installation_id)
     if not persisted or not hmac.compare_digest(supplied, persisted):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Codex Cloud authorization is invalid")
-    _restore_license_state_from_database(session)
-    if (
-        state.license_claims is None
-        or state.license_claims.installation_id != claims.installation_id
-        or not state.license_state().can("ai_analysis")
-    ):
+    licensed = GuardClient().authorized_claims(session, "ai_analysis")
+    if licensed is None or licensed.installation_id != claims.installation_id or licensed.license_id != claims.license_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Codex Cloud authorization is not active")
     if "input" not in payload:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Responses input is required")
@@ -1750,7 +1797,10 @@ def create_collection_job(payload: CollectionJobCreate, session: Session = Depen
     missing_assets = repository.missing_asset_ids(payload.asset_ids)
     if missing_assets:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"unknown assets: {', '.join(missing_assets)}")
-    return collection_job_to_dict(repository.create(payload))
+    try:
+        return collection_job_to_dict(repository.create(payload))
+    except InvalidBaselineTargets as exc:
+        raise HTTPException(status_code=422, detail="专项巡检仅支持不重复的 Linux 主机") from exc
 
 
 @app.post("/api/collection/jobs/{job_id}/enable")
@@ -1875,110 +1925,45 @@ def _set_collection_job_enabled(job_id: str, enabled: bool, session: Session) ->
     return collection_job_to_dict(job)
 
 
-def _latest_display_analysis(repository: IncidentRepository, incident: Any) -> Any:
-    """Select the analysis shown in the incident detail.
-
-    In effective ``diagnosis``/``active`` mode only the newest final analysis
-    for the current evidence revision is eligible; ``off``/``shadow`` keeps the
-    legacy latest-analysis behavior.
-    """
-    if configured_agent_runtime_mode() in {"diagnosis", "active"}:
-        return repository.latest_final_analysis(incident)
-    return repository.latest_analysis(incident.incident_id)
-
-
-def _wake_durable_diagnosis(
-    session: Session,
-    repository: IncidentRepository,
-    incident: Any,
-    *,
-    data_policy: str = "controlled_raw",
-) -> dict[str, Any]:
-    """Wake the durable diagnosis workflow instead of a parallel legacy analysis.
-
-    Returns the newest final analysis when present; otherwise creates or finds
-    the incident's agent session and enqueues an idempotent round-zero diagnosis
-    task carrying the operator-chosen ``data_policy``. No approval or execution
-    is created here.
-    """
-    from center.backend.app.models import AgentSession, AgentTask
-
-    existing = repository.latest_final_analysis(incident)
-    if existing is not None:
-        return analysis_to_dict(existing)
-    runtime = AgentRuntimeRepository(session)
-    agent_session = session.scalar(
-        select(AgentSession)
-        .where(
-            AgentSession.incident_id == incident.incident_id,
-            AgentSession.runtime_mode.in_({"diagnosis", "active"}),
-        )
-        .order_by(AgentSession.created_at.desc(), AgentSession.session_id.desc())
-        .limit(1)
-    )
-    if agent_session is None:
-        agent_session = runtime.create_session(
-            kind="incident_diagnosis",
-            goal=f"诊断事件 {incident.incident_id}",
-            trigger_source="manual",
-            incident_id=incident.incident_id,
-            asset_ids=incident.asset_ids or [],
-            evidence_revision=incident.evidence_revision,
-            runtime_mode=configured_agent_runtime_mode(),
-        )
-    from center.backend.app.agents.supervisor_repository import ensure_supervisor_state
-
-    ensure_supervisor_state(session, agent_session.session_id)
-    idempotency_key = (
-        f"session:{agent_session.session_id}:incident:{incident.incident_id}:revision:"
-        f"{incident.evidence_revision}:diagnosis:0"
-    )
-    existing_task = session.scalar(
-        select(AgentTask).where(AgentTask.idempotency_key == idempotency_key)
-    )
-    task = existing_task or runtime.enqueue_task(
-        session_id=agent_session.session_id,
-        agent_type="diagnosis",
-        objective=f"诊断事件 {incident.incident_id}",
-        input_refs={
-            "incident_id": incident.incident_id,
-            "evidence_revision": incident.evidence_revision,
-            "diagnosis_round": 0,
-            "data_policy": data_policy,
-        },
-        idempotency_key=idempotency_key,
-    )
-    # The queued payload keeps the LatestAnalysis response contract so the
-    # console renders a "分析中" state instead of a misleading "无需审批".
-    return {
-        "incident_id": incident.incident_id,
-        "status": "queued",
-        "message": "诊断已受理，后台分析进行中",
-        "diagnosis_task_id": task.task_id,
-        "analysis_id": "",
-        "summary": "AI 分析进行中，结果生成后将在事件详情中呈现。",
-        "severity": incident.severity,
-        "confidence": None,
-        "possible_causes": [],
-        "evidence": [],
-        "suggested_actions": [],
-        "recommended_playbooks": [],
-        "need_human_approval": False,
-        "approval_required": False,
-        "created_at": datetime.now(timezone.utc).isoformat(),
-    }
-
-
 @app.get("/api/incidents")
-def list_incidents(session: Session = Depends(get_session)) -> dict[str, list[dict[str, Any]]]:
+def list_incidents(response: Response, session: Session = Depends(get_session)) -> dict[str, list[dict[str, Any]]]:
+    response.headers["Cache-Control"] = "no-store"
     repository = IncidentRepository(session)
-    analyses_by_incident = repository.latest_analyses_by_incident()
-    return {
-        "items": [
-            incident_to_dict(item, analyses_by_incident.get(item.incident_id))
-            for item in repository.list()
-        ]
-    }
+    analyses = repository.latest_analyses_by_incident()
+    incidents = repository.list()
+    items = [incident_to_dict(item, analyses.get(item.incident_id)) for item in incidents]
+    attach_review_summaries(session, incidents, items)
+    attach_diagnosis_progress(session, items)
+    return {"items": items}
+
+
+@app.get("/api/incidents/{incident_id}/risk-reviews")
+def get_risk_reviews(incident_id: str, response: Response, session: Session = Depends(get_session)) -> dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    incident = IncidentRepository(session).get(incident_id)
+    if incident is None:
+        raise HTTPException(status_code=404, detail="事件不存在")
+    try:
+        return review_detail(session, incident)
+    except ReviewConflict as exc:
+        raise HTTPException(status_code=409, detail="当前事件缺少可复核的规则或资产") from exc
+
+
+@app.post("/api/incidents/{incident_id}/risk-reviews", status_code=status.HTTP_201_CREATED)
+def post_risk_review(
+    incident_id: str, payload: RiskReviewDecision, request: Request, session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    actor = current_user(request, session)
+    if actor.role != "system_admin":
+        raise HTTPException(status_code=403, detail="仅系统管理员可记录风险复核")
+    _require_capability("asset_write", session)
+    _require_capability("collection", session)
+    try:
+        return record_decision(session, incident_id, actor.id, payload)
+    except ReviewForbidden as exc:
+        raise HTTPException(status_code=403, detail="当前许可不允许记录风险复核") from exc
+    except ReviewConflict as exc:
+        raise HTTPException(status_code=409, detail="复核状态或证据已变化，请刷新后重新核对") from exc
 
 
 @app.get("/api/incidents/{incident_id}")
@@ -1987,7 +1972,43 @@ def get_incident(incident_id: str, session: Session = Depends(get_session)) -> d
     incident = repository.get(incident_id)
     if incident is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="incident not found")
-    return incident_to_dict(incident, _latest_display_analysis(repository, incident))
+    detail = incident_to_dict(incident, repository.latest_final_analysis(incident))
+    attach_review_summaries(session, [incident], [detail])
+    attach_diagnosis_progress(session, [detail])
+    if "login_investigation" in detail:
+        count = same_source_asset_count(session, incident)
+        if count is not None:
+            detail["login_investigation"] = {**detail["login_investigation"], "same_source_assets": count}
+    return detail
+
+
+@app.get("/api/incidents/{incident_id}/investigation/export")
+def export_investigation(
+    incident_id: str,
+    revision: int = Query(ge=1),
+    locale: ReportLocale = "zh-CN",
+    session: Session = Depends(get_session),
+) -> Response:
+    incident = session.get(Incident, incident_id, populate_existing=True, with_for_update=True)
+    if incident is None:
+        raise HTTPException(status_code=404, detail="incident not found")
+    if incident.evidence_revision != revision or not (review := verified_login_review(session, incident)):
+        raise HTTPException(status_code=409, detail="investigation_evidence_changed")
+    count = same_source_asset_count(session, incident)
+    content = login_report_html(
+        review, revision=revision, severity=incident.severity, related=count, locale=locale,
+    )
+    record_audit(session, "login_investigation_exported", {
+        "incident_id": incident.incident_id, "evidence_revision": revision, "locale": locale,
+        "citation_count": len(review["timeline"]), "comparison_included": count is not None,
+    }, object_type="incident", object_id=incident.incident_id)
+    session.commit()
+    return Response(content=content, media_type="text/html; charset=utf-8", headers={
+        "Content-Disposition": f'attachment; filename="wardfinch-sign-in-r{revision}-{locale}.html"',
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'",
+    })
 
 
 @app.post("/api/incidents/{incident_id}/analyze")
@@ -1999,20 +2020,17 @@ def analyze_incident(
 ) -> dict[str, Any]:
     _require_capability("ai_analysis", session)
     repository = IncidentRepository(session)
-    if configured_agent_runtime_mode() in {"diagnosis", "active"}:
-        incident = repository.get(incident_id)
-        if incident is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="incident not found")
-        return _wake_durable_diagnosis(
-            session,
-            repository,
-            incident,
-            data_policy=payload.data_policy,
-        )
-    if ai_provider is None:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="AI provider is not configured")
     try:
+        if configured_agent_runtime_mode() in {"diagnosis", "active"}:
+            incident = repository.get(incident_id)
+            if incident is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="incident not found")
+            return request_diagnosis(session, incident, data_policy=payload.data_policy)
+        if ai_provider is None:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="AI provider is not configured")
         return repository.create_analysis(incident_id, payload.data_policy, ai_provider)
+    except AnalysisConflict as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except AIProviderError as exc:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
 
@@ -2031,6 +2049,8 @@ def create_approval_request(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     repository = ApprovalRepository(session)
     approval_id = repository.next_approval_id()
+    if payload.risk_level != "R1" or not payload.playbook_id:
+        raise HTTPException(status_code=409, detail="事件快捷审批仅支持已注册的 R1 Playbook。")
     token = state.approval_tokens().issue(
         approval_request_id=approval_id,
         action="approve",
@@ -2038,12 +2058,18 @@ def create_approval_request(
         channel_id=payload.channel_id,
         approval_group=payload.approval_group,
     )
-    approval = repository.create(approval_id, incident_id, payload)
+    try:
+        approval = repository.create(approval_id, incident_id, payload.model_copy(update={"action_snapshot": None}))
+    except ApprovalEligibilityError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    channel = IMChannelRepository(session).get(payload.channel_id)
+    locale = channel.locale if channel else "zh-CN"
     deliver_im_notification(
         session,
         payload.channel_id,
         build_approval_message(
-            title=f"需要审批：{payload.playbook_id}",
+            title=f"Approval required · {payload.playbook_id}" if locale == "en-US" else f"需要审批：{payload.playbook_id}",
+            locale=locale,
             approval_url=_public_approval_url(token),
             risk_level=payload.risk_level,
         ),
@@ -2068,6 +2094,12 @@ def approve_in_console(
     approval = repository.get(approval_request_id)
     if approval is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="approval request not found")
+    _require_capability("playbook_execution", session)
+    try:
+        repository.verify_pending(approval)
+    except ApprovalEligibilityError as exc:
+        session.commit()
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     grant_id: str | None = None
     if approval.plan_id:
         from center.backend.app.agents.execution_risk import approve_execution_plan
@@ -2086,8 +2118,9 @@ def approve_in_console(
         grant_id = grant.grant_id
         session.refresh(approval)
     else:
-        approval = repository.set_status(approval_request_id, "approved")
-        assert approval is not None
+        approval, applied = repository.set_status_if_pending(approval_request_id, "approved")
+        if not applied:
+            raise HTTPException(status_code=409, detail="审批已处理，不能重复处理。")
     _finalize_approval_agent_task(session, approval_request_id, "approved")
 
     # Agent 接管执行时，enqueue execution task 到 agent-runtime 队列
@@ -2165,6 +2198,19 @@ def public_approval(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Agent 执行计划必须由已登录的本地中心用户审批",
             )
+        if preview_approval is None:
+            raise HTTPException(status_code=404, detail="approval request not found")
+        if (preview.channel_id != preview_approval.channel_id
+                or preview.approval_group != preview_approval.approval_group
+                or preview.risk_level != preview_approval.risk_level):
+            raise HTTPException(status_code=409, detail="审批凭据与当前审批请求不匹配。")
+        if payload.action == "approve":
+            _require_capability("playbook_execution", session)
+            try:
+                ApprovalRepository(session).verify_pending(preview_approval)
+            except ApprovalEligibilityError as exc:
+                session.commit()
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
         decision = state.approval_tokens().consume(
             token,
             source_ip=request.client.host if request.client else "",
@@ -2173,17 +2219,20 @@ def public_approval(
     except ApprovalTokenError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
-    decided = ApprovalRepository(session).decide_public_approval(
-        decision.approval_request_id,
-        payload.action,
-        {
-            "channel_id": decision.channel_id,
-            "approval_group": decision.approval_group,
-            "source_ip": decision.source_ip,
-            "user_agent": decision.user_agent,
-            "decided_at": decision.decided_at.isoformat(),
-        },
-    )
+    try:
+        decided = ApprovalRepository(session).decide_public_approval(
+            decision.approval_request_id,
+            payload.action,
+            {
+                "channel_id": decision.channel_id,
+                "approval_group": decision.approval_group,
+                "source_ip": decision.source_ip,
+                "user_agent": decision.user_agent,
+                "decided_at": decision.decided_at.isoformat(),
+            },
+        )
+    except ApprovalEligibilityError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if decided is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="approval request not found")
     approval, action_run = decided
@@ -2375,8 +2424,8 @@ def get_operation(audit_id: int, session: Session = Depends(get_session)) -> dic
 
 
 @app.get("/api/reports/weekly")
-def list_weekly_reports(session: Session = Depends(get_session)) -> dict[str, list[dict[str, Any]]]:
-    return {"items": [weekly_report_to_dict(item) for item in WeeklyReportRepository(session).list()]}
+def list_weekly_reports(locale: ReportLocale = "zh-CN", session: Session = Depends(get_session)) -> dict[str, list[dict[str, Any]]]:
+    return {"items": [weekly_report_to_dict(item, locale) for item in WeeklyReportRepository(session).list()]}
 
 
 @app.post("/api/reports/weekly/run", status_code=status.HTTP_201_CREATED)
@@ -2393,6 +2442,7 @@ def run_weekly_report(
 @app.get("/api/reports/weekly/{report_id}/export")
 def export_weekly_report(
     report_id: str,
+    locale: ReportLocale = "zh-CN",
     format: str = Query(default="markdown", pattern="^(markdown|html)$"),
     session: Session = Depends(get_session),
 ) -> Response:
@@ -2400,11 +2450,11 @@ def export_weekly_report(
     if report is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="周报不存在")
     if format == "html":
-        content = weekly_report_to_dict(report)["content_html"]
+        content = weekly_report_to_dict(report, locale)["content_html"]
         media_type = "text/html; charset=utf-8"
         suffix = "html"
     else:
-        content = report.content_markdown
+        content = weekly_report_to_dict(report, locale)["content_markdown"]
         media_type = "text/markdown; charset=utf-8"
         suffix = "md"
     return Response(
@@ -2415,49 +2465,35 @@ def export_weekly_report(
 
 
 @app.get("/api/reports/weekly/{report_id}")
-def get_weekly_report(report_id: str, session: Session = Depends(get_session)) -> dict[str, Any]:
+def get_weekly_report(report_id: str, locale: ReportLocale = "zh-CN", session: Session = Depends(get_session)) -> dict[str, Any]:
     report = WeeklyReportRepository(session).get(report_id)
     if report is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="周报不存在")
-    return weekly_report_to_dict(report)
+    return weekly_report_to_dict(report, locale)
 
 
-def _license_status_response() -> LicenseStatusResponse:
-    license_state = state.license_state()
-    claims = state.license_claims
+def _license_status_response(session: Session) -> LicenseStatusResponse:
+    current = GuardClient.current(session)
+    claims = current.claims
+    # Compatibility mirror for older local clients. Authorization always reads the database.
+    state.license_claims = claims if current.state.status in {"active", "grace"} else None
+    state.last_heartbeat_at = current.heartbeat_at
     return LicenseStatusResponse(
-        status=license_state.status,
-        reason=license_state.reason,
+        status=current.state.status,
+        reason=current.state.reason,
         max_assets=claims.max_assets if claims else None,
-        enabled_features=claims.enabled_features if claims else [],
-        allowed_modes=claims.allowed_modes if claims else [],
+        enabled_features=[key for key in claims.enabled_features if current.state.can(key)] if claims else [],
+        allowed_modes=claims.allowed_modes if claims and current.state.status == "active" else [],
     )
 
 
-def _restore_license_state_from_database(session: Session) -> None:
-    record = LicenseStatusRepository(session).latest()
-    if record is None:
-        return
-    state.license_claims = LicenseClaims.from_payload(record.token_payload)
-    last_heartbeat_at = record.last_heartbeat_at
-    if last_heartbeat_at is not None and last_heartbeat_at.tzinfo is None:
-        last_heartbeat_at = last_heartbeat_at.replace(tzinfo=timezone.utc)
-    state.last_heartbeat_at = last_heartbeat_at
-
-
-def _parse_cloud_time(value: str) -> datetime:
-    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    if parsed.tzinfo is None:
-        return parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
-
-
-def _require_capability(capability: str, session: Session | None = None) -> None:
-    if session is not None:
-        _restore_license_state_from_database(session)
-    license_state = state.license_state()
-    if not license_state.can(capability):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=f"license does not allow {capability}: {license_state.reason}")
+def _require_capability(capability: str, session: Session) -> LicenseClaims:
+    current = GuardClient.current(session)
+    if current.claims is None or not current.state.can(capability) or not GuardClient().check_feature(current.state.status, capability):
+        detail = ("当前许可不允许执行，请先在本地中心检查授权。" if capability == "playbook_execution"
+                  else f"license does not allow {capability}: {current.state.reason}")
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
+    return current.claims
 
 
 def _record_connection_test_audit(
@@ -2495,22 +2531,20 @@ def _safe_connection_output(value: str, secrets: list[str | None], limit: int = 
 
 
 def _ai_config_status(session: Session) -> dict[str, Any]:
-    installation_token = None
-    if state.license_claims is not None:
-        installation_token = LicenseStatusRepository(session).get_signed_license_token(state.license_claims.installation_id)
-    configured = bool(installation_token and state.license_state().can("ai_analysis"))
+    claims = GuardClient().authorized_claims(session, "ai_analysis")
+    configured = bool(claims and LicenseStatusRepository(session).get_signed_license_token(claims.installation_id))
     return {
         "configured": configured,
         "status": "ready" if configured else "not_configured",
         "provider": "smartops_managed",
-        "provider_label": "SmartOps 托管 AI",
+        "provider_label": "玄雀 WardFinch 托管 AI",
         "credential_policy": "cloud_managed",
         "customer_visible_secret": False,
         "model_alias": "托管模型" if configured else "待开通",
         "message": (
             "托管 AI 服务已启用：可以在事件页发起 AI 分析。"
             if configured
-            else "托管 AI 服务未启用：请联系 SmartOps 云授权后台开通。"
+            else "托管 AI 服务未启用：请联系 玄雀 WardFinch 云授权后台开通。"
         ),
     }
 

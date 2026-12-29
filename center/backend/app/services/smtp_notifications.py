@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import smtplib
 import ssl
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from uuid import uuid4
@@ -119,9 +120,15 @@ class SMTPNotificationRepository:
     def get_policies(self) -> NotificationPolicyConfiguration | None:
         return self.session.get(NotificationPolicyConfiguration, 1)
 
-    def save_policies(self, recipient_groups: dict[str, list[str]], event_groups: dict[str, list[str]], enabled_events: dict[str, bool]) -> NotificationPolicyConfiguration:
+    def save_policies(
+        self,
+        recipient_groups: dict[str, list[str]],
+        event_groups: dict[str, list[str]],
+        enabled_events: dict[str, bool],
+        event_locales: dict[str, str] | None = None,
+    ) -> NotificationPolicyConfiguration:
         allowed_events = {"high_incident", "pending_approval", "action_result", "weekly_report"}
-        if set(event_groups) - allowed_events or set(enabled_events) - allowed_events:
+        if (set(event_groups) | set(enabled_events) | set(event_locales or {})) - allowed_events:
             raise SMTPNotificationError("通知事件类型无效")
         missing_groups = {group for groups in event_groups.values() for group in groups if group not in recipient_groups}
         if missing_groups:
@@ -132,6 +139,8 @@ class SMTPNotificationRepository:
         config.recipient_groups = recipient_groups
         config.event_groups = event_groups
         config.enabled_events = enabled_events
+        if event_locales is not None:
+            config.event_locales = event_locales
         config.updated_at = datetime.utcnow()
         self.session.add(config)
         record_audit(self.session, "notification_policies_updated", {"recipient_group_count": len(recipient_groups), "enabled_event_count": sum(enabled_events.values())}, action="notification_policy.update", object_type="notification_policy", object_id="1", summary="更新邮件通知策略")
@@ -147,9 +156,12 @@ def smtp_configuration_to_dict(config: SMTPConfiguration | None) -> dict[str, ob
 
 
 def policies_to_dict(config: NotificationPolicyConfiguration | None) -> dict[str, object]:
-    if config is None:
-        return {"recipient_groups": {}, "event_groups": {}, "enabled_events": {}}
-    return {"recipient_groups": config.recipient_groups or {}, "event_groups": config.event_groups or {}, "enabled_events": config.enabled_events or {}}
+    return {
+        "recipient_groups": config.recipient_groups or {} if config else {},
+        "event_groups": config.event_groups or {} if config else {},
+        "enabled_events": config.enabled_events or {} if config else {},
+        "event_locales": config.event_locales or {} if config else {},
+    }
 
 
 def enqueue_policy_email(
@@ -160,6 +172,7 @@ def enqueue_policy_email(
     *,
     idempotency_key: str,
     body_html: str | None = None,
+    english: Callable[[], tuple[str, str, str | None]] | None = None,
 ) -> EmailOutboxDelivery | None:
     repository = SMTPNotificationRepository(session)
     smtp_config = repository.get_configuration()
@@ -181,6 +194,9 @@ def enqueue_policy_email(
                 recipients.append(normalized)
     if not recipients:
         return None
+    # Persist the selected rendering once. A retry never re-reads the language policy.
+    if (policy.event_locales or {}).get(event_type) == "en-US" and english is not None:
+        subject, body_text, body_html = english()
     return repository.enqueue_in_transaction(
         event_type,
         recipients,
@@ -203,10 +219,10 @@ def test_smtp_configuration(config: SMTPConfiguration, password: str | None, rec
     message = None
     if recipient:
         message = EmailMessage()
-        message["Subject"] = "SmartOps SMTP 测试邮件"
+        message["Subject"] = "玄雀 WardFinch SMTP 测试邮件"
         message["From"] = config.sender
         message["To"] = recipient
-        message.set_content("SmartOps 本地中心 SMTP 配置测试成功。")
+        message.set_content("玄雀 WardFinch 本地中心 SMTP 配置测试成功。")
     _smtp_session(config, password, message)
 
 

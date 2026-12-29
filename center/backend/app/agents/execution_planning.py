@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from aiops_common.agent_contracts import ExecutionTaskPlan
 from aiops_common.crypto import canonical_json, sha256_hex
 from aiops_common.safe_text import assert_no_secret_material
+from center.backend.app.agents.modes import effective_session_runtime_mode
 from center.backend.app.action.execution_capabilities import (
     codex_agent_baseline,
     get_execution_capability,
@@ -188,11 +189,8 @@ class ExecutionPlanningAgent:
         if task.agent_type != "supervisor":
             raise ValueError("execution planning requires the supervisor agent type")
         runtime_session = self.session.get(AgentSession, task.session_id)
-        if runtime_session is None or runtime_session.runtime_mode not in {
-            "shadow",
-            "diagnosis",
-            "active",
-        }:
+        if (runtime_session is None or runtime_session.runtime_mode not in {"shadow", "diagnosis", "active"}
+                or effective_session_runtime_mode(runtime_session.runtime_mode) != runtime_session.runtime_mode):
             raise ValueError("execution planning is disabled for this runtime mode")
         execution_task_id = str(task.input_refs.get("execution_task_id") or "")
         if task.input_refs.get("workflow_kind") != "operator_execution" or not execution_task_id:

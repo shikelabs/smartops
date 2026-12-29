@@ -7,7 +7,7 @@ from typing import Any, Callable
 import urllib.error
 import urllib.request
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from aiops_common.crypto import canonical_json, sha256_hex
@@ -17,7 +17,8 @@ from center.backend.app.agents.mcp_adapter import MCPBoundContext
 from center.backend.app.agents.mcp_capability import issue_mcp_capability
 from center.backend.app.agents.model_client import MAX_CALLS_PER_SESSION
 from center.backend.app.agents.repository import AgentRuntimeRepository, ClaimedAgentTask
-from center.backend.app.models import ActionRun, AgentCodexRun, ExecutionGrant, ExecutionPlanSnapshot, ExecutionTask
+from center.backend.app.license.guard_client import GuardClient
+from center.backend.app.models import ActionRun, AgentCodexRun, AssetActionLease, ExecutionGrant, ExecutionPlanSnapshot, ExecutionTask
 from center.backend.app.services.licenses import LicenseStatusRepository
 from center.backend.app.services.execution_workflow import ExecutionWorkflowRepository
 
@@ -45,11 +46,11 @@ class CodexExecutionClient:
         plan: ExecutionPlanSnapshot,
         grant: ExecutionGrant,
     ) -> dict[str, Any]:
-        license_record = LicenseStatusRepository(self.session).latest()
-        if license_record is None:
-            raise CodexExecutionError("本地许可证状态不存在", category="license_missing")
+        claims = GuardClient().authorized_claims(self.session, "ai_analysis", "playbook_execution")
+        if claims is None:
+            raise CodexExecutionError("当前许可不允许托管执行", category="license_inactive")
         installation_token = LicenseStatusRepository(self.session).get_signed_license_token(
-            license_record.installation_id
+            claims.installation_id
         )
         if not installation_token:
             raise CodexExecutionError("本地许可证令牌不存在", category="license_token_missing")
@@ -113,7 +114,10 @@ class CodexExecutionClient:
                     retryable=False,
                 ) from exc
             category = "codex_runtime_rejected"
-            if exc.code in {408, 429, 500, 502, 503, 504}:
+            # A transport rejection can arrive after MCP has dispatched a tool.
+            # Only retire an unused grant as a definitive rejection.
+            rejected = 400 <= exc.code < 500 and exc.code not in {408, 429}
+            if not rejected or not self._retire_unused_grant(grant):
                 self._mark_uncertain(record, task, plan, grant, codex_run, category)
             else:
                 self._mark_failed(record, task, codex_run, category)
@@ -142,16 +146,19 @@ class CodexExecutionClient:
                 category="codex_runtime_unavailable",
                 retryable=False,
             ) from exc
-        except CodexExecutionError as exc:
+        except (ValueError, CodexExecutionError) as exc:
             if self._mark_scope_replan_run(record, grant, codex_run):
                 raise CodexExecutionError(
                     "Codex 请求超出原授权范围，任务已重新规划",
                     category="approval_scope_exceeded",
                     retryable=False,
                 ) from exc
-            self._mark_uncertain(record, task, plan, grant, codex_run, exc.category)
-            raise
-        if response.get("request_id") != request_id:
+            if isinstance(exc, CodexExecutionError):
+                self._mark_uncertain(record, task, plan, grant, codex_run, exc.category)
+                raise
+            self._mark_uncertain(record, task, plan, grant, codex_run, "invalid_response")
+            raise CodexExecutionError("Codex 执行响应无效", category="invalid_response") from None
+        if not _valid_execution_response(response, request_id):
             if self._mark_scope_replan_run(record, grant, codex_run):
                 raise CodexExecutionError(
                     "Codex 请求超出原授权范围，任务已重新规划",
@@ -159,7 +166,7 @@ class CodexExecutionClient:
                     retryable=False,
                 )
             self._mark_uncertain(record, task, plan, grant, codex_run, "invalid_response")
-            raise CodexExecutionError("Codex 执行响应标识不匹配", category="invalid_response")
+            raise CodexExecutionError("Codex 执行响应无效", category="invalid_response")
         self.session.expire_all()
         action = self.session.scalar(
             select(ActionRun)
@@ -176,7 +183,10 @@ class CodexExecutionClient:
                 )
             self._mark_uncertain(record, task, plan, grant, codex_run, "required_tool_not_called")
             raise CodexExecutionError("Codex 未创建获批 ActionRun", category="required_tool_not_called")
-        result = response.get("result") if isinstance(response.get("result"), dict) else {}
+        if action.status == "uncertain" or record.status == "uncertain":
+            self._mark_uncertain(record, task, plan, grant, codex_run, "delegated_result_unknown")
+            raise CodexExecutionError("执行结果待人工复核", category="delegated_result_unknown")
+        result = response["result"]
         if is_codex_agent_tool(record.capability_id):
             result_status = str((action.result_summary or {}).get("status") or "failed")
             action.status = "success" if result_status == "success" else "failed"
@@ -205,7 +215,7 @@ class CodexExecutionClient:
             "approval_request_id": action.approval_request_id,
             "status": action.status,
             "summary": str(result.get("summary") or "已提交获批执行任务")[:1000],
-            "tool_call_count": int(result.get("tool_call_count") or 1),
+            "tool_call_count": result["tool_call_count"],
         }
         assert_no_secret_material(safe_result, path="codex_execution_response")
         codex_run = self.session.get(AgentCodexRun, codex_run.codex_run_id)
@@ -253,6 +263,21 @@ class CodexExecutionClient:
             self.session.commit()
         return True
 
+    def _retire_unused_grant(self, grant: ExecutionGrant) -> bool:
+        retired = self.session.scalar(
+            update(ExecutionGrant)
+            .where(
+                ExecutionGrant.grant_id == grant.grant_id,
+                ExecutionGrant.status == "active",
+                ExecutionGrant.tool_call_count == 0,
+                ~select(ActionRun.action_run_id).where(ActionRun.grant_id == grant.grant_id).exists(),
+            )
+            .values(status="revoked")
+            .execution_options(synchronize_session=False)
+            .returning(ExecutionGrant.grant_id)
+        )
+        return retired is not None
+
     def _mark_failed(
         self,
         record: ExecutionTask,
@@ -260,7 +285,6 @@ class CodexExecutionClient:
         codex_run: AgentCodexRun,
         category: str,
     ) -> None:
-        self.session.rollback()
         persisted = self.session.get(ExecutionTask, record.execution_task_id)
         run = self.session.get(AgentCodexRun, codex_run.codex_run_id)
         if persisted is not None:
@@ -331,6 +355,14 @@ class CodexExecutionClient:
             )
             self.session.add(action)
         else:
+            self.session.execute(
+                update(AssetActionLease)
+                .where(
+                    AssetActionLease.action_run_id == action.action_run_id,
+                    AssetActionLease.state == "active",
+                )
+                .values(state="uncertain")
+            )
             action.status = "uncertain"
             action.verification_result = verification_result
             action.result_summary = {
@@ -361,6 +393,28 @@ class CodexExecutionClient:
             correlation_id=record.execution_task_id,
             causation_id=task.task_id,
         )
+
+
+def _valid_execution_response(response: object, request_id: str) -> bool:
+    """Validate the fields that can reach durable state before completing the action."""
+    if not isinstance(response, dict) or response.get("request_id") != request_id:
+        return False
+    result = response.get("result")
+    if not isinstance(result, dict) or not isinstance(result.get("summary"), str):
+        return False
+    count = result.get("tool_call_count")
+    if type(count) is not int or count < 1:
+        return False
+    if not isinstance(response.get("usage", {}), dict):
+        return False
+    ids = [response.get(key) for key in ("thread_id", "turn_id")]
+    if any(value is not None and not isinstance(value, str) for value in ids):
+        return False
+    try:
+        assert_no_secret_material([result["summary"], *ids], path="codex_execution_response")
+    except ValueError:
+        return False
+    return True
 
 
 def _default_transport(

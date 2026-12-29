@@ -21,6 +21,7 @@ from center.backend.app.action.execution_capabilities import (
 )
 from center.backend.app.agents.approval import ApprovalAgentRequest, build_approval_snapshot
 from center.backend.app.agents.model_client import AgentModelClient
+from center.backend.app.agents.modes import effective_session_runtime_mode
 from center.backend.app.agents.repository import AgentRuntimeRepository, ClaimedAgentTask
 from center.backend.app.agents.runtime import AgentDispatchResult
 from center.backend.app.models import (
@@ -36,7 +37,7 @@ from center.backend.app.models import (
 from center.backend.app.schemas import ApprovalRequestCreate
 from center.backend.app.services.audit import record_audit
 from center.backend.app.services.execution_workflow import ExecutionWorkflowRepository
-from center.backend.app.services.incidents import ApprovalRepository
+from center.backend.app.services.incidents import ApprovalRepository, bind_approval_license
 from center.backend.app.services.risk_policies import (
     DEFAULT_POLICY_HASH,
     DEFAULT_POLICY_VERSION,
@@ -139,8 +140,9 @@ class ExecutionRiskApprovalAgent:
     def run(self, task: ClaimedAgentTask) -> AgentDispatchResult:
         if task.agent_type != "approval":
             raise ValueError("execution risk assessment requires the approval agent type")
-        runtime = self.session.get(AgentSession, task.session_id)
-        if runtime is None or runtime.runtime_mode not in {"shadow", "diagnosis", "active"}:
+        runtime = self.session.get(AgentSession, task.session_id, populate_existing=True)
+        if (runtime is None or runtime.runtime_mode not in {"shadow", "diagnosis", "active"}
+                or effective_session_runtime_mode(runtime.runtime_mode) != runtime.runtime_mode):
             raise ValueError("execution risk assessment is disabled for this runtime mode")
         execution_task_id = str(task.input_refs.get("execution_task_id") or "")
         plan_id = str(task.input_refs.get("plan_id") or "")
@@ -280,7 +282,7 @@ class ExecutionRiskApprovalAgent:
         plan: ExecutionPlanSnapshot,
         assessment: RiskAssessment,
     ) -> AgentDispatchResult:
-        if runtime.runtime_mode == "shadow":
+        if runtime.runtime_mode == "shadow" or (runtime.runtime_mode == "diagnosis" and assessment.effective_risk == "R0"):
             record.status = "planned"
             record.current_phase = "risk"
             record.version += 1
@@ -288,7 +290,7 @@ class ExecutionRiskApprovalAgent:
             return AgentDispatchResult.completed(
                 {
                     "execution_task_id": record.execution_task_id,
-                    "outcome": "shadow_assessed",
+                    "outcome": f"{runtime.runtime_mode}_assessed",
                     "risk_level": assessment.effective_risk,
                 }
             )
@@ -395,7 +397,7 @@ class ExecutionRiskApprovalAgent:
                 policy_version=assessment.policy_version,
                 policy_hash=assessment.policy_hash,
                 params=params,
-                action_snapshot=build_approval_snapshot(snapshot_request).model_dump(mode="json"),
+                action_snapshot=bind_approval_license(self.session, build_approval_snapshot(snapshot_request).model_dump(mode="json")),
                 decided_at=datetime.now(timezone.utc),
             )
             self.session.add(approval)
@@ -429,7 +431,7 @@ class ExecutionRiskApprovalAgent:
                 policy_version=assessment.policy_version,
                 policy_hash=assessment.policy_hash,
                 params={"asset_id": plan.asset_ids[0]},
-                action_snapshot=snapshot.model_dump(mode="json"),
+                action_snapshot=bind_approval_license(self.session, snapshot.model_dump(mode="json")),
                 decided_at=datetime.now(timezone.utc),
             )
             self.session.add(approval)
@@ -463,7 +465,7 @@ class ExecutionRiskApprovalAgent:
             policy_version=assessment.policy_version,
             policy_hash=assessment.policy_hash,
             params=approval_params,
-            action_snapshot=snapshot.model_dump(mode="json"),
+            action_snapshot=bind_approval_license(self.session, snapshot.model_dump(mode="json")),
             decided_at=datetime.now(timezone.utc),
         )
         self.session.add(approval)
@@ -730,6 +732,9 @@ def issue_execution_grant(
     issued_by: str,
     approval: ApprovalRequest | None = None,
 ) -> ExecutionGrant:
+    runtime = session.get(AgentSession, record.agent_session_id, populate_existing=True) if record.agent_session_id else None
+    if runtime is None or effective_session_runtime_mode(runtime.runtime_mode) != "active":
+        raise ValueError("execution grant is disabled for this runtime mode")
     now = datetime.now(timezone.utc)
     policy = policy_snapshot_by_hash(session, assessment.policy_hash)
     limits = level_policy(policy.document, assessment.effective_risk)
@@ -839,6 +844,8 @@ def approve_execution_plan(
     decided_by_user_id: int | None,
 ) -> ExecutionGrant:
     """Atomically validate a human decision against the current plan and issue its grant."""
+    if configured_agent_runtime_mode() != "active":
+        raise ValueError("execution approval is disabled for this runtime mode")
     if approval.status != "pending" or not approval.plan_id or not approval.plan_hash:
         raise ValueError("审批状态或计划绑定无效")
     record = session.get(ExecutionTask, approval.incident_id)

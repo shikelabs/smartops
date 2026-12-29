@@ -8,12 +8,14 @@ import uuid
 from typing import Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response, status
-from fastapi.responses import StreamingResponse
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from aiops_common.agent_contracts import AgentModelResponse
+from aiops_common.diagnosis_instructions import DIAGNOSIS_LOCALE_CAPABILITY
 from aiops_common.license import LicenseClaims, LicenseTokenError, sign_license_token, verify_license_token
 
 from cloud.backend.app.auth.service import (
@@ -26,7 +28,7 @@ from cloud.backend.app.auth.service import (
     require_cloud_access,
 )
 from cloud.backend.app.db.session import SessionLocal, get_session
-from cloud.backend.app.models import AIUsageRecord, CloudAuditLog, License
+from cloud.backend.app.models import AIUsageRecord, CloudAuditLog
 from cloud.backend.app.schemas import (
     AIModelCreate,
     AIModelRouteCreate,
@@ -82,7 +84,13 @@ async def lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title="SmartOps Cloud", version="0.1.0", dependencies=[Depends(require_cloud_access)], lifespan=lifespan)
+app = FastAPI(title="WardFinch Cloud", version="0.1.0", dependencies=[Depends(require_cloud_access)], lifespan=lifespan)
+
+
+@app.exception_handler(RequestValidationError)
+async def safe_request_validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
+    errors = [{k: v for k, v in error.items() if k in {"loc", "msg", "type"}} for error in exc.errors()]
+    return JSONResponse(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, content={"detail": errors})
 
 
 @app.get("/health")
@@ -344,13 +352,10 @@ def list_ai_usage(
 
 @app.post("/api/cloud/installations/activate")
 def activate_installation(payload: InstallationActivate, session: Session = Depends(get_session)) -> dict[str, object]:
-    import logging
-    logger = logging.getLogger(__name__)
-    logger.info("Activation request received: machine_fingerprint_hash=%s", payload.machine_fingerprint_hash)
     license_record = LicenseRepository(session).get_by_key(payload.license_key)
     if license_record is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="license key not found")
-    if license_record.status != "active":
+    if license_record.status != "active" or _as_utc(license_record.expires_at) <= datetime.now(timezone.utc):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="license is not active")
     if payload.asset_count > int(license_record.max_assets):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="asset count exceeds license limit")
@@ -382,15 +387,13 @@ def heartbeat(
     claims = _claims_from_authorization(authorization)
     if claims.installation_id != installation_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="installation token does not match heartbeat target")
-    current = InstallationRepository(session).get(installation_id)
-    if current is None or current.license_id != claims.license_id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="installation is not authorized for heartbeat")
-    installation = InstallationRepository(session).heartbeat(installation_id, payload)
+    installation = InstallationRepository(session).heartbeat(claims, payload)
     if installation is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="installation not found")
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="installation is not authorized for heartbeat")
     return {
         "installation_id": installation_id,
         "heartbeat_status": installation.heartbeat_status,
+        "ai_capabilities": [DIAGNOSIS_LOCALE_CAPABILITY],
         "last_heartbeat_at": installation_to_dict(installation)["last_heartbeat_at"],
     }
 
@@ -409,11 +412,10 @@ def analyze_with_managed_ai(
     codex_runtime: CodexAppServerRuntime = Depends(get_codex_app_server_runtime),
 ) -> dict[str, object]:
     claims = _claims_from_authorization(authorization)
-    installation = InstallationRepository(session).get(claims.installation_id)
-    license_record = session.get(License, claims.license_id)
-    if installation is None or license_record is None or installation.license_id != claims.license_id:
+    license_record = InstallationRepository(session).current_license(claims)
+    if license_record is None:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="installation is not authorized for managed AI")
-    if license_record.status != "active" or "ai_analysis" not in list(license_record.enabled_features or []):
+    if "ai_analysis" not in claims.enabled_features:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="license does not allow managed AI")
 
     context = payload.context if isinstance(payload.context, dict) else {}
@@ -521,11 +523,10 @@ def proxy_responses(
     transport: ResponsesProxyTransport = Depends(get_responses_proxy_transport),
 ) -> StreamingResponse:
     claims = _claims_from_authorization(authorization)
-    installation = InstallationRepository(session).get(claims.installation_id)
-    license_record = session.get(License, claims.license_id)
-    if installation is None or license_record is None or installation.license_id != claims.license_id:
+    license_record = InstallationRepository(session).current_license(claims)
+    if license_record is None:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="installation is not authorized for Responses")
-    if license_record.status != "active" or "ai_analysis" not in list(license_record.enabled_features or []):
+    if "ai_analysis" not in claims.enabled_features:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="license does not allow managed AI")
     if not isinstance(payload, dict) or "input" not in payload:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Responses input is required")

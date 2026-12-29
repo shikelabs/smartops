@@ -12,6 +12,7 @@ WORKDIR /app
 COPY pyproject.toml /app/pyproject.toml
 COPY aiops_common /app/aiops_common
 COPY center /app/center
+COPY scripts/manage_mfa.py /app/scripts/manage_mfa.py
 COPY scripts/migrate_database.py /app/scripts/migrate_database.py
 COPY scripts/migration_contracts.py /app/scripts/migration_contracts.py
 COPY scripts/migrate_secrets.py /app/scripts/migrate_secrets.py

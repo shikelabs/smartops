@@ -5,14 +5,15 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from fastapi import Depends, HTTPException, Request, status
-from pydantic import BaseModel
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from aiops_common.auth import hash_password, hash_session_token, new_session_token, session_expiry, verify_password
+from aiops_common.mfa import LoginRequest, MfaPolicy, verify_factor
 from center.backend.app.audit.context import set_authenticated_actor
 from center.backend.app.db.session import get_session
 from center.backend.app.models import AuthSession, User
+from center.backend.app.services.audit import record_audit
 
 
 CENTER_SESSION_COOKIE = "smartops_center_session"
@@ -35,9 +36,12 @@ _OPERATIONS_WRITE_PREFIXES = (
 )
 
 
-class LoginRequest(BaseModel):
-    username: str
-    password: str
+def _audit_mfa(session: Session, user_id: int, event: str) -> None:
+    record_audit(session, event, {"user_id": user_id}, object_type="user", object_id=str(user_id),
+                 result="failed" if event in {"mfa_rejected", "mfa_throttled"} else "success")
+
+
+MFA = MfaPolicy("center", User, AuthSession, _audit_mfa)
 
 
 @dataclass(frozen=True)
@@ -52,16 +56,18 @@ class AuthenticatedCenterUser:
 
 def authenticate(payload: LoginRequest, session: Session) -> tuple[AuthenticatedCenterUser, str]:
     _bootstrap_configured_accounts(session)
-    user = session.scalar(select(User).where(User.username == payload.username))
-    if user is None or not user.is_active or not verify_password(user.password_hash, payload.password):
+    user = session.scalar(select(User).where(User.username == payload.username).with_for_update())
+    if user is None or not user.is_active or not verify_password(user.password_hash, payload.password.get_secret_value()):
         session.rollback()
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="用户名或密码错误")
 
+    verify_factor(session, MFA, user, payload.otp.get_secret_value() if payload.otp else None)
     session.execute(delete(AuthSession).where(AuthSession.expires_at <= datetime.utcnow()))
     token = new_session_token()
     session.add(
         AuthSession(
             token_hash=hash_session_token(token),
+            mfa_revision=user.mfa_revision,
             user_id=user.id,
             expires_at=session_expiry(_session_ttl_hours()),
         )
@@ -82,7 +88,7 @@ def require_center_access(request: Request, session: Session = Depends(get_sessi
         return None
     current = _current_user(request, session)
     if current is None:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="请先登录 SmartOps 本地中心")
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="请先登录 玄雀 WardFinch 本地中心")
     if current.role == "operations_user" and not _operations_access_allowed(request.method, request.url.path):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -96,7 +102,7 @@ def require_center_access(request: Request, session: Session = Depends(get_sessi
 def current_user(request: Request, session: Session) -> AuthenticatedCenterUser:
     current = _current_user(request, session)
     if current is None:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="请先登录 SmartOps 本地中心")
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="请先登录 玄雀 WardFinch 本地中心")
     return current
 
 
@@ -125,7 +131,7 @@ def _current_user(request: Request, session: Session) -> AuthenticatedCenterUser
     if row is None:
         return None
     auth_session, user = row
-    if auth_session.expires_at <= datetime.utcnow():
+    if auth_session.expires_at <= datetime.utcnow() or auth_session.mfa_revision != user.mfa_revision:
         session.delete(auth_session)
         session.commit()
         return None

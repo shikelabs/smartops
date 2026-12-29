@@ -1,9 +1,12 @@
 #!/usr/bin/env sh
 set -eu
+umask 077
 
 ROOT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 COMPOSE_DIR="$ROOT_DIR/deploy/docker-compose"
 ENV_FILE="${SMARTOPS_MIGRATION_ENV_FILE:-$COMPOSE_DIR/.env}"
+. "$ROOT_DIR/scripts/preflight.sh"
+SMARTOPS_LANG="${SMARTOPS_LANG:-zh-CN}"
 MODE="all"
 restart_workers=1
 
@@ -36,24 +39,20 @@ compose() {
 
 backup_postgres() {
   backup_dir="${SMARTOPS_MIGRATION_BACKUP_DIR:-$ROOT_DIR/backups}"
-  timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
-  backup_file="$backup_dir/smartops-$MODE-$timestamp.dump"
-  mkdir -p "$backup_dir"
-  if ! compose exec -T postgres sh -c 'exec pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" --format=custom' > "$backup_file"; then
-    echo "PostgreSQL backup failed; refusing to run migrations." >&2
-    exit 1
-  fi
-  echo "PostgreSQL backup created: $backup_file"
+  wardfinch_pg_dump "$backup_dir" "smartops-$MODE"
 }
 
 cd "$COMPOSE_DIR"
 if [ "$MODE" = "center" ] || [ "$MODE" = "all" ]; then
-  compose stop center-worker center-scheduler center-agent-runtime center-codex-runtime center-agent-actions center-im-gateway
+  compose stop center-worker center-scheduler center-agent-runtime center-codex-runtime center-agent-actions center-im-gateway center-backend
+fi
+if [ "$MODE" = "cloud" ] || [ "$MODE" = "all" ]; then
+  compose stop cloud-backend
 fi
 if [ "$MODE" = "center" ] || [ "$MODE" = "all" ]; then
-  compose up -d postgres redis
+  compose up -d --wait postgres redis
 else
-  compose up -d postgres
+  compose up -d --wait postgres
 fi
 
 backup_postgres
@@ -67,6 +66,9 @@ if [ "$MODE" = "cloud" ] || [ "$MODE" = "all" ]; then
 fi
 
 if [ "$restart_workers" -eq 1 ] && { [ "$MODE" = "center" ] || [ "$MODE" = "all" ]; }; then
-  compose up -d center-codex-runtime center-worker center-scheduler center-agent-runtime center-agent-actions center-im-gateway
+  compose up -d center-codex-runtime center-worker center-scheduler center-agent-runtime center-agent-actions center-im-gateway center-backend
 fi
-echo "SmartOps $MODE database migration completed."
+if [ "$restart_workers" -eq 1 ] && { [ "$MODE" = "cloud" ] || [ "$MODE" = "all" ]; }; then
+  compose up -d cloud-backend
+fi
+wardfinch_message "玄雀 WardFinch $MODE 数据库迁移完成。" "WardFinch $MODE database migration completed."

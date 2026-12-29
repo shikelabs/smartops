@@ -53,6 +53,7 @@ def test_cloud_license_activation_and_heartbeat_contract() -> None:
     )
     assert heartbeat.status_code == 200
     assert heartbeat.json()["heartbeat_status"] == "active"
+    assert "diagnosis-locale-v1" in heartbeat.json()["ai_capabilities"]
 
 
 def test_center_activation_assets_and_public_approval_contract() -> None:
@@ -181,4 +182,4 @@ def test_center_collection_templates_endpoint_exposes_linux_nginx_and_caddy_defa
 
     assert response.status_code == 200
     template_ids = {item["id"] for item in response.json()["items"]}
-    assert template_ids == {"linux_basic_collect", "nginx_basic_collect", "caddy_basic_collect"}
+    assert template_ids == {"linux_basic_collect", "nginx_basic_collect", "caddy_basic_collect", "linux_file_integrity", "linux_tcp_listeners"}

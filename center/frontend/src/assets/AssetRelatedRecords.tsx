@@ -1,3 +1,4 @@
+import { translate } from '../i18n';
 import { useEffect, useMemo, useState } from 'react';
 import { Alert, Empty, Table, Tag, Typography } from 'antd';
 import { formatChinaTime } from '../time';
@@ -62,12 +63,12 @@ type Props = {
   request: ApiRequest;
 };
 
-const statusText: Record<string, string> = {
-  success: '成功', failed: '失败', partial_failure: '部分失败', queued: '排队中', running: '运行中',
-  open: '未处理', resolved: '已解决', pending: '待审批', approved: '已批准', rejected: '已拒绝', cancelled: '已取消',
-};
-const severityText: Record<string, string> = { critical: '严重', high: '高', medium: '中', low: '低' };
-const sourceText: Record<string, string> = { api: '管理后台', console: '控制台', im: '消息接入', scheduler: '定时任务', worker: '后台任务', system: '系统' };
+const statusText = (): Record<string, string> => ({
+  success: translate('successful'), failed: translate('failed'), partial_failure: translate('partiallyFailed'), queued: translate('queued'), running: translate('running'),
+  open: translate('open'), resolved: translate('resolved'), pending: translate('pendingApproval'), approved: translate('approved'), rejected: translate('rejected'), cancelled: translate('cancelled'),
+});
+const severityText = (): Record<string, string> => ({ critical: translate('critical'), high: translate('high'), medium: translate('medium'), low: translate('low') });
+const sourceText = (): Record<string, string> => ({ api: translate('administration'), console: translate('console'), im: translate('messaging'), scheduler: translate('scheduledTask'), worker: translate('backgroundTask'), system: translate('system') });
 
 function statusColor(value: string) {
   if (value === 'success' || value === 'approved' || value === 'resolved') return 'green';
@@ -86,7 +87,7 @@ function formatTime(value?: string | null) {
   return formatChinaTime(value);
 }
 
-const empty = (label: string) => <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={`暂无${label}`} />;
+const empty = () => ((label: string) => <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={translate('noYet', { v0: label })} />);
 
 export function AssetRelatedRecords({ kind, assetId, collectionJobs, collectionRuns, incidents, approvals, actionRuns, request }: Props) {
   const [operations, setOperations] = useState<OperationRow[]>([]);
@@ -121,26 +122,26 @@ export function AssetRelatedRecords({ kind, assetId, collectionJobs, collectionR
     setActivityLoading(true);
     request<{ items: OperationRow[] }>(`/api/operations?object=${encodeURIComponent(assetId)}&page_size=50`)
       .then((response) => { setOperations(response.items); setActivityError(null); })
-      .catch(() => setActivityError('资产活动记录加载失败，请稍后重试。'))
+      .catch(() => setActivityError(translate('unableToLoadAssetActivityTryAgain')))
       .finally(() => setActivityLoading(false));
   }, [assetId, kind, request]);
 
   if (kind === 'inspection') {
-    return <Table rowKey="run_id" size="small" pagination={{ pageSize: 8, hideOnSinglePage: true }} dataSource={relatedCollectionRuns} locale={{ emptyText: empty('巡检记录') }} columns={[
-      { title: '运行 ID', dataIndex: 'run_id', render: (value: string) => <Typography.Text code>{value}</Typography.Text> },
-      { title: '任务', dataIndex: 'job_id', render: (value: string) => collectionJobs.find((job) => job.job_id === value)?.name ?? value },
-      { title: '触发方式', dataIndex: 'trigger_source', render: (value: string) => value === 'schedule' ? '定时' : '手动' },
-      { title: '状态', dataIndex: 'status', render: (value: string) => <Tag color={statusColor(value)}>{statusText[value] ?? value}</Tag> },
-      { title: '开始时间', dataIndex: 'started_at', render: formatTime },
+    return <Table rowKey="run_id" size="small" pagination={{ pageSize: 8, hideOnSinglePage: true }} dataSource={relatedCollectionRuns} locale={{ emptyText: empty()(translate('inspectionHistory')) }} columns={[
+      { title: translate('runId'), dataIndex: 'run_id', render: (value: string) => <Typography.Text code>{value}</Typography.Text> },
+      { title: translate('task'), dataIndex: 'job_id', render: (value: string) => collectionJobs.find((job) => job.job_id === value)?.name ?? value },
+      { title: translate('trigger'), dataIndex: 'trigger_source', render: (value: string) => value === 'schedule' ? translate('scheduled') : translate('manual') },
+      { title: translate('status'), dataIndex: 'status', render: (value: string) => <Tag color={statusColor(value)}>{statusText()[value] ?? value}</Tag> },
+      { title: translate('started'), dataIndex: 'started_at', render: formatTime },
     ]} />;
   }
 
   if (kind === 'incident') {
-    return <Table rowKey="incident_id" size="small" pagination={{ pageSize: 8, hideOnSinglePage: true }} dataSource={relatedIncidents} locale={{ emptyText: empty('关联事件') }} columns={[
-      { title: '事件', dataIndex: 'title' },
-      { title: '级别', dataIndex: 'severity', render: (value: string) => <Tag color={severityColor(value)}>{severityText[value] ?? value}</Tag> },
-      { title: '状态', dataIndex: 'status', render: (value: string) => <Tag color={statusColor(value)}>{statusText[value] ?? value}</Tag> },
-      { title: '事件 ID', dataIndex: 'incident_id', render: (value: string) => <Typography.Text code>{value}</Typography.Text> },
+    return <Table rowKey="incident_id" size="small" pagination={{ pageSize: 8, hideOnSinglePage: true }} dataSource={relatedIncidents} locale={{ emptyText: empty()(translate('relatedIncidents')) }} columns={[
+      { title: translate('incident'), dataIndex: 'title' },
+      { title: translate('severity'), dataIndex: 'severity', render: (value: string) => <Tag color={severityColor(value)}>{severityText()[value] ?? value}</Tag> },
+      { title: translate('status'), dataIndex: 'status', render: (value: string) => <Tag color={statusColor(value)}>{statusText()[value] ?? value}</Tag> },
+      { title: translate('incidentId'), dataIndex: 'incident_id', render: (value: string) => <Typography.Text code>{value}</Typography.Text> },
     ]} />;
   }
 
@@ -149,22 +150,22 @@ export function AssetRelatedRecords({ kind, assetId, collectionJobs, collectionR
       ...approval,
       action: relatedActions.find((action) => action.approval_request_id === approval.approval_request_id),
     }));
-    return <Table rowKey="approval_request_id" size="small" pagination={{ pageSize: 8, hideOnSinglePage: true }} dataSource={rows} locale={{ emptyText: empty('审批执行记录') }} columns={[
-      { title: '执行项', render: (_, row) => row.capability_id || row.playbook_id || '-' },
-      { title: '审批状态', dataIndex: 'status', render: (value: string) => <Tag color={statusColor(value)}>{statusText[value] ?? value}</Tag> },
-      { title: '执行状态', render: (_, row) => row.action ? <Tag color={statusColor(row.action.status)}>{statusText[row.action.status] ?? row.action.status}</Tag> : '-' },
-      { title: '验证结果', render: (_, row) => row.action?.verification_result?.summary ?? '-' },
+    return <Table rowKey="approval_request_id" size="small" pagination={{ pageSize: 8, hideOnSinglePage: true }} dataSource={rows} locale={{ emptyText: empty()(translate('approvalAndExecutionHistory')) }} columns={[
+      { title: translate('action'), render: (_, row) => row.capability_id || row.playbook_id || '-' },
+      { title: translate('approvalStatus'), dataIndex: 'status', render: (value: string) => <Tag color={statusColor(value)}>{statusText()[value] ?? value}</Tag> },
+      { title: translate('executionStatus'), render: (_, row) => row.action ? <Tag color={statusColor(row.action.status)}>{statusText()[row.action.status] ?? row.action.status}</Tag> : '-' },
+      { title: translate('verificationResult'), render: (_, row) => row.action?.verification_result?.summary ?? '-' },
     ]} />;
   }
 
   return <>
     {activityError ? <Alert className="asset-activity-alert" type="warning" showIcon message={activityError} /> : null}
-    <Table rowKey="audit_id" size="small" loading={activityLoading} pagination={{ pageSize: 8, hideOnSinglePage: true }} dataSource={operations} locale={{ emptyText: empty('活动记录') }} columns={[
-      { title: '时间', dataIndex: 'created_at', render: formatTime },
-      { title: '操作者', dataIndex: 'actor_name' },
-      { title: '来源', dataIndex: 'source', render: (value: string) => sourceText[value] ?? value },
-      { title: '操作', dataIndex: 'summary' },
-      { title: '结果', dataIndex: 'result', render: (value: string) => <Tag color={statusColor(value)}>{statusText[value] ?? value}</Tag> },
+    <Table rowKey="audit_id" size="small" loading={activityLoading} pagination={{ pageSize: 8, hideOnSinglePage: true }} dataSource={operations} locale={{ emptyText: empty()(translate('activity')) }} columns={[
+      { title: translate('time'), dataIndex: 'created_at', render: formatTime },
+      { title: translate('actor'), dataIndex: 'actor_name' },
+      { title: translate('source'), dataIndex: 'source', render: (value: string) => sourceText()[value] ?? value },
+      { title: translate('actions'), dataIndex: 'summary' },
+      { title: translate('result'), dataIndex: 'result', render: (value: string) => <Tag color={statusColor(value)}>{statusText()[value] ?? value}</Tag> },
     ]} />
   </>;
 }

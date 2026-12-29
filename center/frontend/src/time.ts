@@ -10,5 +10,5 @@ export function formatChinaTime(value?: string | null) {
   if (!value) return '-';
   const date = new Date(normalizeTimestamp(value));
   if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleString('zh-CN', { hour12: false, timeZone: 'Asia/Shanghai' });
+  return date.toLocaleString(document.documentElement.lang || 'zh-CN', { hour12: false, timeZone: 'Asia/Shanghai' });
 }

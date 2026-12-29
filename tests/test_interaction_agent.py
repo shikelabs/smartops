@@ -8,6 +8,8 @@ from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import Session
 
 from aiops_common.agent_contracts import InteractionDecision
+from center.backend.app.schemas import ApprovalRequestCreate
+from center.backend.app.services.incidents import ApprovalRepository
 from center.backend.app.agents.contracts import AgentEventEnvelope, new_agent_id
 from center.backend.app.agents.interaction import (
     InteractionAgent,
@@ -42,10 +44,11 @@ class FakeInteractionModel:
 
 
 @pytest.fixture
-def session() -> Session:
+def session(install_execution_license, active_agent_stage) -> Session:
     engine = create_engine("sqlite+pysqlite:///:memory:")
     Base.metadata.create_all(engine)
     with Session(engine) as database_session:
+        install_execution_license(database_session)
         database_session.add(
             DirectIMConnection(
                 connection_id="conn_1",
@@ -236,17 +239,17 @@ def test_approve_uses_wired_executor_factory(session: Session) -> None:
             evidence={"items": []},
         )
     )
-    session.add(
-        ApprovalRequest(
-            approval_request_id="apr_exec",
-            incident_id="inc_exec",
+    session.flush()
+    ApprovalRepository(session).create(
+        "apr_exec",
+        "inc_exec",
+        ApprovalRequestCreate(
             playbook_id="nginx_reload",
             risk_level="R1",
-            status="pending",
             channel_id="conn_1",
             approval_group="ops",
             params={"asset_id": "asset_web"},
-        )
+        ),
     )
     session.commit()
     runtime_session, _ = _seed_conversation(session, message="批准 apr_exec", runtime_mode="active")
@@ -318,7 +321,7 @@ def test_request_approval_notifies_admin_bindings(session: Session) -> None:
     assert result.output_summary["intent"] == "request_approval"
     deliveries = session.scalars(select(DirectIMOutboundDelivery)).all()
     admin_delivery = next(
-        (d for d in deliveries if d.binding_id == "imb_1" and d.text.startswith("SmartOps 待审批")),
+        (d for d in deliveries if d.binding_id == "imb_1" and d.text.startswith("玄雀 WardFinch 待审批")),
         None,
     )
     assert admin_delivery is not None
@@ -337,17 +340,17 @@ def test_approve_command_uses_cas_and_active_mode(session: Session) -> None:
             evidence={"items": []},
         )
     )
-    session.add(
-        ApprovalRequest(
-            approval_request_id="apr_int",
-            incident_id="inc_int",
+    session.flush()
+    ApprovalRepository(session).create(
+        "apr_int",
+        "inc_int",
+        ApprovalRequestCreate(
             playbook_id="nginx_reload",
             risk_level="R1",
-            status="pending",
             channel_id="conn_1",
             approval_group="ops",
             params={},
-        )
+        ),
     )
     session.commit()
     runtime_session, _ = _seed_conversation(session, message="批准 apr_int", runtime_mode="active")
@@ -483,3 +486,12 @@ def test_unknown_message_falls_through_to_model(session: Session) -> None:
 
     assert len(model.calls) == 1
     assert result.output_summary["reply_text"] == "当前没有新的告警。"
+
+def test_interaction_agent_cannot_run_after_downgrade(session: Session, monkeypatch) -> None:
+    runtime_session, _ = _seed_conversation(session, message="查看当前状态")
+    task = _claimed_interaction_task(session, runtime_session)
+    monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE", "shadow")
+    model = FakeInteractionModel(InteractionDecision(action="reply", message="ok"))
+    with pytest.raises(ValueError, match="disabled"):
+        InteractionAgent(session, model_client_factory=lambda sid: model).run(task)
+    assert model.calls == []

@@ -2,7 +2,7 @@ name: smartops-commercial-v1
 target_version: commercial-v1
 package_type: online_docker_compose
 requires_online_access: true
-description: Online Docker Compose release package for SmartOps commercial v1.
+description: WardFinch online Docker Compose release with SmartOps compatibility.
 agent_runtime_service: center-agent-runtime
 agent_runtime_queue: agent-runtime
 codex_runtime_service: center-codex-runtime
@@ -15,6 +15,7 @@ include:
   - deploy/docker-compose/docker-compose.center.yaml
   - deploy/docker-compose/.env.example
   - scripts/install.sh
+  - scripts/preflight.sh
   - scripts/uninstall.sh
   - scripts/migrate.sh
   - center/frontend/nginx.conf
@@ -31,6 +32,8 @@ include:
   - deploy/release/README.md
   - deploy/release/manifest.yaml
   - deploy/release/license_public_key.pem
+  - docs/zh-CN/quick-start.md
+  - docs/en-US/quick-start.md
   - docs/deployment_guide.md
   - docs/demo_delivery_guide.md
   - docs/split_deployment_guide.md

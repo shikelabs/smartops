@@ -44,6 +44,7 @@ services:
       SMARTOPS_SESSION_TTL_HOURS: ${SMARTOPS_SESSION_TTL_HOURS:-8}
       SMARTOPS_SECURE_COOKIES: ${SMARTOPS_SECURE_COOKIES:-0}
       SMARTOPS_AUTH_DISABLED: ${SMARTOPS_AUTH_DISABLED:-0}
+      SMARTOPS_DIAGNOSIS_LOCALE: ${SMARTOPS_DIAGNOSIS_LOCALE:-}
       SMARTOPS_AGENT_RUNTIME_MODE: ${SMARTOPS_AGENT_RUNTIME_MODE:-off}
       SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE: ${SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE:-off}
       DATABASE_URL: postgresql+psycopg://smartops:smartops@postgres:5432/smartops
@@ -77,6 +78,8 @@ services:
       dockerfile: center/backend/Dockerfile
     command: ["dramatiq", "center.backend.app.worker.collection"]
     environment:
+      SMARTOPS_AGENT_RUNTIME_MODE: ${SMARTOPS_AGENT_RUNTIME_MODE:-off}
+      SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE: ${SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE:-off}
       DATABASE_URL: postgresql+psycopg://smartops:smartops@postgres:5432/smartops
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       SMARTOPS_RAW_LOG_ROOT: ${SMARTOPS_RAW_LOG_ROOT:-/var/lib/smartops/raw-logs}
@@ -110,6 +113,7 @@ services:
       SMARTOPS_AGENT_MODEL_TRANSPORT: ${SMARTOPS_AGENT_MODEL_TRANSPORT:-center_codex}
       SMARTOPS_CODEX_EXECUTION_ENABLED: ${SMARTOPS_CODEX_EXECUTION_ENABLED:-true}
       SMARTOPS_CENTER_ENCRYPTION_KEY: ${SMARTOPS_CENTER_ENCRYPTION_KEY}
+      SMARTOPS_DIAGNOSIS_LOCALE: ${SMARTOPS_DIAGNOSIS_LOCALE:-}
       SMARTOPS_AGENT_RUNTIME_MODE: ${SMARTOPS_AGENT_RUNTIME_MODE:-off}
       SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE: ${SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE:-off}
     depends_on:
@@ -170,6 +174,8 @@ services:
     restart: unless-stopped
     command: ["dramatiq", "center.backend.app.worker.actions", "--queues", "agent-actions"]
     environment:
+      SMARTOPS_AGENT_RUNTIME_MODE: ${SMARTOPS_AGENT_RUNTIME_MODE:-off}
+      SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE: ${SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE:-off}
       DATABASE_URL: postgresql+psycopg://smartops:smartops@postgres:5432/smartops
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       SMARTOPS_CENTER_ENCRYPTION_KEY: ${SMARTOPS_CENTER_ENCRYPTION_KEY}

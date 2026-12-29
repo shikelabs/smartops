@@ -1,9 +1,25 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from enum import Enum
 
 from aiops_common.rules import LogEvent
+from aiops_common.safe_text import redact_secret_material
+
+
+def evidence_time_fields(occurred_at: datetime | None, collected_at: datetime) -> dict[str, str | None]:
+    def utc_iso(value: datetime) -> str:
+        # SQLite reads stored UTC timestamps without a tzinfo.
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc).isoformat()
+
+    return {
+        "timestamp": utc_iso(occurred_at) if occurred_at is not None else None,
+        "collected_at": utc_iso(collected_at),
+        "time_confidence": "explicit_offset" if occurred_at is not None else "unknown",
+    }
 
 
 class AIDataPolicy(str, Enum):
@@ -31,23 +47,23 @@ def build_incident_context(
     policy: AIDataPolicy,
     max_raw_events: int = 50,
 ) -> tuple[dict[str, object], AIOutboundAudit]:
-    raw_events: list[dict[str, str]] = []
+    raw_events: list[dict[str, str | None]] = []
     if policy in {AIDataPolicy.CONTROLLED_RAW, AIDataPolicy.FULL_RAW_AUTHORIZED}:
         selected = events if policy == AIDataPolicy.FULL_RAW_AUTHORIZED else events[:max_raw_events]
         raw_events = [
             {
                 "asset_id": event.asset_id,
                 "source_type": event.source_type,
-                "timestamp": event.timestamp.isoformat(),
+                **evidence_time_fields(event.occurred_at, event.timestamp),
                 "severity": event.severity,
-                "message": event.message,
+                "message": redact_secret_material(event.message),
             }
             for event in selected
         ]
 
     context = {
         "incident_id": incident_id,
-        "title": title,
+        "title": redact_secret_material(title),
         "asset_ids": asset_ids,
         "data_policy": policy.value,
         "event_summary": {

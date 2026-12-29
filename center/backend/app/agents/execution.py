@@ -18,7 +18,6 @@ import hashlib
 import json
 import os
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -36,7 +35,13 @@ from center.backend.app.action.execution_capabilities import (
     verify_codex_agent_snapshot,
     verify_execution_tool_snapshot,
 )
-from center.backend.app.agents.approval import ApprovalSnapshot
+from center.backend.app.agents.approval import (
+    ApprovalSnapshot,
+    _extract_asset_ids,
+    _resolve_playbook_path,
+    _strip_secret_fields,
+)
+from center.backend.app.agents.modes import effective_session_runtime_mode
 from center.backend.app.agents.repository import (
     AgentRuntimeRepository,
     ClaimedAgentTask,
@@ -55,9 +60,11 @@ from center.backend.app.models import (
     ExecutionGrant,
     ExecutionPlanSnapshot,
     ExecutionTask,
+    Incident,
     RiskAssessment,
     User,
 )
+from center.backend.app.services.auth_log_windows import authentication_target_is_current
 from center.backend.app.services.audit import record_audit
 
 
@@ -208,10 +215,10 @@ class ExecutionAgent:
         """Agent 入口 —— 校验任务类型、会话状态和 runtime mode 后调用工具。"""
         if task.agent_type != "execution_verification":
             raise ValueError("execution verification agent received a task for another agent")
-        runtime_session = self.session.get(AgentSession, task.session_id)
+        runtime_session = self.session.get(AgentSession, task.session_id, populate_existing=True)
         if runtime_session is None:
             raise ValueError("execution verification agent session does not exist")
-        if runtime_session.runtime_mode != "active":
+        if effective_session_runtime_mode(runtime_session.runtime_mode) != "active":
             raise ValueError(
                 "execution verification agent takeover is disabled for this runtime mode"
             )
@@ -252,7 +259,23 @@ class ExecutionAgent:
         return AgentDispatchResult.completed(output_summary)
 
     def _run_granted(self, task: ClaimedAgentTask) -> AgentDispatchResult:
-        record, plan, grant, approval = self._validate_grant(task)
+        record, plan, grant, approval = self.validate_grant(task)
+        if grant.status == "consumed":
+            # Recovery may observe the action before the worker commits the
+            # Agent step. Only its current state may be read on this path.
+            action_id = f"act_{grant.grant_id.removeprefix('grant_')[:48]}"
+            action = self.session.get(ActionRun, action_id, populate_existing=True)
+            if (
+                action is None or grant.consumed_at is None or action.agent_task_id != task.task_id
+                or action.grant_id != grant.grant_id or action.session_id != task.session_id
+                or action.plan_id != plan.plan_id or action.approval_request_id != approval.approval_request_id
+            ):
+                raise ValueError("consumed grant action binding changed")
+            output = {"action_run_id": action_id, "approval_request_id": approval.approval_request_id,
+                      "status": action.status}
+            if action.status in {"queued", "running"}:
+                return AgentDispatchResult.waiting_external(output)
+            return AgentDispatchResult.completed(output)
         if self._codex_executor is not None:
             output_summary = self._codex_executor.run(task, record, plan, grant)
             if output_summary.get("status") in {"queued", "running"}:
@@ -335,62 +358,39 @@ class ExecutionAgent:
             )
         return AgentDispatchResult.completed(output_summary)
 
-    def _validate_grant(
+    def validate_grant(
         self,
         task: ClaimedAgentTask,
     ) -> tuple[ExecutionTask, ExecutionPlanSnapshot, ExecutionGrant, ApprovalRequestModel]:
         execution_task_id = str(task.input_refs.get("execution_task_id") or "")
         plan_id = str(task.input_refs.get("plan_id") or "")
         grant_id = str(task.input_refs.get("grant_id") or "")
-        record = self.session.get(ExecutionTask, execution_task_id)
-        plan = self.session.get(ExecutionPlanSnapshot, plan_id)
-        grant = self.session.get(ExecutionGrant, grant_id)
-        if record is None or plan is None or grant is None:
+        record = self.session.get(ExecutionTask, execution_task_id, populate_existing=True)
+        plan = self.session.get(ExecutionPlanSnapshot, plan_id, populate_existing=True)
+        grant = self.session.get(ExecutionGrant, grant_id, populate_existing=True)
+        if record is None or plan is None or grant is None or record.agent_session_id != task.session_id:
             raise ValueError("execution grant references are invalid")
-        expires_at = grant.expires_at
-        if expires_at.tzinfo is None:
-            expires_at = expires_at.replace(tzinfo=timezone.utc)
-        if expires_at <= datetime.now(timezone.utc):
-            grant.status = "expired"
-            self.session.commit()
-            raise ValueError("execution grant expired")
-        if grant.status != "active":
-            replay = self.session.get(ActionRun, f"act_{grant.grant_id.removeprefix('grant_')[:48]}")
-            if grant.status == "consumed" and replay is not None and replay.agent_task_id == task.task_id:
-                approval = self.session.get(ApprovalRequestModel, grant.approval_request_id)
-                if approval is None:
-                    raise ValueError("execution grant approval is missing")
-                return record, plan, grant, approval
+        if grant.status not in {"active", "consumed"}:
             raise ValueError("execution grant is not active")
-        if (
-            record.active_plan_id != plan.plan_id
-            or grant.execution_task_id != record.execution_task_id
-            or grant.plan_id != plan.plan_id
-            or grant.plan_hash != plan.plan_hash
-            or sorted(grant.asset_ids or []) != sorted(plan.asset_ids or [])
-        ):
-            raise ValueError("execution grant does not match the active plan")
-        plan_tools = sorted({str(item.get("tool_name")) for item in (plan.tool_intents or [])})
-        if is_codex_agent_tool(record.capability_id):
-            plan_tools = sorted(CODEX_EXECUTION_TOOL_NAMES)
-        elif not record.capability_id:
-            plan_tools = sorted(set(plan_tools) | {"execution.verify.v1"})
-        if sorted(grant.allowed_tools or []) != plan_tools:
-            raise ValueError("execution grant tool scope does not match the plan")
-        approval = self.session.get(ApprovalRequestModel, grant.approval_request_id)
-        if (
-            approval is None
-            or approval.status != "approved"
-            or approval.plan_id != plan.plan_id
-            or approval.plan_hash != plan.plan_hash
-        ):
-            raise ValueError("execution grant approval is invalid")
+        if grant.status == "active":
+            expires_at = grant.expires_at
+            if expires_at.tzinfo is None:
+                expires_at = expires_at.replace(tzinfo=timezone.utc)
+            if expires_at <= datetime.now(timezone.utc):
+                grant.status = "expired"
+                self.session.commit()
+                raise ValueError("execution grant expired")
+        approval = self.session.get(ApprovalRequestModel, grant.approval_request_id, populate_existing=True)
+        verify_grant_scope(record, plan, grant, approval)
+        assert approval is not None
         _verify_approval_snapshot(approval, self.session)
+        if not self.guard_client.check_persisted_feature(self.session, "playbook_execution"):
+            raise ValueError("license does not permit controlled agent execution")
         return record, plan, grant, approval
 
     def _run_execution(
         self,
-        _context: ToolExecutionContext,
+        context: ToolExecutionContext,
         request: ExecutionRequest,
         _timeout_seconds: int,
     ) -> dict[str, Any]:
@@ -399,7 +399,7 @@ class ExecutionAgent:
         1. 加载 ApprovalRequest 及其审批快照
         2. 重验快照：Playbook 文件哈希、参数哈希与审批时一致
         3. Guard 许可证能力检查
-        4. 幂等：若已有同 approval 的 ActionRun 在非终态则复用
+        4. 按审批与动作编号返回已有结果，终态不再投递
         5. 创建 ActionRun (status=queued)，持久化后返回
         """
         approval = self.session.get(ApprovalRequestModel, request.approval_request_id)
@@ -414,7 +414,7 @@ class ExecutionAgent:
         _verify_approval_snapshot(approval, self.session)
 
         # 2. Guard 许可证能力检查
-        if not self.guard_client.check_feature("active", "playbook_execution"):
+        if not self.guard_client.check_persisted_feature(self.session, "playbook_execution"):
             raise ValueError("license does not permit controlled agent execution")
 
         # 3. 幂等：检查是否已有同 action_run_id 的 ActionRun
@@ -428,7 +428,7 @@ class ExecutionAgent:
             }
 
         # 4. 创建 ActionRun 记录
-        action_run = _create_action_run(self.session, request)
+        action_run = _create_action_run(self.session, request, context)
         record_audit(
             self.session,
             "agent_execution_queued",
@@ -446,6 +446,40 @@ class ExecutionAgent:
         }
 
 
+def verify_grant_scope(
+    record: ExecutionTask,
+    plan: ExecutionPlanSnapshot,
+    grant: ExecutionGrant,
+    approval: ApprovalRequestModel | None,
+) -> None:
+    """Apply the same binding checks before queueing and before dispatch."""
+    if (
+        record.active_plan_id != plan.plan_id
+        or plan.execution_task_id != record.execution_task_id
+        or grant.execution_task_id != record.execution_task_id
+        or grant.plan_id != plan.plan_id
+        or grant.plan_hash != plan.plan_hash
+        or grant.max_privilege != plan.required_privilege
+        or sorted(grant.asset_ids or []) != sorted(plan.asset_ids or [])
+    ):
+        raise ValueError("execution grant does not match the active plan")
+    plan_tools = sorted({str(item.get("tool_name")) for item in (plan.tool_intents or [])})
+    if is_codex_agent_tool(record.capability_id):
+        plan_tools = sorted(CODEX_EXECUTION_TOOL_NAMES)
+    elif not record.capability_id:
+        plan_tools = sorted(set(plan_tools) | {"execution.verify.v1"})
+    if sorted(grant.allowed_tools or []) != plan_tools:
+        raise ValueError("execution grant tool scope does not match the plan")
+    if (
+        approval is None
+        or approval.approval_request_id != grant.approval_request_id
+        or approval.status != "approved"
+        or approval.plan_id != plan.plan_id
+        or approval.plan_hash != plan.plan_hash
+    ):
+        raise ValueError("execution grant approval is invalid")
+
+
 def grant_risk(session: Session, grant: ExecutionGrant) -> Literal["R0", "R1", "R2", "R3"]:
     assessment = session.get(RiskAssessment, grant.risk_assessment_id)
     if assessment is None or assessment.effective_risk not in {"R0", "R1", "R2", "R3"}:
@@ -458,6 +492,32 @@ def grant_risk(session: Session, grant: ExecutionGrant) -> Literal["R0", "R1", "
 # ---------------------------------------------------------------------------
 
 
+def _bound_execution_plan(
+    approval: ApprovalRequestModel,
+    session: Session,
+    snapshot: ExecutionToolApprovalSnapshot | CodexAgentApprovalSnapshot,
+) -> ExecutionPlanSnapshot:
+    plan = session.get(ExecutionPlanSnapshot, snapshot.plan_id, populate_existing=True)
+    if (
+        plan is None
+        or approval.plan_id != plan.plan_id
+        or approval.plan_hash != plan.plan_hash
+        or approval.incident_id != plan.execution_task_id
+        or snapshot.execution_task_id != plan.execution_task_id
+        or snapshot.asset_ids != plan.asset_ids
+        or snapshot.risk_level != approval.risk_level
+        or approval.playbook_id
+        or _extract_asset_ids(approval.params or {}) != plan.asset_ids
+    ):
+        raise ValueError("approval does not match execution plan")
+    if isinstance(snapshot, CodexAgentApprovalSnapshot):
+        if not is_codex_agent_tool(approval.capability_id) or set(approval.params) != {"asset_id"}:
+            raise ValueError("approval does not match delegated tool")
+    elif snapshot.tool_name != approval.capability_id:
+        raise ValueError("approval does not match execution tool")
+    return plan
+
+
 def _verify_approval_snapshot(
     approval: ApprovalRequestModel,
     session: Session,
@@ -465,25 +525,31 @@ def _verify_approval_snapshot(
     """重验审批快照：对比当前 Playbook 文件哈希和参数哈希。
 
     检测审批后到执行前之间 Playbook 内容是否被替换、参数是否被修改。
-    若快照不存在（旧审批记录），跳过重验并记录审计。
+    旧审批只能查阅，缺少快照时必须重新审批。
     """
     snapshot_raw = approval.action_snapshot
     if not isinstance(snapshot_raw, dict) or not snapshot_raw:
-        # 旧审批记录没有快照，记录审计但放行（向后兼容）
         record_audit(
             session,
             "agent_execution_snapshot_missing",
             {"approval_request_id": approval.approval_request_id},
             source="agent",
-            result="warning",
+            result="failed",
         )
-        return
+        raise ValueError("approval snapshot missing")
 
+    if "license_scope" in snapshot_raw:
+        snapshot_raw = dict(snapshot_raw)
+        original = snapshot_raw.pop("license_scope")
+        if not original or original != GuardClient().authorization_scope(session, "playbook_execution"):
+            raise ValueError("approval license scope changed")
+
+    assert_no_secret_material(approval.params, path="approval.params")
+    if len({"asset_id", "target_asset_id", "asset_ids"} & (approval.params or {}).keys()) > 1:
+        raise ValueError("ambiguous approval target")
     if snapshot_raw.get("schema_version") == "codex_agent_v1":
         snapshot = CodexAgentApprovalSnapshot.model_validate(snapshot_raw)
-        plan = session.get(ExecutionPlanSnapshot, snapshot.plan_id)
-        if plan is None or approval.plan_id != plan.plan_id:
-            raise ValueError("approval execution plan is missing")
+        plan = _bound_execution_plan(approval, session, snapshot)
         verify_codex_agent_snapshot(
             snapshot,
             plan_id=plan.plan_id,
@@ -504,9 +570,7 @@ def _verify_approval_snapshot(
 
     if snapshot_raw.get("schema_version") == "execution_tool_v1":
         snapshot = ExecutionToolApprovalSnapshot.model_validate(snapshot_raw)
-        plan = session.get(ExecutionPlanSnapshot, snapshot.plan_id)
-        if plan is None or approval.plan_id != plan.plan_id:
-            raise ValueError("approval execution plan is missing")
+        plan = _bound_execution_plan(approval, session, snapshot)
         params = {
             str(key): value
             for key, value in (approval.params or {}).items()
@@ -531,47 +595,75 @@ def _verify_approval_snapshot(
 
     snapshot = ApprovalSnapshot.model_validate(snapshot_raw)
 
-    # 重验 Playbook 文件哈希
-    if snapshot.playbook_sha256:
-        try:
-            playbook_path = _resolve_playbook_path(snapshot.playbook_id)
-            current_playbook_sha256 = _sha256_hex(playbook_path.read_bytes())
-        except FileNotFoundError:
-            record_audit(
-                session,
-                "agent_execution_snapshot_playbook_missing",
-                {"approval_request_id": approval.approval_request_id, "playbook_id": snapshot.playbook_id},
-                source="agent",
-                result="failed",
-            )
-            raise ValueError(
-                f"playbook file missing at execution time: {snapshot.playbook_id}"
-            )
-        if current_playbook_sha256 != snapshot.playbook_sha256:
-            record_audit(
-                session,
-                "agent_execution_snapshot_mismatch",
-                {
-                    "approval_request_id": approval.approval_request_id,
-                    "playbook_id": snapshot.playbook_id,
-                    "approved_sha256": snapshot.playbook_sha256,
-                    "current_sha256": current_playbook_sha256,
-                },
-                source="agent",
-                result="failed",
-            )
-            raise ValueError(
-                f"playbook content changed since approval: {snapshot.playbook_id}"
-                f" (approved={snapshot.playbook_sha256[:12]}"
-                f" current={current_playbook_sha256[:12]})"
-            )
+    if not snapshot.playbook_sha256:
+        raise ValueError("approval playbook digest missing")
+    try:
+        playbook_path = _resolve_playbook_path(snapshot.playbook_id)
+        current_playbook_sha256 = _sha256_hex(playbook_path.read_bytes())
+    except FileNotFoundError:
+        record_audit(
+            session,
+            "agent_execution_snapshot_playbook_missing",
+            {"approval_request_id": approval.approval_request_id, "playbook_id": snapshot.playbook_id},
+            source="agent",
+            result="failed",
+        )
+        raise ValueError(
+            f"playbook file missing at execution time: {snapshot.playbook_id}"
+        )
+    if current_playbook_sha256 != snapshot.playbook_sha256:
+        record_audit(
+            session,
+            "agent_execution_snapshot_mismatch",
+            {
+                "approval_request_id": approval.approval_request_id,
+                "playbook_id": snapshot.playbook_id,
+                "approved_sha256": snapshot.playbook_sha256,
+                "current_sha256": current_playbook_sha256,
+            },
+            source="agent",
+            result="failed",
+        )
+        raise ValueError(
+            f"playbook content changed since approval: {snapshot.playbook_id}"
+            f" (approved={snapshot.playbook_sha256[:12]}"
+            f" current={current_playbook_sha256[:12]})"
+        )
+
+    if (
+        snapshot.playbook_id != approval.playbook_id
+        or approval.capability_id
+        or snapshot.incident_id != approval.incident_id
+        or snapshot.risk_level != ("R1" if approval.plan_id and approval.risk_level == "R0" else approval.risk_level)
+        or snapshot.asset_ids != _extract_asset_ids(approval.params or {})
+    ):
+        raise ValueError("approval snapshot does not match action")
+    if approval.plan_id:
+        plan = session.get(ExecutionPlanSnapshot, approval.plan_id, populate_existing=True)
+        if (plan is None or plan.plan_hash != approval.plan_hash
+                or plan.execution_task_id != approval.incident_id or plan.asset_ids != snapshot.asset_ids):
+            raise ValueError("approval execution plan is missing")
+        revision = plan.evidence_revision or 1
+    else:
+        incident = session.get(Incident, approval.incident_id, populate_existing=True)
+        if incident is None:
+            raise ValueError("approval incident is missing")
+        if incident.status != "open":
+            raise ValueError("approval incident is no longer open")
+        if not authentication_target_is_current(session, incident):
+            raise ValueError("approval authentication target changed")
+        if incident.asset_ids and (len(snapshot.asset_ids) != 1 or snapshot.asset_ids[0] not in incident.asset_ids):
+            raise ValueError("approval target no longer belongs to incident")
+        revision = incident.evidence_revision
+    if snapshot.evidence_revision != revision:
+        raise ValueError("approval evidence changed")
 
     # 重验参数哈希
     current_params = _strip_secret_fields(approval.params or {})
     current_params_sha256 = _sha256_hex(
         json.dumps(current_params, sort_keys=True, ensure_ascii=False).encode()
     )
-    if current_params_sha256 != snapshot.params_sha256:
+    if current_params_sha256 != snapshot.params_sha256 or current_params != snapshot.validated_params:
         record_audit(
             session,
             "agent_execution_params_mismatch",
@@ -606,34 +698,27 @@ def _find_existing_action_run(
     session: Session,
     request: ExecutionRequest,
 ) -> ActionRun | None:
-    """查找同一审批是否已有非终态的 ActionRun，实现幂等。
-
-    若已有 queued 或 running 的 ActionRun，复用而非重复创建。
-    若已有 success/failed/uncertain/cancelled 的 ActionRun，返回 None 允许重新创建。
-    """
-    from sqlalchemy import select
-
-    existing = session.scalar(
-        select(ActionRun).where(
-            ActionRun.action_run_id == request.action_run_id,
-        )
-    )
+    """只复用绑定到同一审批的动作。终态动作保留原结果。"""
+    existing = session.get(ActionRun, request.action_run_id, populate_existing=True)
     if existing is None:
         return None
-    # 非终态可复用，终态返回 None 允许新建
-    if existing.status in ("queued", "running"):
-        return existing
-    return None
+    if existing.approval_request_id != request.approval_request_id:
+        raise ValueError("action run belongs to a different approval")
+    # A replay of a terminal run must never start another write.
+    return existing
 
 
 def _create_action_run(
     session: Session,
     request: ExecutionRequest,
+    context: ToolExecutionContext,
 ) -> ActionRun:
     """创建新的 ActionRun 记录，状态为 queued。"""
     action_run = ActionRun(
         action_run_id=request.action_run_id,
         approval_request_id=request.approval_request_id,
+        session_id=context.session_id,
+        agent_task_id=context.task_id,
         status="queued",
     )
     session.add(action_run)
@@ -674,32 +759,9 @@ def _enqueue_action_task(
         )
 
 
-def _resolve_playbook_path(playbook_id: str) -> Path:
-    """查找 Playbook 文件路径。"""
-    root = Path(__file__).resolve().parents[4] / "playbooks"
-    for path in root.glob("**/*.yaml"):
-        raw_text = path.read_text()
-        if (
-            f"id: {playbook_id}" in raw_text
-            or f'id: "{playbook_id}"' in raw_text
-            or f"id: '{playbook_id}'" in raw_text
-        ):
-            return path
-    raise FileNotFoundError(f"playbook not found: {playbook_id}")
-
-
 def _sha256_hex(data: bytes) -> str:
     """计算字节数据的 SHA256 十六进制摘要。"""
     return hashlib.sha256(data).hexdigest()
-
-
-def _strip_secret_fields(params: dict[str, Any]) -> dict[str, Any]:
-    """移除参数中可能包含凭据的字段。"""
-    secret_keys = {
-        "password", "passwd", "private_key", "token",
-        "secret", "api_key", "credential",
-    }
-    return {k: v for k, v in params.items() if k.lower() not in secret_keys}
 
 
 # ---------------------------------------------------------------------------
@@ -715,8 +777,7 @@ def finalize_execution_task(
 ) -> bool:
     """actions worker 执行完成后回调，终结 waiting_external 的 agent task。
 
-    通过 ActionRun 的 approval_request_id 反查 ApprovalRequest.agent_task_id，
-    然后调用 finalize_external_task 完成 agent task 生命周期。
+    用 ActionRun 绑定的执行任务完成回执。历史记录保留审批任务回查路径。
     """
     action_run = session.get(ActionRun, action_run_id)
     if action_run is None:

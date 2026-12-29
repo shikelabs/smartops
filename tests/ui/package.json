@@ -1,0 +1,10 @@
+{
+  "name": "wardfinch-console-tests",
+  "private": true,
+  "scripts": {
+    "test": "node wardfinch.cjs"
+  },
+  "devDependencies": {
+    "playwright-core": "1.51.1"
+  }
+}

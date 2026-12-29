@@ -667,7 +667,7 @@ def test_scheduler_recovers_stale_running_collection_run_with_new_lease() -> Non
         assert audit.payload == {"job_id": "job_stale_running", "run_id": "run_stale_running"}
 
 
-def test_scheduler_routes_due_job_through_observation_agent_when_runtime_enabled() -> None:
+def test_scheduler_routes_due_job_through_observation_agent_when_runtime_enabled(active_agent_stage) -> None:
     engine, session_factory = create_sqlite_memory_session_factory()
     initialize_database(engine)
     now = datetime(2026, 7, 15, 1, 0, tzinfo=timezone.utc)

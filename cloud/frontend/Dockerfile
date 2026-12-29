@@ -1,6 +1,7 @@
 FROM node:20-alpine AS build
 
 WORKDIR /app
+COPY frontend_shared frontend_shared
 COPY cloud/frontend/package.json cloud/frontend/package.json
 COPY cloud/frontend/pnpm-lock.yaml cloud/frontend/pnpm-lock.yaml
 COPY cloud/frontend/pnpm-workspace.yaml cloud/frontend/pnpm-workspace.yaml

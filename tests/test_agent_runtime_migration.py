@@ -33,12 +33,14 @@ def test_agent_runtime_migration_creates_tables_indexes_and_foreign_keys(tmp_pat
     engine = create_engine(database_url)
     inspector = inspect(engine)
     assert RUNTIME_TABLES.issubset(inspector.get_table_names())
+    assert inspector.get_pk_constraint("auth_log_checkpoints")["constrained_columns"] == ["run_id", "asset_id"]
+    assert inspector.get_foreign_keys("auth_log_checkpoints")[0]["options"]["ondelete"] == "CASCADE"
 
     scripts = ScriptDirectory.from_config(config)
     foundation_revision = scripts.get_revision("f2b7c3a9d104")
     assert foundation_revision is not None
     assert foundation_revision.down_revision == "d6f4b2a9c803"
-    assert scripts.get_current_head() == "b8e2d4f6a901"
+    assert scripts.get_current_head() == "f30ec254d80a"
 
     task_indexes = {index["name"] for index in inspector.get_indexes("agent_tasks")}
     assert "ix_agent_tasks_dispatch" in task_indexes

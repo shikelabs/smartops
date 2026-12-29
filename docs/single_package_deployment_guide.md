@@ -1,6 +1,8 @@
-# SmartOps 单文件安装包部署指南
+# 玄雀 WardFinch 单文件安装包部署指南
 
-SmartOps 最终使用两个互相独立的 Linux amd64 安装包：
+[首次安装与巡检](zh-CN/quick-start.md) · [English quick start](en-US/quick-start.md)
+
+玄雀使用两个独立的 Linux amd64 安装包，保留 SmartOps 部署标识以兼容已有环境。
 
 ```text
 smartops-cloud-linux-amd64-<version>.run
@@ -22,16 +24,23 @@ smartops-center-linux-amd64-<version>.run
 
 ## 2. 校验安装包
 
-收到安装包后先运行内层文件哈希和发布签名校验：
+先从独立可信发布渠道取得整包 SHA-256。使用 Cloud「发布包」时粘贴校验值，生成的命令会在运行前自动比对。手动安装时先执行 `sha256sum 文件名.run` 并核对完整结果。运行包内 `verify` 校验文件哈希和签名，随后使用 `check` 预检环境。两个安装包解压后的 `docs/zh-CN/quick-start.md` 和 `docs/en-US/quick-start.md` 均可离线阅读。
 
 ```bash
 chmod +x smartops-cloud-linux-amd64-<version>.run
 chmod +x smartops-center-linux-amd64-<version>.run
-./smartops-cloud-linux-amd64-<version>.run verify
-./smartops-center-linux-amd64-<version>.run verify
+./smartops-cloud-linux-amd64-<version>.run verify --require-signed
+./smartops-center-linux-amd64-<version>.run verify --require-signed
 ```
 
 任何校验失败都不得继续安装。`verify` 不需要 root 权限，也不会加载镜像或修改系统。
+
+```bash
+./smartops-center-linux-amd64-<version>.run check --lang zh-CN
+./smartops-cloud-linux-amd64-<version>.run check --lang en-US
+```
+
+预检不会写入服务配置或启动容器。可指定 `--config` 检查自定义模板。已安装时使用现有配置。预检成功后仍需通过 `health` 检查实际启动结果。
 
 ## 3. 安装云授权后台
 
@@ -55,7 +64,22 @@ sudo ./smartops-cloud-linux-amd64-<version>.run health
 
 ## 4. 安装客户本地中心
 
-先提取配置模板：
+首次安装可从云授权后台「发布包」复制命令。确认发布方和整包校验值后，指定实际地址，按下面流程安装。许可证在登录后激活。
+
+```sh
+bundle=./smartops-center-linux-amd64-1.2.3.run
+cloud_url=https://cloud.example.org
+"$bundle" verify --require-signed
+"$bundle" check --cloud-url "$cloud_url"
+sudo "$bundle" install --cloud-url "$cloud_url"
+sudo "$bundle" health
+```
+
+如有 HTTPS 反向代理，在 `check` 和 `install` 同时传入 `--public-url`。这两个地址只允许 HTTPS 主机及可选端口。已有配置不允许使用快捷参数重新安装。
+
+### 需要自定义端口或其他参数时
+
+选择以下配置文件方式即可，无需重复执行上面的安装步骤。
 
 ```bash
 ./smartops-center-linux-amd64-<version>.run extract --target /tmp/smartops-center
@@ -63,11 +87,11 @@ cp /tmp/smartops-center/smartops-center-<version>/bundle.env /root/smartops-cent
 chmod 600 /root/smartops-center.env
 ```
 
-至少填写：
+填写实际地址，授权码可以留空，登录后再激活。
 
 ```text
 SMARTOPS_CLOUD_URL=https://公司云授权API地址
-SMARTOPS_LICENSE_KEY=云授权后台生成的许可证Key
+SMARTOPS_LICENSE_KEY=
 SMARTOPS_PUBLIC_BASE_URL=http://客户服务器IP:3000
 ```
 
@@ -102,7 +126,9 @@ sudo ./smartops-cloud-linux-amd64-<version>.run rollback
 sudo ./smartops-center-linux-amd64-<version>.run rollback
 ```
 
-`rollback` 只切回上一应用版本，不自动降级数据库。如果上一版本与当前数据库不兼容，应停止服务并按发布说明恢复升级前备份。
+本地中心和云授权后台可分别使用 `mfa-enable`、`mfa-rotate`、`mfa-disable`。在部署机私密交互终端执行，详见[绑定与恢复](zh-CN/quick-start.md#为账号启用双重验证)。
+
+使用当前版本的安装包运行 `rollback`，只切回上一应用版本，保留当前数据库。目标的 `platform` 必须一致，并且须声明 `authorization_contract: wardfinch-v1`，确保旧版登录与审批流程不会跳过验证。如果上一版本与当前数据库不兼容，应停止服务并按发布说明恢复升级前备份。
 
 ## 7. 卸载
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
+import pytest
 from sqlalchemy import select
 
 from aiops_common.agent_contracts import ExecutionTaskPlan
@@ -22,6 +23,9 @@ from center.backend.app.models import (
 )
 from center.backend.app.services.execution_tasks import ExecutionTaskService
 from center.backend.app.schemas import ExecutionTaskCreate
+
+
+pytestmark = pytest.mark.usefixtures("active_agent_stage")
 
 
 class _Planner:

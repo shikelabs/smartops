@@ -1,25 +1,35 @@
 from __future__ import annotations
 
 import os
+import secrets
 from dataclasses import dataclass
 from datetime import datetime
 
 from fastapi import Depends, HTTPException, Request, status
-from pydantic import BaseModel
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from aiops_common.auth import hash_password, hash_session_token, new_session_token, session_expiry, verify_password
+from aiops_common.mfa import LoginRequest, MfaPolicy, verify_factor
 from cloud.backend.app.db.session import get_session
-from cloud.backend.app.models import CloudAdminUser, CloudAuthSession
+from cloud.backend.app.models import CloudAdminUser, CloudAuditLog, CloudAuthSession
 
 
 CLOUD_SESSION_COOKIE = "smartops_cloud_session"
 
 
-class LoginRequest(BaseModel):
-    username: str
-    password: str
+def _audit_mfa(session: Session, user_id: int, event: str) -> None:
+    session.add(CloudAuditLog(event_type=event, payload={"user_id": user_id}))
+
+
+def _configured_login(username: str, password: str) -> bool:
+    expected = os.getenv("SMARTOPS_CLOUD_ADMIN_PASSWORD", "")
+    return bool(expected) and username == os.getenv("SMARTOPS_CLOUD_ADMIN_USERNAME", "cloud-admin") and secrets.compare_digest(
+        password.encode(), expected.encode()
+    )
+
+
+MFA = MfaPolicy("cloud", CloudAdminUser, CloudAuthSession, _audit_mfa, _configured_login)
 
 
 @dataclass(frozen=True)
@@ -32,19 +42,21 @@ class AuthenticatedCloudUser:
 
 
 def authenticate(payload: LoginRequest, session: Session) -> tuple[AuthenticatedCloudUser, str]:
-    configured_username = os.getenv("SMARTOPS_CLOUD_ADMIN_USERNAME", "cloud-admin")
-    configured_password = os.getenv("SMARTOPS_CLOUD_ADMIN_PASSWORD", "")
-    if payload.username != configured_username or not configured_password or payload.password != configured_password:
+    configured_username = payload.username
+    configured_password = payload.password.get_secret_value()
+    if not _configured_login(configured_username, configured_password):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="用户名或密码错误")
 
-    user = session.scalar(select(CloudAdminUser).where(CloudAdminUser.username == configured_username))
+    user = session.scalar(select(CloudAdminUser).where(CloudAdminUser.username == configured_username).with_for_update())
     if user is None:
         user = CloudAdminUser(username=configured_username, password_hash=hash_password(configured_password))
         session.add(user)
         session.flush()
     else:
+        verify_factor(session, MFA, user, payload.otp.get_secret_value() if payload.otp else None)
         if not verify_password(user.password_hash, configured_password):
             user.password_hash = hash_password(configured_password)
+            session.execute(delete(CloudAuthSession).where(CloudAuthSession.user_id == user.id))
         user.is_active = True
 
     session.execute(delete(CloudAuthSession).where(CloudAuthSession.expires_at <= datetime.utcnow()))
@@ -52,6 +64,7 @@ def authenticate(payload: LoginRequest, session: Session) -> tuple[Authenticated
     session.add(
         CloudAuthSession(
             token_hash=hash_session_token(token),
+            mfa_revision=user.mfa_revision,
             user_id=user.id,
             expires_at=session_expiry(_session_ttl_hours()),
         )
@@ -72,7 +85,7 @@ def require_cloud_access(request: Request, session: Session = Depends(get_sessio
         return None
     current = _current_user(request, session)
     if current is None:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="请先登录 SmartOps 云授权后台")
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="请先登录 玄雀 WardFinch 云授权后台")
     request.state.current_user = current
     return current
 
@@ -80,7 +93,7 @@ def require_cloud_access(request: Request, session: Session = Depends(get_sessio
 def current_user(request: Request, session: Session) -> AuthenticatedCloudUser:
     current = _current_user(request, session)
     if current is None:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="请先登录 SmartOps 云授权后台")
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="请先登录 玄雀 WardFinch 云授权后台")
     return current
 
 
@@ -96,7 +109,7 @@ def _current_user(request: Request, session: Session) -> AuthenticatedCloudUser 
     if row is None:
         return None
     auth_session, user = row
-    if auth_session.expires_at <= datetime.utcnow():
+    if auth_session.expires_at <= datetime.utcnow() or auth_session.mfa_revision != user.mfa_revision:
         session.delete(auth_session)
         session.commit()
         return None

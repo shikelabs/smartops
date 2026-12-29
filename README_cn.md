@@ -1,22 +1,22 @@
-# SmartOps
+# 玄雀 WardFinch
 
-[English](README.md) · **简体中文**
+[English](README.md) · **简体中文** · [V2.0 实施计划](docs/zh-CN/implementation-plan.md)
 
-**你的 AI 运维管家。** SmartOps 按计划巡检 Linux 主机、Nginx 和 Caddy，将相关异常归并为事件，在管家简报中优先展示需要你判断和处理的问题。适用于系统集成商和中小企业运维团队。
+**面向中小企业和系统集成商的 AI 运维与安全管家。** 玄雀按计划巡检 Linux 主机、Nginx 和 Caddy。管家简报会告诉你哪些巡检已经完成、哪些资产缺少证据、哪些风险需要你处理。
 
-[安装本地中心](docs/single_package_deployment_guide.md) · [Agent 架构设计](docs/agent_architecture.md) · [产品路线图](#产品路线图)
+[离线界面预览](docs/wardfinch-preview.html#zh-CN/brief) · [快速上手](docs/zh-CN/quick-start.md) · [架构与产品设计评审](docs/zh-CN/design-review.md) · [品牌标志](docs/brand/preview.html) · [产品路线图](#产品路线图)
 
-![SmartOps 管家简报显示两台入口网关出现 Nginx 上游超时，并列出最近的自动巡检结果](docs/images/center-brief.jpg)
+![玄雀管家简报分开展示运维状态和身份安全](docs/images/wardfinch-brief-zh-CN.png)
 
-*两张截图均来自当前版本的本地中心。资产、事件和 AI 分析使用演示数据。两个管理后台均使用简体中文。*
+*截图来自 `wardfinch` 开发分支，使用模拟数据。本地中心和云授权后台可切换简体中文和英文。已有 SmartOps 服务名、安装路径、授权绑定和 `SMARTOPS_*` 配置保持兼容。*
 
 ## 从风险提示到处置决策
 
-图中的三个巡检计划都采集成功了，为什么首页仍然提示高风险？因为**采集成功只说明拿到了检查结果**。这次结果显示，两台入口网关在同一时段出现了 Nginx 上游超时。
+示例中有一项巡检未完成，三台资产有近期认证记录。从**查看安全覆盖**进入**安全中心**，按主机筛选并选择**打开调查**，即可查看风险依据。也可以从**事件与调查**查看同一详情。
 
-点击**查看事件中心**，找到对应事件并选择**查看详情**。示例中的 AI 分析建议先核对应用响应时间和最近的发布记录。此时没有需要执行的服务器变更，值班人员可以先排查原因。
+![登录调查详情显示证据时间线、缺失的时间信息和同一来源涉及的授权资产数](docs/images/wardfinch-review-zh-CN.png)
 
-![同一 Nginx 上游超时事件的详情，展示关联资产、可能原因和处理建议](docs/images/center-incident.jpg)
+在 `diagnosis` 或 `active` 阶段，本地规则可以关联同一账号、同一来源的 SSH 认证失败和成功登录，以及之后的管理员组变更。只有采集前 30 分钟内时间可信的记录才能用于判断先后。同一主机上的调查可跨同一任务的成功批次延续。关联主机数只统计首次失败批次中仍在授权范围内的资产。现有证据不足以确认入侵，应先核实账号归属及变更记录。
 
 如果确认需要变更，运维人员可以针对受支持的 Playbook 发起审批，由系统管理员在控制台作出决定。执行后可查看验证结果和审计记录。如果远端执行结果不确定，系统不会自动重试写操作，需先核实远端状态。
 
@@ -28,15 +28,17 @@
 | Nginx | HTTP 5xx 响应、上游超时、服务未运行、配置校验失败 | 4 |
 | Caddy | HTTP 5xx 响应、上游异常、TLS 证书异常、服务未运行、配置校验失败 | 5 |
 
-现有[采集模板](center/backend/app/collector/templates.py)为 [11 条内置规则](aiops_common/rules.py)提供数据。Linux 支持传统文本日志和 journald。数据库、容器、网络设备和云账号等也可以登记到资产目录，自动巡检需要相应的适配器。
+现有[采集模板](center/backend/app/collector/templates.py)为 [11 条内置规则](aiops_common/rules.py)提供数据。在「安全中心 → 检测规则」查看版本、证据来源和定时计划范围。Linux 支持传统文本日志和 journald。数据库、容器、网络设备和云账号等也可以登记到资产目录，自动巡检需要相应的适配器。
 
+- **主机基线。** 可单独启用 Linux 文件巡检。管理员核对首次结果后，后续巡检会标出关键文件变化。简报可直达复核页。恢复上一版仅更新比对标准。
+- **网络监听。** 单独启用 Linux TCP 监听巡检，对比同一任务最近两次的分类数量。全地址监听增加时核对服务变更和防火墙策略。地址和端口清单留在主机上。
 - **定时巡检。** 将资产加入已启用的定时计划。简报按计划统计最近一次自动运行的结果，手动运行不会覆盖它。日志源不可用、计划逾期和采集不完整都会提示。
-- **主动汇报。** 配置消息通道或 SMTP 通知策略后，可以接收事件提醒。本地中心还提供操作历史和中文周报。
+- **主动汇报。** 分别为 IM 渠道和 SMTP 事件设置中文或英文，重试沿用原语言。本地中心支持用中文或英文查看周报，也可导出双语 HTML。
 - **AI 诊断。** 本地规则无需调用模型即可发现异常。启用托管 AI 后，简报只展示与当前证据版本匹配的最终分析。
 
 ## 架构与数据边界
 
-客户在自己的 Linux 环境部署 [SmartOps 本地中心](deploy/docker-compose/docker-compose.center.yaml)，服务方运行 [SmartOps 云授权后台](deploy/docker-compose/docker-compose.cloud.yaml)，管理许可证、安装实例心跳、额度和模型路由。
+客户在自己的 Linux 环境部署 [玄雀本地中心](deploy/docker-compose/docker-compose.center.yaml)，服务方运行 [玄雀云授权后台](deploy/docker-compose/docker-compose.cloud.yaml)，管理许可证、安装实例心跳、额度和模型路由。
 
 ```mermaid
 flowchart TB
@@ -61,14 +63,14 @@ flowchart TB
 - **受控执行。** 系统使用签名的 R1 Playbook 和独立动作队列。执行中心按版本化风险策略评估请求。变更获批后，Agent 只能通过 MCP 调用本次获准的注册工具。模型没有直接访问服务器 Shell 的权限。Rust Guard 负责许可证、能力、额度和签名校验。
 - **七个 Agent。** 总控、观测、检测、诊断、审批、执行验证和交互各有分工。总控使用确定性状态机安排任务，交互 Agent 处理已绑定的单聊消息。
 
-首次安装时 Agent 接管模式为 `off`。实际阶段取 `SMARTOPS_AGENT_RUNTIME_MODE` 和 `SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE` 中较低的一项，按 `off → shadow → diagnosis → active` 逐级验收。诊断和交互 Agent 要求阶段达到 `diagnosis` 或 `active`，且许可证授予 `ai_analysis`。审批和执行验证 Agent 仅在 `active` 模式下接管。
+首次安装时 Agent 接管模式为 `off`。实际阶段取 `SMARTOPS_AGENT_RUNTIME_MODE` 和 `SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE` 中较低的一项，按 `off → shadow → diagnosis → active` 逐级验收。诊断和交互 Agent 要求阶段达到 `diagnosis` 或 `active`，且许可证授予 `ai_analysis`。审批和执行验证 Agent 仅在 `active` 模式下接管。管理员可在「系统设置 → 运行配置 → 多 Agent 运行状态」核对阶段和角色。
 
 ## 安装与首次巡检
 
 1. **选择安装包。** 客户使用 `smartops-center-linux-amd64-<version>.run`，服务方在独立主机上使用 `smartops-cloud-linux-amd64-<version>.run`。运行环境需要 Linux amd64、Docker Engine 24 或更高版本和 Docker Compose v2。
-2. **先校验，再安装。** 按[单文件安装包部署指南](docs/single_package_deployment_guide.md)校验签名、填写配置、安装并检查健康状态。将 `SMARTOPS_CLOUD_URL` 指向专用网络上的云端 API 地址。两端后端 API、PostgreSQL 和 Redis 均不应直接暴露到公网。详见[分离部署说明](docs/split_deployment_guide.md)。
-3. **接入第一台资产。** 从**管家简报**进入**控制台**，激活许可证并确认心跳。添加受支持的资产，绑定 SSH 凭据并测试连接。
-4. **确认自动采集。** 在**巡检任务**中创建并启用定时计划。等待首次调度完成，在**巡检记录**中核对结果，再回到管家简报确认覆盖数量。需要在后台以外接收提醒时，配置通知渠道。
+2. **先校验，再安装。** 在云授权后台「发布包」生成首次安装命令。先核对整包校验值，运行 `verify --require-signed` 和 `check --cloud-url`，随后按[单文件安装包部署指南](docs/single_package_deployment_guide.md)校验签名、填写配置、安装并检查健康状态。将 `SMARTOPS_CLOUD_URL` 指向专用网络上的云端 API 地址。两端后端 API、PostgreSQL 和 Redis 均不应直接暴露到公网。详见[分离部署说明](docs/split_deployment_guide.md)。
+3. **接入第一台资产。** 按[管家简报引导](docs/zh-CN/quick-start.md)确认许可，接入一台授权的 Linux 主机并测试只读连接。
+4. **确认自动采集。** 在**自动巡检**中创建并启用定时计划。运行一次，查看**安全中心**的认证证据。首次定时调度后核对**管家简报**的自动巡检状态。需要在后台以外接收提醒时，配置通知渠道。
 
 完整验收步骤及旧版在线包的兼容部署方式见[部署指南](docs/deployment_guide.md)。已有环境请参考[升级指南](docs/upgrade_guide.md)。
 
@@ -77,12 +79,15 @@ flowchart TB
 | 阶段 | 能力范围 |
 | --- | --- |
 | 已实现 | 管家简报、定时采集、统一检测 Agent、按许可提供的 AI 诊断、人工审批、受控执行、结果验证和报告。 |
-| 设计提案 | 在现有检测 Agent 下划分九个专项。首批拟验证身份安全、网络安全和容器安全，其余方向为主机安全、补丁管理、数据库、Web 服务、性能分析和日志分析。 |
-| 后续规划 | 关联多台主机的风险发现，评估变更对业务依赖的影响，整改后复核相关服务。 |
+| 分支预览 | 安装命令生成、预检、首次巡检引导、Linux 身份安全覆盖与文件基线、跨批次登录调查、证据时间线、双语通知和周报。 |
+| 设计提案 | 在现有检测 Agent 下划分九个专项。首批拟验证身份和主机安全，再接入网络和日志分析。后续覆盖容器、补丁管理、数据库、Web 服务和性能分析。 |
+| 后续规划 | 跨巡检批次关联多台主机的风险发现，评估变更对业务依赖的影响，整改后复核相关服务。 |
 
 [专项检测 Agent 架构设计](docs/agent_architecture.md#专项检测-agent-架构设计)说明了九个专项如何共享运行时并独立调度。目前这些专项尚未接入生产。
 
 ## 开发与发布
+
+安装 Pandoc 后，在仓库根目录执行 `python scripts/build_design_kit.py` 可生成 `dist/WardFinch-Design-Kit.zip`。解压后打开 `WardFinch/index.html`，即可离线查看双语界面、标志、设计评审、实施计划和快速上手指南。阅读时无需安装 Pandoc。
 
 准备 Python 3.11 或更高版本、[本地中心依赖](center/backend/pyproject.toml)、[云端依赖](cloud/backend/pyproject.toml)、pytest、Rust/Cargo、Node.js 和 pnpm。在仓库根目录运行以下检查。
 
@@ -93,6 +98,14 @@ python -m pytest
 (cd center/frontend && pnpm install && pnpm run build)
 (cd cloud/frontend && pnpm install && pnpm run build)
 ```
+
+两个前端构建完成后，用本机 Chrome 执行 `tests/ui` 中的双语界面回归。测试只使用合成记录，拦截外部请求。设置 `CHROME_BIN` 指定 Chromium 路径，或设置 `WARDFINCH_SCREENSHOTS` 指向临时目录以保留截图。
+
+```bash
+(cd tests/ui && pnpm install --frozen-lockfile --ignore-scripts && pnpm test)
+```
+
+登录调查、覆盖率和通知测试默认使用开启外键的 SQLite。可将 `SMARTOPS_TEST_POSTGRES_URL` 指向**已迁移、可丢弃的空白 Center 测试库**，在独立事务中复测 PostgreSQL。不要使用客户数据库。
 
 构建签名安装包时，先按[发布说明](deploy/release/README.md)将 `SMARTOPS_RELEASE_SIGNING_KEY` 指向仓库外的私钥文件。
 

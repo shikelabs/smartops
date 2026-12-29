@@ -4,11 +4,14 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
 
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from center.backend.app.agents.modes import configured_agent_runtime_mode, observation_agent_takes_over
 from center.backend.app.collector.runner import CollectionResult, CollectedLogEvent
-from center.backend.app.models import CollectionRun, Incident, LogEvent
+from center.backend.app.models import CollectionJob, CollectionRun, Incident, LogEvent
+from center.backend.app.services.auth_log_windows import record_auth_window
+from center.backend.app.services.findings import project_finding
+from center.backend.app.services.login_investigation import with_login_history
 from center.backend.app.services.audit import record_audit
 from center.backend.app.services.incidents import build_incidents_from_log_events
 from center.backend.app.services.notification_outbox import (
@@ -20,7 +23,6 @@ from center.backend.app.services.smtp_notifications import enqueue_policy_email
 
 
 NotificationPublisher = DeliveryPublisher
-_SEVERITY_RANK = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
 
 
 def persist_collection_result(
@@ -47,8 +49,20 @@ def persist_collection_result(
 
     incidents: list[Incident] = []
     delivery_ids: list[str] = []
-    for detected_incident in build_incidents_from_log_events(result.events):
-        incident, event_kind = _upsert_incident(session, detected_incident, result.collection_run_id)
+    job = session.get(CollectionJob, job_id)
+    record_auth_window(session, job, run, result)
+    investigate = (
+        observation_agent_takes_over(configured_agent_runtime_mode())
+        and job is not None and job.enabled and run.job_id == job_id
+        and result.asset_id in (job.asset_ids or [])
+    )
+    events = with_login_history(session, run, result.events, {result.asset_id}) if investigate else result.events
+    for finding in build_incidents_from_log_events(events):
+        projection = project_finding(
+            session, finding, run.run_id, events,
+            investigate=investigate and finding.asset_ids == [result.asset_id],
+        )
+        incident, event_kind = projection.incident, projection.notification
         incidents.append(incident)
         if event_kind is not None:
             delivery_ids.extend(
@@ -65,8 +79,13 @@ def persist_collection_result(
                 enqueue_policy_email(
                     session,
                     "high_incident",
-                    f"SmartOps {severity_label}事件：{incident.title}",
+                    f"玄雀 WardFinch {severity_label}事件：{incident.title}",
                     f"巡检发现{severity_label}事件 {incident.incident_id}，关联资产：{', '.join(incident.asset_ids or []) or '未识别'}。请登录本地中心查看分析与处置建议。",
+                    english=lambda: (
+                        f"WardFinch {incident.severity} risk · {incident.incident_id}",
+                        f"Inspection flagged incident {incident.incident_id}. Review the evidence and next steps in Center.",
+                        None,
+                    ),
                     idempotency_key=f"high_incident:{incident.incident_id}:{result.collection_run_id}:{event_kind}:{incident.severity}",
                 )
     record_audit(
@@ -115,61 +134,24 @@ def _upsert_log_event(session: Session, event: CollectedLogEvent) -> LogEvent:
             asset_id=event.asset_id,
             source_type=event.source_type,
             timestamp=event.timestamp,
+            occurred_at=event.occurred_at,
+            source_timezone=event.source_timezone,
             severity=event.severity,
             message=event.message,
             fingerprint=event.fingerprint,
             raw_block_path=event.raw_block_path,
         )
         session.add(record)
-    else:
-        record.collection_run_id = event.collection_run_id
-        record.timestamp = event.timestamp
-        record.severity = event.severity
-        record.message = event.message
-        record.fingerprint = event.fingerprint
-        record.raw_block_path = event.raw_block_path
+    elif (
+        record.collection_run_id != event.collection_run_id
+        or record.asset_id != event.asset_id
+        or record.source_type != event.source_type
+        or record.fingerprint != event.fingerprint
+        or record.message != event.message
+    ):
+        raise ValueError("Conflicting log event identity")
+    # A replay must not change the time or raw block backing an existing citation.
     return record
-
-
-def _upsert_incident(session: Session, incident, collection_run_id: str) -> tuple[Incident, str | None]:
-    event_ids = [event.event_id for event in incident.related_events if event.event_id]
-    evidence = {
-        "collection_run_id": collection_run_id,
-        "rule_id": incident.rule_id,
-        "event_ids": event_ids,
-        "source_types": sorted({event.source_type for event in incident.related_events}),
-        "fingerprints": sorted({getattr(event, "fingerprint", "") for event in incident.related_events if getattr(event, "fingerprint", "")}),
-    }
-    record = session.get(Incident, incident.incident_id)
-    if record is None:
-        event_kind = "new"
-        record = Incident(
-            incident_id=incident.incident_id,
-            title=incident.title,
-            severity=incident.severity,
-            status=incident.status,
-            asset_ids=incident.asset_ids,
-            evidence=evidence,
-        )
-        session.add(record)
-    else:
-        event_kind = (
-            "severity_upgrade"
-            if _severity_rank(incident.severity) > _severity_rank(record.severity)
-            else None
-        )
-        record.title = incident.title
-        record.severity = incident.severity
-        record.status = incident.status
-        if incident.status == "resolved" and record.resolved_at is None:
-            record.resolved_at = datetime.now(timezone.utc)
-        record.asset_ids = incident.asset_ids
-        record.evidence = evidence
-    return record, event_kind
-
-
-def _severity_rank(severity: str) -> int:
-    return _SEVERITY_RANK.get(severity.lower(), -1)
 
 
 def _first_event_timestamp(events: list[CollectedLogEvent]) -> datetime | None:

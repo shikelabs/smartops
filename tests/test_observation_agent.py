@@ -36,6 +36,9 @@ from center.backend.app.worker import collection as collection_worker
 from center.backend.app.worker.collection import run_collection_job_worker
 
 
+pytestmark = pytest.mark.usefixtures("active_agent_stage")
+
+
 def _seed_observation_task(session) -> AgentTask:
     session.add(
         Asset(

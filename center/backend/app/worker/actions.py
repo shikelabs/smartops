@@ -1,59 +1,40 @@
-"""agent-actions 队列 Worker —— 执行 Playbook 的完整编排。
+"""Agent action worker. Claim once, recheck permissions and leases before dispatch.
 
-执行顺序（不可重排，每步失败有明确的错误类别和处理方式）：
-1. 加载 ActionRun 和关联的 ApprovalRequest
-2. 按 asset_id 排序领取资产写租约（任一失败则释放全部，避免死锁）
-3. 重验审批快照（playbook SHA256、params SHA256）
-4. Guard 许可证能力检查
-5. 构建 PlaybookCommandExecutor
-6. 执行 precheck → execute → postcheck
-7. 持久化 verification_result + ActionRun 终态 + 释放租约
-8. 回调 finalize_execution_task 完成 agent task 生命周期
-
-关键安全约束：
-- 一旦进入 execute 步骤且无法确认远端结果（SSH 断开等），
-  资产进入 uncertain 隔离态，禁止自动重试。
-- 所有写操作不自动重试（max_retries=0）。
-- 租约过期且关联 ActionRun 仍是 running 时，新任务不能抢占，
-  需管理员手动恢复。
+An unconfirmed remote write is quarantined with its asset. No write retries.
 """
 
 from __future__ import annotations
 
-import hashlib
-import json
 import os
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import select, update
+from sqlalchemy import update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from center.backend.app.action.playbook_executor import (
     CommandResult,
-    PlaybookExecutionError,
     execute_playbook,
     unavailable_playbook_executor,
 )
-from center.backend.app.action.execution_capabilities import (
-    CodexAgentApprovalSnapshot,
-    ExecutionToolApprovalSnapshot,
-    execute_capability,
-    verify_codex_agent_snapshot,
-    verify_execution_tool_snapshot,
-)
-from center.backend.app.agents.approval import ApprovalSnapshot, _strip_secret_fields
-from center.backend.app.agents.execution import _resolve_playbook_path, finalize_execution_task
-from center.backend.app.agents.repository import AgentRuntimeRepository
+from center.backend.app.action.execution_capabilities import execute_capability
+from center.backend.app.agents.execution import _verify_approval_snapshot, finalize_execution_task, verify_grant_scope
+from center.backend.app.agents.modes import action_agents_take_over, configured_agent_runtime_mode
+from center.backend.app.agents.repository import TERMINAL_SESSION_STATUSES
 from center.backend.app.db.session import SessionLocal
 from center.backend.app.license.guard_client import GuardClient
 from center.backend.app.models import (
     ActionRun,
+    AgentSession,
+    AgentTask,
     ApprovalRequest as ApprovalRequestModel,
     AssetActionLease,
+    ExecutionGrant,
     ExecutionPlanSnapshot,
+    ExecutionTask,
 )
 from center.backend.app.services.audit import record_audit
 from center.backend.app.ssh.executor import AsyncSSHRemoteRunner, DatabaseSSHCommandExecutor
@@ -93,13 +74,7 @@ def run_action_task_worker(
     guard = guard_client or GuardClient()
     runner = ssh_runner or AsyncSSHRemoteRunner()
     with session_factory() as session:
-        try:
-            return _execute_action_run(session, action_run_id, guard, runner)
-        except Exception:
-            session.rollback()
-            # 尝试标记 ActionRun 为 failed（可能是快照重验失败等执行前错误）
-            _try_mark_action_failed(session, action_run_id)
-            raise
+        return _execute_action_run(session, action_run_id, guard, runner)
 
 
 def _execute_action_run(
@@ -108,207 +83,126 @@ def _execute_action_run(
     guard: GuardClient,
     ssh_runner: Any,
 ) -> dict[str, Any]:
-    """编排 action 执行的完整流程。
+    # A failed or duplicate claim has no authority to fail another worker's action.
+    action = session.scalar(
+        update(ActionRun)
+        .where(ActionRun.action_run_id == action_run_id, ActionRun.status == "queued")
+        .values(status="running", started_at=datetime.now(timezone.utc))
+        .returning(ActionRun)
+        .execution_options(populate_existing=True)
+    )
+    if action is None:
+        existing = session.get(ActionRun, action_run_id, populate_existing=True)
+        if existing is None:
+            raise ValueError(f"action run not found: {action_run_id}")
+        return {"action_run_id": action_run_id, "status": existing.status}
+    session.commit()
 
-    每个步骤失败都有明确的错误处理：
-    - 执行前失败（快照/Guard/租约）→ ActionRun=failed，不进入 uncertain
-    - execute 步骤后失败无法确认 → uncertain，禁止自动重试
-    - postcheck 失败 → ActionRun=failed（远端效果已确认）
-    """
-    # 1. 加载 ActionRun 和关联数据
-    action_run = session.get(ActionRun, action_run_id)
-    if action_run is None:
-        raise ValueError(f"action run not found: {action_run_id}")
-    if action_run.status != "queued":
-        return {"action_run_id": action_run_id, "status": action_run.status}
-    approval = session.get(ApprovalRequestModel, action_run.approval_request_id)
-    if approval is None:
-        raise ValueError(f"approval request not found: {action_run.approval_request_id}")
+    acquired = None
+    phase = "precheck"
+    dispatched = False
 
-    # 更新 ActionRun 状态为 running
-    now = datetime.now(timezone.utc)
-    action_run.status = "running"
-    action_run.started_at = now
-    session.flush()
-
-    # 2. 重验审批快照（执行前最后一次检查）
-    _reverify_snapshot_before_execution(session, approval)
-
-    # 3. Guard 许可证检查
-    if not guard.check_persisted_feature(session, "playbook_execution"):
-        raise ValueError("license does not permit playbook execution")
-
-    # 4. 领取资产写租约
-    asset_ids = _extract_asset_ids_from_approval(approval)
-    acquired = _acquire_asset_leases(session, action_run_id, asset_ids)
-    leases = acquired.leases
-    lease_token = acquired.lease_token
+    def track_phase(value: str) -> None:
+        nonlocal phase
+        phase = value
 
     try:
-        # 5. 构建受控 SSH 执行器
-        executor = _build_playbook_executor(session, asset_ids, ssh_runner)
-
-        # 6. 执行已冻结的注册工具；旧审批仅走只读兼容分支
+        approval = _authorized_approval(session, action, guard)
+        targets = _extract_asset_ids_from_approval(approval)
+        if len(targets) != 1 or not targets[0]:
+            raise ValueError("one approved target is required")
+        # Freeze the exact input used to render commands. Refreshing an ORM object
+        # must not silently change the approved command or its target mid-run.
+        snapshot = approval.action_snapshot
         params = _playbook_params(approval.params or {})
-        current_phase = "precheck"
+        acquired = _acquire_asset_leases(session, action_run_id, targets)
+        execute = _build_playbook_executor(session, targets, ssh_runner)
 
-        def track_phase(phase: str) -> None:
-            nonlocal current_phase
-            current_phase = phase
+        def checked_executor(command: str, timeout: int) -> CommandResult:
+            nonlocal dispatched
+            current = _lock_running_action(session, action_run_id)
+            latest = _authorized_approval(session, current, guard)
+            if latest.action_snapshot != snapshot:
+                raise ValueError("approval changed during execution")
+            _renew_leases(session, acquired)
+            # Release database locks before a potentially slow remote operation.
+            session.commit()
+            if phase in {"execute", "postcheck"}:
+                dispatched = True
+            try:
+                return execute(command, timeout)
+            except Exception:
+                # Transport exceptions can contain commands, credentials or remote text.
+                raise ValueError("remote command could not be confirmed") from None
 
-        try:
-            if approval.capability_id:
-                summary = execute_capability(
-                    approval.capability_id,
-                    params=params,
-                    executor=executor,
-                    phase_callback=track_phase,
-                )
-            else:
-                summary = execute_playbook(
-                    approval.playbook_id or "",
-                    params=params,
-                    executor=executor,
-                    phase_callback=track_phase,
-                )
-        except Exception as exc:
-            if current_phase in {"execute", "postcheck"}:
-                uncertain_summary = {
-                    "status": "uncertain",
-                    "steps": [
-                        {
-                            "command": "",
-                            "stdout": "",
-                            "stderr": str(exc),
-                            "exit_code": 1,
-                        }
-                    ],
-                }
-                _mark_action_uncertain(
-                    session,
-                    action_run,
-                    leases,
-                    uncertain_summary,
-                    lease_token,
-                )
-                finalize_execution_task(
-                    session,
-                    action_run_id,
-                    "uncertain",
-                    verification_result=action_run.verification_result,
-                )
-                return {"action_run_id": action_run_id, "status": "uncertain"}
-            raise
-        status = str(summary.get("status", "failed"))
-
-        # 7. 区分 uncertain：execute 步骤后无法确认远端结果
-        # 判断依据：summary 中是否有 uncertain 标记
-        if _is_uncertain(summary):
-            _mark_action_uncertain(session, action_run, leases, summary, lease_token)
-            finalize_execution_task(
-                session,
-                action_run_id,
-                "uncertain",
-                verification_result=action_run.verification_result,
-            )
-            return {"action_run_id": action_run_id, "status": "uncertain"}
-
-        # 8. 持久化结果
-        _complete_action_run(session, action_run, summary)
-        _release_leases(session, leases, lease_token)
-
-        # 9. 终结 agent task
-        finalize_execution_task(session, action_run_id, status, verification_result=None)
-
-        record_audit(
-            session,
-            "agent_execution_completed",
-            {
-                "action_run_id": action_run_id,
-                "approval_request_id": action_run.approval_request_id,
-                "status": status,
-            },
-            source="agent",
-            result="success" if status == "success" else "failed",
-        )
-        return {"action_run_id": action_run_id, "status": status}
-
-    except Exception:
-        # 执行过程中异常：释放租约，标记失败
-        _release_leases(session, leases, lease_token)
-        raise
-
-
-# ---------------------------------------------------------------------------
-# 快照重验（actions worker 侧，执行前最后一次校验）
-# ---------------------------------------------------------------------------
-
-
-def _reverify_snapshot_before_execution(
-    session: Session,
-    approval: ApprovalRequestModel,
-) -> None:
-    """执行前最后一次重验审批快照。
-
-    与 ExecutionAgent._run_execution 中的验证逻辑相同，
-    但在 actions worker 侧独立再验一次，防止 agent task 到 worker 之间发生变化。
-    """
-    snapshot_raw = approval.action_snapshot
-    if not isinstance(snapshot_raw, dict) or not snapshot_raw:
-        return  # 旧审批无快照，向后兼容
-
-    if snapshot_raw.get("schema_version") == "codex_agent_v1":
-        snapshot = CodexAgentApprovalSnapshot.model_validate(snapshot_raw)
-        plan = session.get(ExecutionPlanSnapshot, snapshot.plan_id)
-        if plan is None or approval.plan_id != plan.plan_id:
-            raise ValueError("approval execution plan is missing")
-        verify_codex_agent_snapshot(
-            snapshot,
-            plan_id=plan.plan_id,
-            plan_hash=plan.plan_hash,
-            asset_ids=list(plan.asset_ids or []),
-            max_privilege=plan.required_privilege,
-        )
-        return
-
-    if snapshot_raw.get("schema_version") == "execution_tool_v1":
-        snapshot = ExecutionToolApprovalSnapshot.model_validate(snapshot_raw)
-        plan = session.get(ExecutionPlanSnapshot, snapshot.plan_id)
-        if plan is None or approval.plan_id != plan.plan_id:
-            raise ValueError("approval execution plan is missing")
-        params = _playbook_params(approval.params or {})
-        verify_execution_tool_snapshot(
-            snapshot,
-            plan_id=plan.plan_id,
-            plan_hash=plan.plan_hash,
+        execute_steps = execute_capability if approval.capability_id else execute_playbook
+        summary = execute_steps(
+            approval.capability_id or approval.playbook_id or "",
             params=params,
+            executor=checked_executor,
+            phase_callback=track_phase,
         )
-        return
+        status = str(summary.get("status", "failed"))
+        if status not in {"success", "failed", "uncertain"}:
+            status = "uncertain" if dispatched else "failed"
+        _lock_running_action(session, action_run_id)
+        _renew_leases(session, acquired)
+        _finish_action(session, action, acquired, status, list(summary.get("steps") or []))
+    except Exception:
+        session.rollback()
+        current = session.get(ActionRun, action_run_id, populate_existing=True, with_for_update=True)
+        if current is None:
+            raise
+        if current.status != "running":
+            # Cancellation and manual reconciliation take precedence over stale results.
+            return {"action_run_id": action_run_id, "status": current.status}
+        status = "uncertain" if dispatched else "failed"
+        _finish_action(session, current, acquired, status, [])
+        if not dispatched:
+            finalize_execution_task(session, action_run_id, status)
+            raise
+    finalize_execution_task(session, action_run_id, status)
+    return {"action_run_id": action_run_id, "status": status}
 
-    snapshot = ApprovalSnapshot.model_validate(snapshot_raw)
 
-    if snapshot.playbook_sha256:
-        try:
-            playbook_path = _resolve_playbook_path(snapshot.playbook_id)
-            current_sha = _sha256_hex(playbook_path.read_bytes())
-        except FileNotFoundError:
-            raise ValueError(f"playbook file missing: {snapshot.playbook_id}")
-        if current_sha != snapshot.playbook_sha256:
-            raise ValueError(
-                f"playbook changed since approval: {snapshot.playbook_id}"
-            )
-
-    current_params = _strip_secret_fields(approval.params or {})
-    current_params_sha = _sha256_hex(
-        json.dumps(current_params, sort_keys=True, ensure_ascii=False).encode()
-    )
-    if current_params_sha != snapshot.params_sha256:
-        raise ValueError("params changed since approval")
+def _lock_running_action(session: Session, action_run_id: str) -> ActionRun:
+    action = session.get(ActionRun, action_run_id, populate_existing=True, with_for_update=True)
+    if action is None or action.status != "running":
+        raise ValueError("action no longer running")
+    return action
 
 
-# ---------------------------------------------------------------------------
-# 资产写租约管理
-# ---------------------------------------------------------------------------
+def _authorized_approval(session: Session, action: ActionRun, guard: GuardClient) -> ApprovalRequestModel:
+    if not action_agents_take_over(configured_agent_runtime_mode()):
+        raise ValueError("agent dispatch disabled for this runtime mode")
+    if action.session_id:
+        runtime = session.get(AgentSession, action.session_id, populate_existing=True)
+        if runtime is None or runtime.runtime_mode != "active" or runtime.status in TERMINAL_SESSION_STATUSES:
+            raise ValueError("agent session does not allow this runtime mode")
+        task = session.get(AgentTask, action.agent_task_id, populate_existing=True) if action.agent_task_id else None
+        if (task is None or task.session_id != runtime.session_id or task.status != "waiting_external"
+                or task.agent_type != "execution_verification"):
+            raise ValueError("agent task is no longer waiting for execution")
+    approval = session.get(ApprovalRequestModel, action.approval_request_id, populate_existing=True)
+    if approval is None or approval.status != "approved":
+        raise ValueError("action no longer approved")
+    if approval.plan_id or action.plan_id or action.grant_id:
+        grant = session.get(ExecutionGrant, action.grant_id, populate_existing=True) if action.grant_id else None
+        if (grant is None or grant.status != "consumed" or grant.consumed_at is None
+                or _as_utc(grant.expires_at) <= datetime.now(timezone.utc)
+                or not action.session_id or action.plan_id != grant.plan_id
+                or action.action_run_id != f"act_{grant.grant_id.removeprefix('grant_')[:48]}"):
+            raise ValueError("execution grant is unavailable or expired")
+        record = session.get(ExecutionTask, grant.execution_task_id, populate_existing=True)
+        plan = session.get(ExecutionPlanSnapshot, grant.plan_id, populate_existing=True)
+        if (record is None or record.status != "executing" or record.agent_session_id != action.session_id
+                or plan is None):
+            raise ValueError("execution grant task is no longer executing")
+        verify_grant_scope(record, plan, grant, approval)
+    if not guard.check_persisted_feature(session, "playbook_execution"):
+        raise ValueError("license does not permit playbook execution")
+    _verify_approval_snapshot(approval, session)
+    return approval
 
 
 def _acquire_asset_leases(
@@ -317,176 +211,119 @@ def _acquire_asset_leases(
     asset_ids: list[str],
     ttl_seconds: int = DEFAULT_LEASE_TTL_SECONDS,
 ) -> AcquiredAssetLeases:
-    """按 asset_id 排序领取资产写租约。
-
-    使用 SELECT FOR UPDATE 保证并发安全。
-    若任一资产领取失败，释放本次已领取的全部租约并抛出异常。
-    租约过期且关联 ActionRun 仍是 running/uncertain 时不允许抢占。
-    """
+    """Acquire the full target set in order. An expired timer never resolves an unknown write."""
     now = datetime.now(timezone.utc)
-    lease_token = uuid4().hex
+    token = uuid4().hex
     acquired: list[AssetActionLease] = []
-
-    for asset_id in sorted(asset_ids):
-        # 检查是否已有有效租约
-        existing = session.get(AssetActionLease, asset_id)
-        if existing is not None:
-            if existing.state == "uncertain":
-                _release_acquired_leases(session, acquired, lease_token)
-                raise ValueError(
-                    f"asset {asset_id} is locked by action {existing.action_run_id}"
-                    " (state=uncertain; manual reconciliation required)"
-                )
-            if (
-                existing.state == "active"
-                and _as_utc(existing.expires_at) > now
-            ):
-                # 租约仍有效，检查是否可抢占
-                action_run = session.get(ActionRun, existing.action_run_id)
-                if action_run is not None and action_run.status in ("running", "uncertain"):
-                    _release_acquired_leases(session, acquired, lease_token)
-                    raise ValueError(
-                        f"asset {asset_id} is locked by action {existing.action_run_id}"
-                        f" (state={existing.state}, expires={existing.expires_at.isoformat()})"
-                    )
-            # 过期或关联 ActionRun 已终态：释放旧租约
-            if existing.action_run_id != action_run_id:
-                session.delete(existing)
-                session.flush()
-
-        # 创建新租约
-        lease = AssetActionLease(
-            asset_id=asset_id,
-            action_run_id=action_run_id,
-            lease_token=lease_token,
-            fence_token=(existing.fence_token + 1) if existing is not None else 1,
-            state="active",
-            expires_at=datetime.fromtimestamp(now.timestamp() + ttl_seconds, tz=timezone.utc),
-            heartbeat_at=now,
-        )
-        session.add(lease)
-        session.flush()
-        acquired.append(lease)
-
-    session.commit()
-    return AcquiredAssetLeases(acquired, lease_token)
-
-
-def _release_acquired_leases(
-    session: Session,
-    leases: list[AssetActionLease],
-    lease_token: str,
-) -> None:
-    """释放已领取的租约（任一资产领取失败时回滚用）。"""
-    for lease in leases:
-        if lease.lease_token == lease_token and lease.state == "active":
-            lease.state = "released"
-    session.commit()
-
-
-def _release_leases(
-    session: Session,
-    leases: list[AssetActionLease],
-    lease_token: str,
-) -> None:
-    """正常释放所有租约。"""
-    for lease in leases:
-        if lease.lease_token == lease_token:
-            lease.state = "released"
-    session.commit()
-
-
-# ---------------------------------------------------------------------------
-# ActionRun 终态处理
-# ---------------------------------------------------------------------------
-
-
-def _complete_action_run(
-    session: Session,
-    action_run: ActionRun,
-    summary: dict[str, Any],
-) -> None:
-    """将 ActionRun 标记为终态并写入执行结果。"""
-    now = datetime.now(timezone.utc)
-    status = str(summary.get("status", "failed"))
-    steps = list(summary.get("steps") or [])
-
-    action_run.status = "success" if status == "success" else "failed"
-    action_run.ended_at = now
-    if action_run.grant_id:
-        action_run.stdout = None
-        action_run.stderr = None
-        action_run.output_redacted = True
-    else:
-        action_run.stdout = "\n".join(
-            _format_step_line(step, "stdout") for step in steps if isinstance(step, dict)
-        )
-        action_run.stderr = "\n".join(
-            str(step.get("stderr") or "") for step in steps if isinstance(step, dict)
-        )
-    action_run.exit_code = 0 if status == "success" else 1
-    action_run.verification_result = _build_verification_result(
-        status,
-        steps,
-        include_details=action_run.grant_id is None,
-    )
-    if action_run.grant_id:
-        action_run.result_summary = _safe_action_result_summary(status, steps)
-    session.commit()
-
-
-def _mark_action_uncertain(
-    session: Session,
-    action_run: ActionRun,
-    leases: list[AssetActionLease],
-    summary: dict[str, Any],
-    lease_token: str,
-) -> None:
-    """标记 ActionRun 和关联租约为 uncertain 隔离态。
-
-    保留租约不释放，阻止新任务抢占。只有管理员手动确认后才能释放。
-    """
-    now = datetime.now(timezone.utc)
-    action_run.status = "uncertain"
-    action_run.ended_at = now
-    action_run.verification_result = _build_verification_result(
-        "uncertain",
-        list(summary.get("steps") or []),
-        include_details=action_run.grant_id is None,
-    )
-    if action_run.grant_id:
-        action_run.stdout = None
-        action_run.stderr = None
-        action_run.output_redacted = True
-        action_run.result_summary = {"status": "uncertain", "checks": []}
-    for lease in leases:
-        if lease.lease_token == lease_token:
-            lease.state = "uncertain"
-    session.commit()
-    record_audit(
-        session,
-        "agent_execution_uncertain",
-        {
-            "action_run_id": action_run.action_run_id,
-            "approval_request_id": action_run.approval_request_id,
-            "asset_ids": [lease.asset_id for lease in leases],
-        },
-        source="agent",
-        result="uncertain",
-        summary="执行结果不确定，资产已隔离，需管理员手动确认",
-    )
-
-
-def _try_mark_action_failed(session: Session, action_run_id: str) -> None:
-    """尝试将 ActionRun 标记为 failed（执行前错误）。"""
     try:
-        action_run = session.get(ActionRun, action_run_id)
-        if action_run is not None and action_run.status not in ("success", "failed", "uncertain", "cancelled"):
-            action_run.status = "failed"
-            action_run.ended_at = datetime.now(timezone.utc)
-            session.commit()
+        for asset_id in sorted(set(asset_ids)):
+            previous = session.get(AssetActionLease, asset_id, with_for_update=True, populate_existing=True)
+            assignment = {
+                "action_run_id": action_run_id,
+                "lease_token": token,
+                "state": "active",
+                "expires_at": now + timedelta(seconds=ttl_seconds),
+                "heartbeat_at": now,
+            }
+            if previous is None:
+                lease = AssetActionLease(asset_id=asset_id, fence_token=1, **assignment)
+                session.add(lease)
+                session.flush()
+            else:
+                if previous.state != "released":
+                    owner = session.get(ActionRun, previous.action_run_id, populate_existing=True)
+                    if (previous.state != "active" or owner is None
+                            or owner.status not in {"success", "failed", "cancelled"}):
+                        raise ValueError(f"asset {asset_id} is locked by action {previous.action_run_id}")
+                # SQLite ignores FOR UPDATE. A previously released lease may
+                # already have been claimed since this worker read the row.
+                lease = session.scalar(
+                    update(AssetActionLease).where(
+                        AssetActionLease.asset_id == asset_id,
+                        AssetActionLease.fence_token == previous.fence_token,
+                        AssetActionLease.lease_token == previous.lease_token,
+                        AssetActionLease.action_run_id == previous.action_run_id,
+                        AssetActionLease.state == previous.state,
+                    ).values(**assignment, fence_token=AssetActionLease.fence_token + 1)
+                    .returning(AssetActionLease)
+                    .execution_options(synchronize_session=False, populate_existing=True)
+                )
+                if lease is None:
+                    raise ValueError("asset is locked by another action")
+            acquired.append(lease)
+        session.commit()
+    except IntegrityError as error:
+        session.rollback()
+        raise ValueError("asset is locked by another action") from error
     except Exception:
         session.rollback()
+        raise
+    return AcquiredAssetLeases(acquired, token)
+
+
+def _owned_leases(leases: list[AssetActionLease], token: str):
+    return update(AssetActionLease).where(
+        AssetActionLease.asset_id.in_([lease.asset_id for lease in leases]),
+        AssetActionLease.lease_token == token,
+        AssetActionLease.state == "active",
+    )
+
+
+def _renew_leases(session: Session, acquired: AcquiredAssetLeases) -> None:
+    now = datetime.now(timezone.utc)
+    result = session.execute(
+        _owned_leases(acquired.leases, acquired.lease_token)
+        .where(AssetActionLease.expires_at > now)
+        .values(heartbeat_at=now, expires_at=now + timedelta(seconds=DEFAULT_LEASE_TTL_SECONDS))
+        .execution_options(synchronize_session=False)
+    )
+    if result.rowcount != len(acquired.leases):
+        raise ValueError("action lease expired or ownership changed")
+
+
+def _release_leases(session: Session, leases: list[AssetActionLease], lease_token: str) -> None:
+    """Conditional release for the delegated executor. A stale owner cannot lift quarantine."""
+    session.execute(_owned_leases(leases, lease_token).values(state="released"))
+    session.commit()
+
+
+def _finish_action(
+    session: Session,
+    action: ActionRun,
+    acquired: AcquiredAssetLeases | None,
+    status: str,
+    steps: list[Any],
+) -> None:
+    """Commit outcome, lease transition and audit in one transaction under the action lock."""
+    uncertain = status == "uncertain"
+    action.status = status
+    action.ended_at = datetime.now(timezone.utc)
+    action.stdout = action.stderr = None
+    action.output_redacted = True
+    action.exit_code = None if uncertain else (0 if status == "success" else 1)
+    action.verification_result = _build_verification_result(status, steps)
+    if action.grant_id:
+        action.result_summary = ({"status": "uncertain", "checks": []} if uncertain
+                                 else _safe_action_result_summary(status, steps))
+    if acquired is not None:
+        session.execute(
+            _owned_leases(acquired.leases, acquired.lease_token)
+            .values(state="uncertain" if uncertain else "released")
+        )
+    record_audit(
+        session,
+        "agent_execution_uncertain" if uncertain else "agent_execution_completed",
+        {
+            "action_run_id": action.action_run_id,
+            "approval_request_id": action.approval_request_id,
+            "asset_ids": [lease.asset_id for lease in acquired.leases] if acquired else [],
+            "status": status,
+        },
+        source="agent",
+        result=status,
+        summary="执行结果不确定，资产已隔离，需管理员手动确认" if uncertain else None,
+    )
+    session.commit()
 
 
 # ---------------------------------------------------------------------------
@@ -509,7 +346,7 @@ def _build_playbook_executor(
     ssh_executor = DatabaseSSHCommandExecutor(session, ssh_runner)
 
     def run(command: str, timeout: int):
-        # 使用第一个资产（多资产写租约保证串行，逐个执行）
+        # 本执行器仅接受一个已复核的目标。
         asset_id = asset_ids[0]
         output = ssh_executor(asset_id, command, timeout)
         return CommandResult(
@@ -556,44 +393,19 @@ def _playbook_params(params: dict[str, Any]) -> dict[str, str]:
     }
 
 
-def _sha256_hex(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
-
-
 def _as_utc(value: datetime) -> datetime:
     if value.tzinfo is None:
         return value.replace(tzinfo=timezone.utc)
     return value.astimezone(timezone.utc)
 
 
-def _is_uncertain(summary: dict[str, Any]) -> bool:
-    """判断执行结果是否属于 uncertain（远端状态不确定）。
-
-    当 summary 中 status 为 "uncertain" 时，说明 execute 步骤已发送到远端
-    但无法确认是否成功（SSH 连接断开等），不能安全重试。
-    """
-    return str(summary.get("status", "")) == "uncertain"
-
-
-def _format_step_line(step: dict[str, Any], field: str) -> str:
-    command = str(step.get("command") or "")
-    output = str(step.get(field) or "")
-    if not command:
-        return output
-    if not output:
-        return f"$ {command}"
-    return f"$ {command}\n{output}"
-
-
 def _build_verification_result(
     status: str,
     steps: list[Any],
-    *,
-    include_details: bool = True,
 ) -> dict[str, Any]:
     """构建 verification_result，包含每步的检查结果。"""
     checks = [
-        _step_to_check(step, include_details=include_details)
+        _step_to_check(step)
         for step in steps
         if isinstance(step, dict)
     ]
@@ -608,19 +420,12 @@ def _build_verification_result(
     }
 
 
-def _step_to_check(step: dict[str, Any], *, include_details: bool = True) -> dict[str, str]:
-    command = str(step.get("command") or "")
+def _step_to_check(step: dict[str, Any]) -> dict[str, str]:
     exit_code = int(step.get("exit_code") or 0)
-    stdout = str(step.get("stdout") or "").strip()
-    stderr = str(step.get("stderr") or "").strip()
     return {
-        "name": _check_name(command),
+        "name": _check_name(str(step.get("command") or "")),
         "status": "success" if exit_code == 0 else "failed",
-        "message": (
-            _check_message(exit_code, stdout, stderr)
-            if include_details
-            else ("检查通过" if exit_code == 0 else f"检查失败，退出码 {exit_code}")
-        ),
+        "message": "检查通过" if exit_code == 0 else f"检查失败，退出码 {exit_code}",
     }
 
 
@@ -673,13 +478,6 @@ def _check_name(command: str) -> str:
     if "systemctl is-active" in command:
         return "服务状态"
     return "命令执行"
-
-
-def _check_message(exit_code: int, stdout: str, stderr: str) -> str:
-    detail = stderr or stdout
-    if detail:
-        return f"退出码 {exit_code}：{detail}"
-    return f"退出码 {exit_code}"
 
 
 # ---------------------------------------------------------------------------

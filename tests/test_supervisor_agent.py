@@ -27,7 +27,7 @@ from center.backend.app.models import (
 
 
 @pytest.fixture
-def session() -> Session:
+def session(active_agent_stage) -> Session:
     engine = create_engine(
         "sqlite+pysqlite:///:memory:",
         connect_args={"check_same_thread": False},

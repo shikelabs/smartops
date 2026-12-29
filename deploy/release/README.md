@@ -1,4 +1,4 @@
-# SmartOps 发布包构建
+# 玄雀 WardFinch 发布包构建
 
 正式发布只生成两个 Linux amd64 单文件安装包：
 
@@ -22,10 +22,10 @@ deploy/release/build_center_bundle.sh dist
 构建器会：
 
 1. 构建或拉取 `linux/amd64` 镜像并检查架构。
-2. 按平台打入独立 Compose、中文配置模板和管理运行器。
+2. 按平台打入独立 Compose、配置模板、预检脚本、管理运行器及中英双语快速上手指南。
 3. 生成 `manifest.yaml`、`SHA256SUMS` 和基础 SPDX SBOM。
 4. 使用 `SMARTOPS_RELEASE_SIGNING_KEY` 签名哈希清单，并把公钥放入包内。
-5. 生成自解压 `.run` 文件，并立即执行一次 `verify`。
+5. 生成自解压 `.run` 文件，并立即执行一次 `verify`。标准输出保留产物路径，标准错误输出整包 SHA-256 和文件名。通过独立可信渠道交付校验值，供客户在执行文件前核对。
 
 正式发布不允许无签名构建。自动化测试可以显式设置
 `SMARTOPS_ALLOW_UNSIGNED_BUNDLE=1`，并通过
@@ -35,8 +35,8 @@ deploy/release/build_center_bundle.sh dist
 ## 发布前检查
 
 ```bash
-./dist/smartops-cloud-linux-amd64-<version>.run verify
-./dist/smartops-center-linux-amd64-<version>.run verify
+./dist/smartops-cloud-linux-amd64-<version>.run verify --require-signed
+./dist/smartops-center-linux-amd64-<version>.run verify --require-signed
 pytest -q tests/test_release_bundles.py tests/test_repository_artifacts.py
 python .agents/skills/smartops-development/scripts/check_agent_invariants.py
 ```

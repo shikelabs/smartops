@@ -97,7 +97,7 @@ class StdioCodexRuntimeExecutor:
         response_type = _RESPONSE_TYPES[request.workload]
         schema = response_type.model_json_schema()
         instructions = (
-            f"{agent_system_prompt(request.workload)}\n\n"
+            f"{agent_system_prompt(request.workload, prompt_version=request.context.get('prompt_version'))}\n\n"
             "The transport output schema is an envelope. Serialize the complete workload JSON object as the string "
             "value of payload_json and return no other fields. The workload JSON must match this schema exactly:\n"
             f"{json.dumps(schema, ensure_ascii=False, sort_keys=True, separators=(',', ':'))}"

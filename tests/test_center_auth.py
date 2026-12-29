@@ -34,7 +34,7 @@ def test_center_management_api_requires_login(monkeypatch) -> None:
     try:
         response = client.get("/api/dashboard")
         assert response.status_code == 401
-        assert response.json()["detail"] == "请先登录 SmartOps 本地中心"
+        assert response.json()["detail"] == "请先登录 玄雀 WardFinch 本地中心"
     finally:
         app.dependency_overrides.clear()
 

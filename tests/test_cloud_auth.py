@@ -30,7 +30,7 @@ def test_cloud_management_api_requires_internal_admin(monkeypatch) -> None:
     try:
         response = client.get("/api/cloud/dashboard")
         assert response.status_code == 401
-        assert response.json()["detail"] == "请先登录 SmartOps 云授权后台"
+        assert response.json()["detail"] == "请先登录 玄雀 WardFinch 云授权后台"
 
         machine_endpoint = client.post(
             "/api/cloud/installations/activate",

@@ -4,6 +4,7 @@ import os
 from collections.abc import Iterator
 
 from sqlalchemy import Engine, create_engine, event, inspect, text
+from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -25,7 +26,15 @@ def database_url_from_env(default: str = "sqlite+pysqlite:///./smartops-center.d
 
 def create_engine_for_url(database_url: str | None = None) -> Engine:
     url = database_url or database_url_from_env()
-    connect_args = {"check_same_thread": False} if url.startswith("sqlite") else {}
+    parsed = make_url(url)
+    connect_args: dict[str, object] = {}
+    if parsed.get_backend_name() == "sqlite":
+        connect_args["check_same_thread"] = False
+    elif parsed.drivername in {"postgresql", "postgresql+psycopg", "postgresql+psycopg2"}:
+        # Legacy timestamps are UTC without an offset. Keep casts to/from
+        # timestamptz independent of the database host's local time zone.
+        options = parsed.query.get("options", "")
+        connect_args["options"] = f"{options} -c timezone=UTC".strip()
     return _create_configured_engine(url, connect_args=connect_args, enforce_sqlite_foreign_keys=True)
 
 

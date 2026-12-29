@@ -1,16 +1,48 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Card, Descriptions, Drawer, Space, Statistic, Table, Tag } from 'antd';
+import type { BriefIncident } from '../overview/OperationsBrief';
 import { formatChinaTime } from '../time';
+import { useLanguage, translate } from '../i18n';
+import { RiskReview, riskStates, type ReviewControls, type ReviewSummary } from './RiskReview';
 
 type ApiRequest = <T>(url: string, options?: RequestInit) => Promise<T>;
 
+type LoginReview = {
+  finding: 'failure_only' | 'login_after_failure' | 'privilege_change_after_login';
+  window_minutes: number;
+  missing_time: number;
+  timeline: Array<{
+    kind: 'failure' | 'success' | 'privilege_change';
+    occurred_at: string;
+    evidence_id: string;
+  }>;
+  same_source_assets?: number;
+};
+
+type DiagnosisProgress = {
+  state: 'queued' | 'running' | 'observing' | 'failed' | 'budget_exhausted' | 'unavailable';
+  model_calls: number;
+  max_model_calls: number;
+  followup_round: number;
+  max_followup_rounds: number;
+};
+
+function isAnalyzing(row: IncidentRow) {
+  return row.latest_analysis?.status === 'queued' ||
+    ['queued', 'running', 'observing'].includes(row.diagnosis?.state ?? '');
+}
+
 export type IncidentRow = {
+  diagnosis?: DiagnosisProgress;
+  risk_review?: ReviewSummary;
+  evidence_revision?: number;
+  login_investigation?: LoginReview;
   incident_id: string;
   title: string;
   severity: string;
   status: string;
   asset_ids: string[];
-  evidence: unknown[];
+  evidence: unknown[] | { rule_id?: string };
   latest_analysis?: LatestAnalysis;
 };
 
@@ -86,6 +118,7 @@ type SharedProps = {
 };
 
 type EventProps = SharedProps & {
+  focus?: BriefIncident;
   incidents: IncidentRow[];
   openCount: number;
   highCount: number;
@@ -100,12 +133,12 @@ type ApprovalProps = SharedProps & {
   successRate: number;
 };
 
-const statusText: Record<string, string> = {
-  open: '未处理', resolved: '已解决', pending: '待审批', approved: '已批准', rejected: '已拒绝',
-  uncertain: '结果待核实，勿重复执行',
-  queued: '排队中', running: '运行中', success: '成功', failed: '失败', cancelled: '已取消', partial_failure: '部分失败',
-};
-const severityText: Record<string, string> = { critical: '严重', high: '高', medium: '中', low: '低' };
+const statusText = (): Record<string, string> => ({
+  open: translate('open'), resolved: translate('resolved'), pending: translate('pendingApproval'), approved: translate('approved'), rejected: translate('rejected'),
+  uncertain: translate('uncertainResultDoNotRepeatTheAction'),
+  queued: translate('queued'), running: translate('running'), success: translate('successful'), failed: translate('failed'), cancelled: translate('cancelled'), partial_failure: translate('partiallyFailed'),
+});
+const severityText = (): Record<string, string> => ({ critical: translate('critical'), high: translate('high'), medium: translate('medium'), low: translate('low') });
 
 function postBody(body: unknown): RequestInit {
   return { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
@@ -125,10 +158,10 @@ function severityColor(value: string) {
 }
 
 function aiAnalysisStatus(analysis?: LatestAnalysis) {
-  if (!analysis) return { color: 'default', label: '未分析' };
-  if (analysis.status === 'queued') return { color: 'processing', label: '分析中' };
-  if (analysis.approval_required) return { color: 'gold', label: '可发起审批' };
-  return { color: 'green', label: '无需审批' };
+  if (!analysis) return { color: 'default', label: translate('notAnalyzed') };
+  if (analysis.status === 'queued') return { color: 'processing', label: translate('analyzing') };
+  if (analysis.approval_required) return { color: 'gold', label: translate('readyForApproval') };
+  return { color: 'green', label: translate('noApprovalNeeded') };
 }
 
 function listText(items: unknown[]) {
@@ -140,60 +173,183 @@ function listText(items: unknown[]) {
     }
     return String(item);
   }).filter(Boolean);
-  return text.length ? text.join('；') : '无';
+  return text.length ? text.join('；') : translate('none');
 }
 
 function JsonDetail({ value }: { value: unknown }) {
   return <pre className="code-block">{JSON.stringify(value, null, 2)}</pre>;
 }
 
-function EventDetail({ incident }: { incident: IncidentRow }) {
-  const analysis = incident.latest_analysis;
+function InvestigationDownload({ id, revision }: { id: string; revision: number }) {
+  const { t } = useLanguage();
+  const [status, setStatus] = useState<'loading' | 'reviewStale' | 'investigationExportFailed'>();
+  const current = useRef<AbortController>();
+  const url = `/api/incidents/${encodeURIComponent(id)}/investigation/export?revision=${revision}&locale=both`;
+  useEffect(() => () => current.current?.abort(), [url]);
+
+  async function download() {
+    if (current.current) return;
+    const controller = new AbortController();
+    current.current = controller;
+    setStatus('loading');
+    try {
+      const response = await fetch(url, { cache: 'no-store', signal: controller.signal, mode: 'same-origin' });
+      if (response.status === 401) window.dispatchEvent(new Event('smartops-auth-expired'));
+      if (response.status === 409) {
+        setStatus('reviewStale');
+        return;
+      }
+      if (!response.ok || !response.headers.get('Content-Type')?.startsWith('text/html') ||
+        !response.headers.get('Content-Disposition')?.startsWith('attachment;')) {
+        setStatus('investigationExportFailed');
+        return;
+      }
+      const report = await response.blob();
+      if (controller.signal.aborted) return;
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(report);
+      link.download = `wardfinch-sign-in-r${revision}-both.html`;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      setStatus(undefined);
+    } catch {
+      if (!controller.signal.aborted) setStatus('investigationExportFailed');
+    } finally {
+      current.current = undefined;
+    }
+  }
+
+  return <>
+    <Button className="investigation-export" size="small" href={url} loading={status === 'loading'}
+      onClick={event => { event.preventDefault(); void download(); }}>{t('downloadInvestigation')}</Button>
+    {status && status !== 'loading' && <p role="alert">{t(status)}</p>}
+  </>;
+}
+
+function LoginInvestigation({ incident, request }: { incident: IncidentRow; request: ApiRequest }) {
+  const { t } = useLanguage();
+  const { incident_id, evidence_revision, login_investigation: review } = incident;
+  const [scope, setScope] = useState<number | 'reviewStale' | 'reviewUnavailable'>();
+  useEffect(() => {
+    if (!review || !evidence_revision || !review.timeline.length) return;
+    const controller = new AbortController();
+    request<IncidentRow>(`/api/incidents/${encodeURIComponent(incident_id)}`, {
+      signal: controller.signal, cache: 'no-store',
+    }).then((row) => {
+      if (controller.signal.aborted) return;
+      if (row.incident_id !== incident_id || row.evidence_revision !== evidence_revision) {
+        setScope('reviewStale');
+        return;
+      }
+      setScope(row.login_investigation?.same_source_assets ?? 'reviewUnavailable');
+    }).catch(() => {
+      if (!controller.signal.aborted) setScope('reviewUnavailable');
+    });
+    return () => controller.abort();
+  }, [request, incident_id, evidence_revision, review]);
+  if (!review) return null;
+  return <Card size="small" title={t('investigation')} className="login-investigation">
+    <Alert showIcon type={review.finding === 'failure_only' ? 'info' : 'warning'}
+      message={t(review.finding)} description={t('reviewAdvice')} />
+    <h3>{t('evidenceTimeline')}</h3>
+    <p>{t('reviewWindow', { n: review.window_minutes })}</p>
+    {review.timeline.length ? <ol>
+      {review.timeline.map((step) => <li key={step.evidence_id}>
+        <time dateTime={step.occurred_at}>{formatChinaTime(step.occurred_at)}</time>
+        <strong>{t('step_' + step.kind)}</strong>
+        <code>{step.evidence_id}</code>
+      </li>)}
+    </ol> : <p>{t('reviewUnknown')}</p>}
+    {review.missing_time > 0 && <p>{t('reviewGaps', { n: review.missing_time })}</p>}
+    {scope !== undefined && <p role="status">{typeof scope === 'number' ? t('reviewCross', { n: scope }) : t(scope)}</p>}
+    {evidence_revision && scope !== 'reviewStale' ?
+      <InvestigationDownload id={incident_id} revision={evidence_revision} /> : null}
+  </Card>;
+}
+
+export function EventDetail({ incident, request, canReview, runAction, onSaved }: ReviewControls & {
+  incident: IncidentRow; request: ApiRequest; onSaved: () => void;
+}) {
+  const { t } = useLanguage();
+  const progress = incident.diagnosis;
+  const waiting = incident.latest_analysis?.status === 'queued';
+  const analysis = waiting ? undefined : incident.latest_analysis;
   const status = aiAnalysisStatus(analysis);
   return <Space direction="vertical" size={16} className="full-width">
     <Descriptions bordered size="small" column={1}>
-      <Descriptions.Item label="事件 ID">{incident.incident_id}</Descriptions.Item>
-      <Descriptions.Item label="风险级别"><Tag color={severityColor(incident.severity)}>{severityText[incident.severity] ?? incident.severity}</Tag></Descriptions.Item>
-      <Descriptions.Item label="处理状态"><Tag color={statusColor(incident.status)}>{statusText[incident.status] ?? incident.status}</Tag></Descriptions.Item>
-      <Descriptions.Item label="关联资产">{incident.asset_ids.join('，') || '无'}</Descriptions.Item>
+      <Descriptions.Item label={translate('incidentId')}>{incident.incident_id}</Descriptions.Item>
+      <Descriptions.Item label={translate('riskLevel')}><Tag color={severityColor(incident.severity)}>{severityText()[incident.severity] ?? incident.severity}</Tag></Descriptions.Item>
+      <Descriptions.Item label={translate('incidentStatus')}><Tag color={statusColor(incident.status)}>{statusText()[incident.status] ?? incident.status}</Tag></Descriptions.Item>
+      <Descriptions.Item label={translate('relatedAssets')}>{incident.asset_ids.join('，') || translate('none')}</Descriptions.Item>
     </Descriptions>
+    {!analysis && (waiting || progress) && <Alert showIcon role="status"
+      type={isAnalyzing(incident) ? 'info' : 'warning'}
+      message={waiting ? translate('aiAnalysisInProgress') : t('diagnosis_' + progress?.state)}
+      description={<>
+        <div>{t('diagnosisNote_' + (progress?.state ?? 'queued'))}</div>
+        {progress && <div>{t('diagnosisUsage', { used: progress.model_calls, limit: progress.max_model_calls,
+          round: progress.followup_round, rounds: progress.max_followup_rounds })}</div>}
+      </>}
+    />}
+    {incident.login_investigation && <LoginInvestigation
+      key={incident.incident_id + ':' + incident.evidence_revision} incident={incident} request={request}
+    />}
+    {incident.risk_review && <RiskReview key={incident.incident_id} incidentId={incident.incident_id}
+      summary={incident.risk_review} request={request} canReview={canReview} runAction={runAction} onSaved={onSaved} />}
     {analysis ? <>
       <Alert
-        type={analysis.status === 'queued' ? 'info' : (analysis.approval_required ? 'warning' : 'success')}
+        type={analysis.approval_required ? 'warning' : 'success'}
         showIcon
-        message={analysis.status === 'queued'
-          ? 'AI 分析进行中'
-          : (analysis.approval_required ? 'AI 已给出可执行处理建议，需要人工审批后才能执行。' : 'AI 分析已完成，当前无需发起审批。')}
+        message={analysis.approval_required ? translate('aiRecommendsAnActionHumanApprovalIs') : translate('aiAnalysisCompleteNoApprovalIsCurrently')}
         description={analysis.summary}
       />
-      <Descriptions bordered size="small" column={1} title="AI 分析结果">
-        <Descriptions.Item label="分析时间">{formatChinaTime(analysis.created_at)}</Descriptions.Item>
-        <Descriptions.Item label="AI 风险判断"><Tag color={severityColor(analysis.severity)}>{severityText[analysis.severity] ?? analysis.severity}</Tag></Descriptions.Item>
-        <Descriptions.Item label="置信度">{analysis.confidence === null || analysis.confidence === undefined ? '无' : `${Math.round(analysis.confidence * 100)}%`}</Descriptions.Item>
-        <Descriptions.Item label="可能原因">{listText(analysis.possible_causes)}</Descriptions.Item>
-        <Descriptions.Item label="处理建议">{listText(analysis.suggested_actions)}</Descriptions.Item>
-        <Descriptions.Item label="推荐执行项">{analysis.recommended_playbooks.length ? analysis.recommended_playbooks.map((item) => item.playbook_id).filter(Boolean).join('，') : '无'}</Descriptions.Item>
-        <Descriptions.Item label="审批判断"><Tag color={status.color}>{status.label}</Tag></Descriptions.Item>
+      <Descriptions bordered size="small" column={1} title={translate('aiAnalysisResults')}>
+        <Descriptions.Item label={translate('analyzed')}>{formatChinaTime(analysis.created_at)}</Descriptions.Item>
+        <Descriptions.Item label={translate('aiRiskAssessment')}><Tag color={severityColor(analysis.severity)}>{severityText()[analysis.severity] ?? analysis.severity}</Tag></Descriptions.Item>
+        <Descriptions.Item label={translate('confidence')}>{analysis.confidence === null || analysis.confidence === undefined ? translate('none') : `${Math.round(analysis.confidence * 100)}%`}</Descriptions.Item>
+        <Descriptions.Item label={translate('possibleCauses')}>{listText(analysis.possible_causes)}</Descriptions.Item>
+        <Descriptions.Item label={translate('recommendations')}>{listText(analysis.suggested_actions)}</Descriptions.Item>
+        <Descriptions.Item label={translate('suggestedActions')}>{analysis.recommended_playbooks.length ? analysis.recommended_playbooks.map((item) => item.playbook_id).filter(Boolean).join('，') : translate('none')}</Descriptions.Item>
+        <Descriptions.Item label={translate('approvalAssessment')}><Tag color={status.color}>{status.label}</Tag></Descriptions.Item>
       </Descriptions>
-    </> : <Alert type="info" showIcon message="尚未进行 AI 分析" description="完成 AI 分析后，这里会保留分析结论、处理建议和审批判断。" />}
+    </> : !waiting && !progress && <Alert type="info" showIcon message={translate('noAiAnalysisYet')} description={translate('analysisResultsRecommendationsAndApprovalRequirementsWill')} />}
   </Space>;
 }
 
-export function EventCenter({ incidents, openCount, highCount, aiCount, role, loading, working, request, runAction, onCreateApproval }: EventProps) {
+export function EventCenter({ incidents, focus, openCount, highCount, aiCount, role, loading, working, request, runAction, onCreateApproval }: EventProps) {
   const canManage = role === 'system_admin' || role === 'operations_user';
-  const [detail, setDetail] = useState<{ title: string; incident: IncidentRow } | null>(null);
+  const { t } = useLanguage();
+  const [detail, setDetail] = useState<{ title: 'incidentDetails' | 'aiAnalysisLabel'; incident: IncidentRow } | null>(null);
+  const handled = useRef<BriefIncident>();
+  const [changed, setChanged] = useState(false);
+  useEffect(() => {
+    if (!focus || loading || handled.current === focus) return;
+    handled.current = focus;
+    const row = incidents.find((item) => item.incident_id === focus.id);
+    if (!row || row.status !== 'open' || row.evidence_revision !== focus.revision) {
+      setChanged(true);
+      return;
+    }
+    setDetail({ title: 'incidentDetails', incident: row });
+  }, [focus, loading, incidents]);
+
+  function title(row: IncidentRow) {
+    const rule = !Array.isArray(row.evidence) && row.evidence?.rule_id;
+    return rule && /^[a-z0-9_]+$/.test(rule) ? t('rule_' + rule, { defaultValue: row.title }) : row.title;
+  }
   // While a queued analysis is open in the drawer, poll the incident list and
   // swap in the completed analysis once it lands. Polls reschedule with
   // setTimeout (never setInterval) so a slow fetch cannot overlap the next.
   useEffect(() => {
-    if (!detail || detail.incident.latest_analysis?.status !== 'queued') return;
+    if (!detail || !isAnalyzing(detail.incident)) return;
     let cancelled = false;
     let timer: number | undefined;
     const poll = async () => {
       try {
         const rows = await request<{ items: IncidentRow[] }>('/api/incidents');
         const updated = rows.items.find((row) => row.incident_id === detail.incident.incident_id);
-        if (!cancelled && updated && (!updated.latest_analysis || updated.latest_analysis.status !== 'queued')) {
+        if (!cancelled && updated && (updated.latest_analysis || updated.diagnosis ||
+          updated.status !== 'open' || updated.evidence_revision !== detail.incident.evidence_revision)) {
           setDetail({ title: detail.title, incident: updated });
           return;
         }
@@ -209,33 +365,45 @@ export function EventCenter({ incidents, openCount, highCount, aiCount, role, lo
     };
   }, [detail, request]);
   return <>
+    {changed && <Alert type="warning" showIcon closable message={t('briefChanged')} />}
     <div className="summary-grid">
-      <Card size="small" loading={loading}><Statistic title="事件总数" value={incidents.length} /></Card>
-      <Card size="small" loading={loading}><Statistic title="未处理事件" value={openCount} /></Card>
-      <Card size="small" loading={loading}><Statistic title="高危事件" value={highCount} /></Card>
-      <Card size="small" loading={loading}><Statistic title="AI 分析" value={aiCount} /></Card>
+      <Card size="small" loading={loading}><Statistic title={translate('totalIncidents')} value={incidents.length} /></Card>
+      <Card size="small" loading={loading}><Statistic title={translate('openIncidents')} value={openCount} /></Card>
+      <Card size="small" loading={loading}><Statistic title={translate('highRiskIncidents')} value={highCount} /></Card>
+      <Card size="small" loading={loading}><Statistic title={translate('aiAnalysis')} value={aiCount} /></Card>
     </div>
     <section className="single-panel">
-      <Card title="事件列表" size="small" loading={loading}>
+      <Card title={translate('incidentList')} size="small" loading={loading}>
         <Table rowKey="incident_id" size="small" pagination={{ pageSize: 15, hideOnSinglePage: true }} dataSource={incidents} columns={[
-          { title: '标题', dataIndex: 'title' },
-          { title: '级别', dataIndex: 'severity', render: (value: string) => <Tag color={severityColor(value)}>{severityText[value] ?? value}</Tag> },
-          { title: '状态', dataIndex: 'status', render: (value: string) => <Tag color={statusColor(value)}>{statusText[value] ?? value}</Tag> },
-          { title: 'AI 判断', dataIndex: 'latest_analysis', render: (value: LatestAnalysis | undefined) => { const status = aiAnalysisStatus(value); return <Tag color={status.color}>{status.label}</Tag>; } },
-          { title: '关联资产', dataIndex: 'asset_ids', render: (value: string[]) => value?.join('，') || '-' },
-          { title: '操作', render: (_, row: IncidentRow) => <Space size={6} wrap>
-            <Button size="small" onClick={() => setDetail({ title: `事件详情：${row.title}`, incident: row })}>查看详情</Button>
-            {canManage ? <Button size="small" loading={working} onClick={() => runAction('AI 分析完成', async () => {
-              const result = await request<LatestAnalysis>(`/api/incidents/${row.incident_id}/analyze`, postBody({ data_policy: 'controlled_raw' }));
-              setDetail({ title: `AI 分析：${row.title}`, incident: { ...row, latest_analysis: result } });
+          { title: translate('title'), render: (_, row: IncidentRow) => title(row) },
+          { title: translate('severity'), dataIndex: 'severity', render: (value: string) => <Tag color={severityColor(value)}>{severityText()[value] ?? value}</Tag> },
+          { title: translate('status'), dataIndex: 'status', render: (value: string) => <Tag color={statusColor(value)}>{statusText()[value] ?? value}</Tag> },
+          { title: t('riskFollowUp'), filters: riskStates.map(value => ({ text: t('riskState_' + value), value })),
+            onFilter: (value, row) => row.risk_review?.state === value,
+            render: (_, row: IncidentRow) => row.risk_review
+              ? <div>{t('riskState_' + row.risk_review.state)}
+                {row.risk_review.cause && <div><Tag color="gold">{t('riskFlag_' + row.risk_review.cause)}</Tag></div>}</div>
+              : '—' },
+          { title: translate('aiAssessment'), dataIndex: 'latest_analysis', render: (value: LatestAnalysis | undefined, row: IncidentRow) => {
+            if (row.diagnosis && !value) return <Tag color={isAnalyzing(row) ? 'processing' : 'gold'}>{t('diagnosis_' + row.diagnosis.state)}</Tag>;
+            const status = aiAnalysisStatus(value);
+            return <Tag color={status.color}>{status.label}</Tag>;
+          } },
+          { title: translate('relatedAssets'), dataIndex: 'asset_ids', render: (value: string[]) => value?.join('，') || '-' },
+          { title: translate('actions'), render: (_, row: IncidentRow) => <Space size={6} wrap>
+            <Button size="small" onClick={() => setDetail({ title: 'incidentDetails', incident: row })}>{translate('viewDetails')}</Button>
+            {canManage && row.status === 'open' && !row.diagnosis ? <Button size="small" loading={working} onClick={() => runAction(translate('analysisReceived'), async () => {
+              const result = await request<LatestAnalysis>(`/api/incidents/${row.incident_id}/analyze`, postBody({ data_policy: 'strict' }));
+              setDetail({ title: 'aiAnalysisLabel', incident: { ...row, latest_analysis: result } });
               return result;
-            })}>AI 分析</Button> : null}
-            {canManage && row.latest_analysis?.approval_required ? <Button size="small" type="primary" onClick={() => onCreateApproval(row)}>发起审批</Button> : null}
+            })}>{translate('aiAnalysis')}</Button> : null}
+            {canManage && row.status === 'open' && row.latest_analysis?.approval_required ? <Button size="small" type="primary" onClick={() => onCreateApproval(row)}>{translate('requestApproval')}</Button> : null}
           </Space> },
         ]} />
       </Card>
     </section>
-    <Drawer title={detail?.title} width="min(680px, 100vw)" open={Boolean(detail)} onClose={() => setDetail(null)}>{detail ? <EventDetail incident={detail.incident} /> : null}</Drawer>
+    <Drawer title={detail && translate(detail.title, { v0: title(detail.incident) })} width="min(680px, 100vw)" open={Boolean(detail)} onClose={() => setDetail(null)}>{detail ? <EventDetail incident={detail.incident} request={request}
+      canReview={role === 'system_admin'} runAction={runAction} onSaved={() => setDetail(null)} /> : null}</Drawer>
   </>;
 }
 
@@ -244,31 +412,31 @@ export function ApprovalCenter({ approvals, actionRuns, pendingCount, successRat
   const [detail, setDetail] = useState<{ title: string; content: React.ReactNode } | null>(null);
   return <>
     <div className="summary-grid">
-      <Card size="small" loading={loading}><Statistic title="审批总数" value={approvals.length} /></Card>
-      <Card size="small" loading={loading}><Statistic title="待审批" value={pendingCount} /></Card>
-      <Card size="small" loading={loading}><Statistic title="执行记录" value={actionRuns.length} /></Card>
-      <Card size="small" loading={loading}><Statistic title="执行成功率" value={successRate} suffix="%" /></Card>
+      <Card size="small" loading={loading}><Statistic title={translate('totalApprovals')} value={approvals.length} /></Card>
+      <Card size="small" loading={loading}><Statistic title={translate('pendingApproval')} value={pendingCount} /></Card>
+      <Card size="small" loading={loading}><Statistic title={translate('executionHistory')} value={actionRuns.length} /></Card>
+      <Card size="small" loading={loading}><Statistic title={translate('executionSuccessRate')} value={successRate} suffix="%" /></Card>
     </div>
     <section className="workbench">
-      <Card title="审批请求" size="small" loading={loading}>
+      <Card title={translate('approvalRequests')} size="small" loading={loading}>
         <Table rowKey="approval_request_id" size="small" pagination={{ pageSize: 10, hideOnSinglePage: true }} dataSource={approvals} columns={[
-          { title: '审批 ID', dataIndex: 'approval_request_id' },
+          { title: translate('approvalId'), dataIndex: 'approval_request_id' },
           { title: 'Playbook', dataIndex: 'playbook_id' },
-          { title: '状态', dataIndex: 'status', render: (value: string) => <Tag color={statusColor(value)}>{statusText[value] ?? value}</Tag> },
-          { title: '操作', render: (_, row: ApprovalRow) => <Space size={6} wrap>
-            <Button size="small" onClick={() => setDetail({ title: `审批详情：${row.approval_request_id}`, content: <JsonDetail value={row} /> })}>查看详情</Button>
-            {canManage ? <Button size="small" type="primary" disabled={row.status !== 'pending'} loading={working} onClick={() => runAction('审批已批准', () => request(`/api/approvals/${row.approval_request_id}/approve`, postBody({})))}>批准</Button> : null}
-            {canManage ? <Button size="small" danger disabled={row.status !== 'pending'} loading={working} onClick={() => runAction('审批已拒绝', () => request(`/api/approvals/${row.approval_request_id}/reject`, postBody({})))}>拒绝</Button> : null}
+          { title: translate('status'), dataIndex: 'status', render: (value: string) => <Tag color={statusColor(value)}>{statusText()[value] ?? value}</Tag> },
+          { title: translate('actions'), render: (_, row: ApprovalRow) => <Space size={6} wrap>
+            <Button size="small" onClick={() => setDetail({ title: translate('approvalDetails', { v0: row.approval_request_id }), content: <JsonDetail value={row} /> })}>{translate('viewDetails')}</Button>
+            {canManage ? <Button size="small" type="primary" disabled={row.status !== 'pending'} loading={working} onClick={() => runAction(translate('requestApproved'), () => request(`/api/approvals/${row.approval_request_id}/approve`, postBody({})))}>{translate('approve')}</Button> : null}
+            {canManage ? <Button size="small" danger disabled={row.status !== 'pending'} loading={working} onClick={() => runAction(translate('requestRejected'), () => request(`/api/approvals/${row.approval_request_id}/reject`, postBody({})))}>{translate('reject')}</Button> : null}
           </Space> },
         ]} />
       </Card>
-      <Card title="执行记录" size="small" loading={loading}>
+      <Card title={translate('executionHistory')} size="small" loading={loading}>
         <Table rowKey="action_run_id" size="small" pagination={{ pageSize: 10, hideOnSinglePage: true }} dataSource={actionRuns} columns={[
-          { title: '执行 ID', dataIndex: 'action_run_id' },
-          { title: '审批 ID', dataIndex: 'approval_request_id' },
-          { title: '状态', dataIndex: 'status', render: (value: string) => <Tag color={statusColor(value)}>{statusText[value] ?? value}</Tag> },
-          { title: '验证', dataIndex: 'verification_result', render: (value: ActionRunRow['verification_result']) => value?.summary || '-' },
-          { title: '操作', render: (_, row: ActionRunRow) => <Button size="small" onClick={() => setDetail({ title: `执行详情：${row.action_run_id}`, content: renderActionRunDetail(row) })}>查看详情</Button> },
+          { title: translate('executionId'), dataIndex: 'action_run_id' },
+          { title: translate('approvalId'), dataIndex: 'approval_request_id' },
+          { title: translate('status'), dataIndex: 'status', render: (value: string) => <Tag color={statusColor(value)}>{statusText()[value] ?? value}</Tag> },
+          { title: translate('verification'), dataIndex: 'verification_result', render: (value: ActionRunRow['verification_result']) => value?.summary || '-' },
+          { title: translate('actions'), render: (_, row: ActionRunRow) => <Button size="small" onClick={() => setDetail({ title: translate('executionDetails', { v0: row.action_run_id }), content: renderActionRunDetail(row) })}>{translate('viewDetails')}</Button> },
         ]} />
       </Card>
     </section>
@@ -279,22 +447,22 @@ export function ApprovalCenter({ approvals, actionRuns, pendingCount, successRat
 function renderActionRunDetail(row: ActionRunRow) {
   const checks = row.verification_result?.checks ?? [];
   const failedCheck = checks.find((check) => check.status !== 'success');
-  const failureReason = row.status === 'success' ? '无' : (failedCheck?.message || row.stderr || '执行失败，请检查错误输出和验证检查。');
+  const failureReason = row.status === 'success' ? translate('none') : (failedCheck?.message || row.stderr || translate('executionFailedReviewTheErrorOutputAnd'));
   return <Space direction="vertical" size={14} className="full-width">
-    <Card title="基础信息" size="small"><Descriptions bordered size="small" column={1}>
-      <Descriptions.Item label="执行 ID">{row.action_run_id}</Descriptions.Item>
-      <Descriptions.Item label="审批 ID">{row.approval_request_id}</Descriptions.Item>
-      <Descriptions.Item label="状态"><Tag color={statusColor(row.status)}>{statusText[row.status] ?? row.status}</Tag></Descriptions.Item>
-      <Descriptions.Item label="退出码">{row.exit_code ?? '-'}</Descriptions.Item>
-      <Descriptions.Item label="验证结果">{row.verification_result ? <Tag color={statusColor(row.verification_result.status)}>{row.verification_result.summary}</Tag> : '暂无'}</Descriptions.Item>
+    <Card title={translate('detailsLabel')} size="small"><Descriptions bordered size="small" column={1}>
+      <Descriptions.Item label={translate('executionId')}>{row.action_run_id}</Descriptions.Item>
+      <Descriptions.Item label={translate('approvalId')}>{row.approval_request_id}</Descriptions.Item>
+      <Descriptions.Item label={translate('status')}><Tag color={statusColor(row.status)}>{statusText()[row.status] ?? row.status}</Tag></Descriptions.Item>
+      <Descriptions.Item label={translate('exitCode')}>{row.exit_code ?? '-'}</Descriptions.Item>
+      <Descriptions.Item label={translate('verificationResult')}>{row.verification_result ? <Tag color={statusColor(row.verification_result.status)}>{row.verification_result.summary}</Tag> : translate('unavailable')}</Descriptions.Item>
     </Descriptions></Card>
-    <Alert type={row.status === 'success' ? 'success' : 'error'} showIcon message={row.status === 'success' ? '执行成功' : '失败原因'} description={failureReason} />
-    <Card title="验证检查" size="small"><Table className="verification-check-list" rowKey="name" size="small" pagination={false} dataSource={checks} columns={[
-      { title: '检查项', dataIndex: 'name' },
-      { title: '检查结果', dataIndex: 'status', render: (value: string) => <Tag color={statusColor(value)}>{statusText[value] ?? value}</Tag> },
-      { title: '说明', dataIndex: 'message' },
+    <Alert type={row.status === 'success' ? 'success' : 'error'} showIcon message={row.status === 'success' ? translate('executionSucceeded') : translate('reasonForFailure')} description={failureReason} />
+    <Card title={translate('verificationChecks')} size="small"><Table className="verification-check-list" rowKey="name" size="small" pagination={false} dataSource={checks} columns={[
+      { title: translate('check'), dataIndex: 'name' },
+      { title: translate('checkResult'), dataIndex: 'status', render: (value: string) => <Tag color={statusColor(value)}>{statusText()[value] ?? value}</Tag> },
+      { title: translate('description'), dataIndex: 'message' },
     ]} /></Card>
-    <section className="action-output"><Card title="标准输出" size="small"><pre className="code-block">{row.stdout || '无'}</pre></Card><Card title="错误输出" size="small"><pre className="code-block">{row.stderr || '无'}</pre></Card></section>
-    <details><summary>查看原始数据</summary><JsonDetail value={row} /></details>
+    <section className="action-output"><Card title={translate('standardOutput')} size="small"><pre className="code-block">{row.stdout || translate('none')}</pre></Card><Card title={translate('errorOutput')} size="small"><pre className="code-block">{row.stderr || translate('none')}</pre></Card></section>
+    <details><summary>{translate('viewOriginalData')}</summary><JsonDetail value={row} /></details>
   </Space>;
 }

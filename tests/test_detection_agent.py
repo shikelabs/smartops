@@ -35,6 +35,9 @@ from center.backend.app.services.collection_jobs import CollectionRunRepository
 _POLICY = "agent_session_id != 'ags_global'"
 
 
+pytestmark = pytest.mark.usefixtures("active_agent_stage")
+
+
 def _seed_detection_assets(session) -> None:
     session.add(
         Asset(
@@ -650,17 +653,19 @@ class TestEnqueueDetectionForCollectionRun:
                 {"asset_ids": ["asset_det_1"], "template_id": "nginx_basic_collect", "purpose": "scheduled"},
                 "obs:enqueue_test",
             )
-            _seed_collection_run(
+            run = _seed_collection_run(
                 session,
                 run_id="run_enq",
                 agent_task_id=obs_task.task_id,
                 agent_event_id="agevt_test",
             )
+            run.trigger_source = "schedule"
             task_id = enqueue_detection_for_collection_run(session, "run_enq")
             assert task_id is not None
             task = session.get(AgentTask, task_id)
             assert task is not None
             assert task.agent_type == "detection"
+            assert DetectionRequest(**task.input_refs).purpose == "scheduled"
 
     def test_no_enqueue_without_agent_task(self) -> None:
         engine, session_factory = create_sqlite_memory_session_factory()

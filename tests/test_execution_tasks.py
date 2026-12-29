@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from aiops_common.agent_contracts import ExecutionTaskPlan
 from aiops_common.license import LicenseClaims
+from center.backend.app.services.licenses import LicenseStatusRepository
 from center.backend.app import main as center_main
 from center.backend.app.db.session import (
     create_sqlite_memory_session_factory,
@@ -375,6 +376,8 @@ def _configure_app(session_factory, planner: RecordingTaskPlanner, *, runtime_mo
     app.dependency_overrides[center_main.get_agent_task_enqueuer] = lambda: (lambda _task_id: None)
     state.license_claims = _active_claims()
     state.last_heartbeat_at = datetime.now(timezone.utc)
+    with session_factory() as session:
+        LicenseStatusRepository(session).upsert(state.license_claims, "active", state.last_heartbeat_at)
 
 
 def _seed_assets(session_factory) -> None:

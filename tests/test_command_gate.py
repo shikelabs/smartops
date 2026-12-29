@@ -6,6 +6,8 @@ import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
+from center.backend.app.schemas import ApprovalRequestCreate
+from center.backend.app.services.incidents import ApprovalRepository
 from center.backend.app.agents.command_gate import evaluate_im_command
 from center.backend.app.models import (
     AIAnalysisRecord,
@@ -17,10 +19,11 @@ from center.backend.app.models import (
 
 
 @pytest.fixture
-def session() -> Session:
+def session(install_execution_license) -> Session:
     engine = create_engine("sqlite+pysqlite:///:memory:")
     Base.metadata.create_all(engine)
     with Session(engine) as database_session:
+        install_execution_license(database_session)
         database_session.add(
             User(
                 id=1,
@@ -186,17 +189,17 @@ def test_request_approval_blocked_outside_active_mode(session: Session) -> None:
 
 def test_approve_command_uses_cas(session: Session) -> None:
     _seed_actionable_incident(session)
-    session.add(
-        ApprovalRequest(
-            approval_request_id="apr_1",
-            incident_id="inc_1",
+    session.flush()
+    ApprovalRepository(session).create(
+        "apr_1",
+        "inc_1",
+        ApprovalRequestCreate(
             playbook_id="nginx_reload",
             risk_level="R1",
-            status="pending",
             channel_id="conn_1",
             approval_group="ops",
             params={},
-        )
+        ),
     )
     session.commit()
 
@@ -227,17 +230,17 @@ def test_approve_uses_injected_executor_factory(session: Session) -> None:
     from center.backend.app.models import ActionRun
 
     _seed_actionable_incident(session)
-    session.add(
-        ApprovalRequest(
-            approval_request_id="apr_exec",
-            incident_id="inc_1",
+    session.flush()
+    ApprovalRepository(session).create(
+        "apr_exec",
+        "inc_1",
+        ApprovalRequestCreate(
             playbook_id="nginx_reload",
             risk_level="R1",
-            status="pending",
             channel_id="conn_1",
             approval_group="ops",
             params={"asset_id": "asset_web"},
-        )
+        ),
     )
     session.commit()
 
@@ -362,3 +365,57 @@ def test_r2_requires_system_admin(session: Session) -> None:
     assert denied is not None
     assert "R2" in denied.reply_text
     assert session.get(ApprovalRequest, "apr_r2").status == "pending"
+
+
+def test_legacy_approval_cannot_trigger_im_dispatch(session: Session) -> None:
+    from center.backend.app.models import ActionRun
+
+    _seed_actionable_incident(session)
+    session.add(ApprovalRequest(approval_request_id="apr_old", incident_id="inc_1",
+                                playbook_id="nginx_reload", risk_level="R1", status="pending",
+                                channel_id="conn_1", approval_group="ops", params={}))
+    session.commit()
+    result = evaluate_im_command("批准 apr_old", session=session, actor_user=_admin(session),
+                                 runtime_mode="active", channel_id="conn_1")
+    assert "重新申请" in result.reply_text
+    assert session.get(ApprovalRequest, "apr_old").status == "pending"
+    assert session.scalar(select(ActionRun)) is None
+
+
+@pytest.mark.parametrize("source", ["legacy", "agent"])
+def test_im_cannot_approve_when_live_license_is_missing(session: Session, source) -> None:
+    from center.backend.app.models import ActionRun, LicenseStatus
+    from center.backend.app.schemas import IMCommandRequest
+    from center.backend.app.services.im_commands import handle_im_command
+
+    _seed_actionable_incident(session)
+    session.flush()
+    approval = ApprovalRepository(session).create("apr_revoked", "inc_1", ApprovalRequestCreate(
+        playbook_id="nginx_reload", risk_level="R1", channel_id="conn_1", approval_group="ops"
+    ))
+    for record in session.scalars(select(LicenseStatus)):
+        session.delete(record)
+    session.commit()
+    if source == "legacy":
+        response = handle_im_command(session, IMCommandRequest(
+            channel_type="feishu", channel_id="conn_1", conversation_id="convo", sender_id="fixture",
+            text="批准 apr_revoked",
+        ), actor=_admin(session))
+        message = response["reply_text"]
+    else:
+        response = evaluate_im_command("批准 apr_revoked", session=session, actor_user=_admin(session),
+                                       runtime_mode="active", channel_id="conn_1")
+        message = response.reply_text
+    assert "许可" in message
+    assert approval.status == "pending"
+    assert session.scalar(select(ActionRun)) is None
+
+
+def test_im_does_not_claim_to_have_queued_a_missing_diagnosis(session: Session) -> None:
+    result = evaluate_im_command(
+        "分析 inc_1", session=session, actor_user=_admin(session),
+        runtime_mode="diagnosis", channel_id="conn_1", diagnosis_waker=lambda _: None,
+    )
+    assert "已受理" not in result.reply_text
+    assert "诊断" in result.reply_text
+    assert "diagnosis_task_id" not in result.data

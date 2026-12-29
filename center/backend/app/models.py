@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import (
     Boolean,
+    false,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -19,6 +20,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from sqlalchemy.types import TypeDecorator
 
+from aiops_common.mfa import MfaAccount
 from center.backend.app.agents.contracts import (
     AGENT_SESSION_STATUSES,
     AGENT_TASK_STATUSES,
@@ -52,7 +54,7 @@ class RuntimeSafeJSON(TypeDecorator):
         return value
 
 
-class User(Base):
+class User(MfaAccount, Base):
     __tablename__ = "users"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -67,6 +69,7 @@ class AuthSession(Base):
     __tablename__ = "auth_sessions"
 
     token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    mfa_revision: Mapped[int] = mapped_column(Integer, default=0, server_default='0', nullable=False)
     user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
@@ -234,6 +237,7 @@ class CollectionJob(Base):
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     asset_ids: Mapped[list] = mapped_column(JSON, default=list)
     template_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    baseline_targets: Mapped[dict | None] = mapped_column(JSON)
     schedule: Mapped[str] = mapped_column(String(128), default="manual")
     timezone: Mapped[str] = mapped_column(String(64), default="Asia/Shanghai", nullable=False)
     next_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -241,6 +245,22 @@ class CollectionJob(Base):
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class HostBaselineVersion(Base):
+    """Append-only confirmations survive removal of the associated asset and run."""
+
+    __tablename__ = "host_baseline_versions"
+
+    asset_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, primary_key=True)
+    target_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    source_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    run_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    file_hashes: Mapped[dict] = mapped_column(JSON, nullable=False)
+    actor_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    restored_from: Mapped[int | None] = mapped_column(Integer)
+    approved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
 
 class CollectionRun(Base):
@@ -253,6 +273,7 @@ class CollectionRun(Base):
             postgresql_where=text(ACTIVE_COLLECTION_RUN_INDEX_PREDICATE),
             sqlite_where=text(ACTIVE_COLLECTION_RUN_INDEX_PREDICATE),
         ),
+        Index("ix_collection_runs_job_time", "job_id", "created_at", "run_id"),
         Index("uq_collection_runs_agent_task_id", "agent_task_id", unique=True),
         Index("uq_collection_runs_agent_event_id", "agent_event_id", unique=True),
     )
@@ -283,10 +304,25 @@ class CollectionRun(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
+class AuthLogCheckpoint(Base):
+    """One bounded local cursor for each asset in an authentication log batch."""
+
+    __tablename__ = "auth_log_checkpoints"
+
+    run_id: Mapped[str] = mapped_column(String(64), ForeignKey("collection_runs.run_id", ondelete="CASCADE"), primary_key=True)
+    asset_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    target_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    window_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    last_fingerprint: Mapped[str | None] = mapped_column(String(64))
+    continuity: Mapped[str] = mapped_column(String(24), nullable=False)
+    new_records: Mapped[int | None] = mapped_column(Integer)
+
+
 class LogEvent(Base):
     __tablename__ = "log_events"
     __table_args__ = (
         Index("ix_log_events_collection_run_id", "collection_run_id"),
+        Index("ix_log_events_source_occurred", "source_type", "occurred_at"),
     )
 
     event_id: Mapped[str] = mapped_column(String(64), primary_key=True)
@@ -297,6 +333,9 @@ class LogEvent(Base):
     asset_id: Mapped[str] = mapped_column(String(64), ForeignKey("assets.asset_id"))
     source_type: Mapped[str] = mapped_column(String(64), nullable=False)
     timestamp: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    # timestamp remains the collection time for older consumers.
+    occurred_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    source_timezone: Mapped[str | None] = mapped_column(String(6))
     severity: Mapped[str] = mapped_column(String(32), nullable=False)
     message: Mapped[str] = mapped_column(Text, nullable=False)
     fingerprint: Mapped[str] = mapped_column(String(128), nullable=False)
@@ -316,6 +355,26 @@ class Incident(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
+class IncidentRiskReview(Base):
+    """Local human decisions. Never use a review to grant access or suppress detection."""
+
+    __tablename__ = "incident_risk_reviews"
+
+    incident_id: Mapped[str] = mapped_column(String(64), ForeignKey("incidents.incident_id"), primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, primary_key=True)
+    evidence_revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    rule_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    rule_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    asset_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    target_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    actor_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    state: Mapped[str] = mapped_column(String(32), nullable=False)
+    reason: Mapped[str] = mapped_column(String(48), nullable=False)
+    reviewed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    verification_run_id: Mapped[str | None] = mapped_column(String(64))
 
 
 class AIAnalysisRecord(Base):
@@ -476,12 +535,14 @@ class NotificationPolicyConfiguration(Base):
     config_id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
     recipient_groups: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
     event_groups: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    event_locales: Mapped[dict | None] = mapped_column(JSON, default=dict, nullable=True)
     enabled_events: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
 
 class IMChannel(Base):
     __tablename__ = "im_channels"
+    locale: Mapped[str] = mapped_column(String(5), default="zh-CN", server_default="zh-CN", nullable=False)
 
     channel_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     channel_type: Mapped[str] = mapped_column(String(32), nullable=False)
@@ -577,6 +638,7 @@ class NotificationOutboxEvent(Base):
 
 class NotificationOutboxDelivery(Base):
     __tablename__ = "notification_outbox_deliveries"
+    locale: Mapped[str] = mapped_column(String(5), default="zh-CN", server_default="zh-CN", nullable=False)
     __table_args__ = (
         UniqueConstraint("event_id", "channel_id", name="uq_notification_outbox_delivery_event_channel"),
         Index("ix_notification_outbox_deliveries_status_updated", "status", "updated_at"),
@@ -607,6 +669,7 @@ class LicenseStatus(Base):
     last_heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime)
     token_payload: Mapped[dict] = mapped_column(JSON, default=dict)
     encrypted_license_token: Mapped[str | None] = mapped_column(Text)
+    supports_diagnosis_locale: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
 
 
 class SystemAuditLog(Base):

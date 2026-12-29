@@ -27,7 +27,7 @@ class AIProviderConfig:
     endpoint: str
     api_key: str
     model: str = "default"
-    data_policy: str = "controlled_raw"
+    data_policy: str = "strict"
     timeout_seconds: int = 30
 
 

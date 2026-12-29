@@ -24,6 +24,7 @@ class IMChannelRepository:
         channel = IMChannel(
             channel_id=self._next_channel_id(),
             channel_type=payload.channel_type,
+            locale=payload.locale,
             webhook_url_encrypted=seal_webhook_url(payload.webhook_url),
             signing_secret_encrypted=seal_webhook_url(payload.signing_secret) if payload.signing_secret else None,
             enabled=payload.enabled,
@@ -48,6 +49,7 @@ def im_channel_to_dict(channel: IMChannel) -> dict[str, object]:
         "channel_id": channel.channel_id,
         "channel_type": channel.channel_type,
         "enabled": channel.enabled,
+        "locale": channel.locale,
         "has_signing_secret": bool(channel.signing_secret_encrypted),
     }
 

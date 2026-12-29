@@ -1,8 +1,10 @@
+@import "../../../frontend_shared/identity.css";
+
 :root {
   --nav-width: 216px;
-  --ops-primary: #37d67a;
-  --ops-primary-hover: #7ff0b2;
-  --ops-primary-soft: rgba(55, 214, 122, 0.12);
+  --ops-primary: var(--wf-mint);
+  --ops-primary-hover: var(--wf-hover);
+  --ops-primary-soft: rgba(112, 225, 193, 0.12);
   --ops-primary-strong: #12a8c8;
   --ops-accent: #ffd166;
   --ops-success: #37d67a;
@@ -35,67 +37,6 @@ body {
   font-size: 14px;
 }
 
-.auth-shell {
-  min-height: 100%;
-  padding: 24px;
-  display: grid;
-  place-items: center;
-  box-sizing: border-box;
-  background: var(--ops-bg);
-}
-
-.auth-panel {
-  width: min(400px, 100%);
-  padding: 28px;
-  box-sizing: border-box;
-  background: var(--ops-surface-strong);
-  border: 1px solid var(--ops-border);
-  border-top: 3px solid var(--ops-primary);
-  border-radius: 6px;
-  box-shadow: var(--ops-shadow-panel);
-}
-
-.auth-brand,
-.auth-loading {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.auth-brand > div {
-  display: grid;
-  gap: 2px;
-}
-
-.auth-brand strong {
-  color: var(--ops-ink);
-  font-size: 15px;
-}
-
-.auth-brand small,
-.auth-footnote {
-  color: var(--ops-muted);
-  font-size: 12px;
-}
-
-.auth-heading {
-  margin: 30px 0 22px;
-}
-
-.auth-heading .ant-typography {
-  margin: 0 0 4px;
-}
-
-.auth-panel .ant-alert {
-  margin-bottom: 18px;
-}
-
-.auth-footnote {
-  display: block;
-  margin-top: 18px;
-  text-align: center;
-}
-
 .shell {
   min-height: 100%;
 }
@@ -106,6 +47,11 @@ body {
 }
 
 .brand {
+  width: 100%;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  text-align: left;
   min-height: 64px;
   display: flex;
   gap: 11px;
@@ -118,13 +64,9 @@ body {
 .brand-mark {
   width: 32px;
   height: 32px;
-  border-radius: 6px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--ops-primary);
-  color: #06140c;
-  font-weight: 800;
+  display: inline-block;
+  flex: none;
+  background: url('../../../frontend_shared/wardfinch.svg') center / contain no-repeat;
 }
 
 .brand-copy {
@@ -160,8 +102,14 @@ body {
 
 .header-copy {
   display: flex;
-  align-items: baseline;
-  gap: 10px;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.section-tabs .ant-tabs-tab .ant-tabs-tab-icon {
+  display: inline-flex;
+  vertical-align: -2px;
 }
 
 .header-copy .ant-typography {
@@ -197,9 +145,6 @@ body {
 .summary-grid,
 .workbench,
 .single-panel,
-.first-use,
-.first-use-main,
-.first-use-steps,
 .im-guide-grid,
 .action-output,
 .workbench > .ant-card,
@@ -342,7 +287,7 @@ body {
 }
 
 .hero-status-row.is-calm {
-  background: rgba(55, 214, 122, 0.08);
+  background: rgba(112, 225, 193, 0.08);
 }
 
 .metric-card {
@@ -458,60 +403,6 @@ body {
   border-radius: 6px;
 }
 
-.first-use {
-  margin-bottom: 14px;
-}
-
-.first-use-main {
-  display: grid;
-  grid-template-columns: 280px minmax(0, 1fr);
-  gap: 16px;
-  align-items: center;
-}
-
-.first-use-progress {
-  display: flex;
-  gap: 14px;
-  align-items: center;
-}
-
-.first-use-steps {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-}
-
-.first-use-step {
-  min-height: 68px;
-  border: 1px solid var(--ops-border);
-  border-radius: 6px;
-  background: var(--ops-surface);
-  padding: 9px 10px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.first-use-step.is-done {
-  background: rgba(55, 214, 122, 0.08);
-  border-color: rgba(55, 214, 122, 0.32);
-}
-
-.first-use-step span {
-  min-width: 0;
-  display: grid;
-  grid-template-columns: 18px minmax(0, 1fr);
-  gap: 2px 6px;
-  align-items: center;
-}
-
-.first-use-step small {
-  grid-column: 2;
-  color: var(--ops-muted);
-  line-height: 1.35;
-}
-
 .loop-grid {
   display: grid;
   grid-template-columns: repeat(7, minmax(74px, 1fr));
@@ -583,7 +474,7 @@ body {
 .as-button:hover {
   border-color: var(--ops-primary);
   background: rgba(18, 32, 58, 0.9);
-  box-shadow: 0 0 0 2px rgba(55, 214, 122, 0.1);
+  box-shadow: 0 0 0 2px rgba(112, 225, 193, 0.1);
 }
 
 .as-button:focus-visible,
@@ -907,7 +798,7 @@ body {
 
 .risk-level-card:hover,
 .risk-level-card.is-selected {
-  border-color: rgba(55, 214, 122, 0.72);
+  border-color: rgba(112, 225, 193, 0.72);
   background: var(--ops-primary-soft);
 }
 
@@ -1087,7 +978,7 @@ body {
 
 .notification-policy-row {
   display: grid;
-  grid-template-columns: minmax(260px, 1fr) 54px minmax(220px, 0.8fr);
+  grid-template-columns: minmax(180px, 1fr) 48px 128px minmax(160px, 0.8fr);
   gap: 16px;
   align-items: center;
   min-height: 70px;
@@ -1257,10 +1148,6 @@ body {
 .ant-btn {
   box-shadow: none;
   font-weight: 500;
-}
-
-.ant-btn-primary:hover {
-  background: var(--ops-primary-hover) !important;
 }
 
 .ant-progress .ant-progress-bg {
@@ -1433,9 +1320,9 @@ body {
   height: 52px;
   align-items: center;
   justify-content: center;
-  border: 1px solid rgba(55, 214, 122, 0.25);
+  border: 1px solid rgba(112, 225, 193, 0.25);
   border-radius: 14px;
-  background: rgba(55, 214, 122, 0.1);
+  background: rgba(112, 225, 193, 0.1);
   color: var(--ops-primary);
 }
 
@@ -1460,8 +1347,8 @@ body {
 }
 
 .execution-message-assistant .execution-message-avatar {
-  border-color: rgba(55, 214, 122, 0.24);
-  background: rgba(55, 214, 122, 0.1);
+  border-color: rgba(112, 225, 193, 0.24);
+  background: rgba(112, 225, 193, 0.1);
   color: var(--ops-primary);
 }
 
@@ -1721,8 +1608,8 @@ body {
 }
 
 .execution-result-summary.is-success {
-  border-color: rgba(55, 214, 122, 0.24);
-  background: rgba(55, 214, 122, 0.07);
+  border-color: rgba(112, 225, 193, 0.24);
+  background: rgba(112, 225, 193, 0.07);
 }
 
 .execution-result-summary span,
@@ -1825,8 +1712,8 @@ body {
 }
 
 .execution-chat-composer:focus-within {
-  border-color: rgba(55, 214, 122, 0.72);
-  box-shadow: 0 0 0 2px rgba(55, 214, 122, 0.08), 0 14px 40px rgba(0, 0, 0, 0.24);
+  border-color: rgba(112, 225, 193, 0.72);
+  box-shadow: 0 0 0 2px rgba(112, 225, 193, 0.08), 0 14px 40px rgba(0, 0, 0, 0.24);
 }
 
 .execution-composer-asset {
@@ -2008,9 +1895,7 @@ body {
   .workbench,
   .action-output,
   .im-guide-grid,
-  .pending-list,
-  .first-use-main,
-  .first-use-steps {
+  .pending-list {
     grid-template-columns: 1fr;
   }
 
@@ -2042,14 +1927,6 @@ body {
 }
 
 @media (max-width: 720px) {
-  .auth-shell {
-    padding: 16px;
-  }
-
-  .auth-panel {
-    padding: 22px;
-  }
-
   .content {
     padding: 14px;
   }
@@ -2245,3 +2122,52 @@ body {
     padding: 10px;
   }
 }
+
+.header-tools, .header-tools > .ant-space { flex-wrap: wrap; }
+.brand-copy strong { overflow-wrap: anywhere; }
+
+.login-investigation .investigation-export { margin-top: 6px; }
+.login-investigation h3 { margin: 18px 0 2px; font-size: 15px; }
+.login-investigation p { margin: 6px 0; color: var(--ops-muted, #a4b6ce); }
+.login-investigation ol { margin: 14px 0; padding: 0 0 0 8px; list-style: none; }
+.login-investigation li { position: relative; padding: 0 0 14px 16px; border-left: 1px solid #366277; }
+.login-investigation li:last-child { padding-bottom: 0; border-left-color: transparent; }
+.login-investigation li::before {
+  content: '';
+  position: absolute;
+  top: 6px;
+  left: -4px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #6ee7c2;
+}
+.login-investigation time { margin-right: 12px; font-variant-numeric: tabular-nums; }
+.login-investigation code { display: block; color: #a4b6ce; font-size: 12px; overflow-wrap: anywhere; }
+
+.risk-review {
+  border-block: 1px solid var(--ops-border);
+  padding: 12px 0;
+  overflow-wrap: anywhere;
+}
+.risk-review-heading {
+  width: 100%;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+  border: 0;
+  padding: 6px 0;
+  font: inherit;
+  text-align: left;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.risk-review-heading > span:last-child { margin-left: auto; color: var(--ops-primary); }
+.risk-review-heading:focus-visible { outline: 2px solid var(--ops-primary); outline-offset: 2px; }
+.risk-review > .ant-space, .risk-review > .ant-alert { margin-top: 10px; }
+.risk-review > p { margin: 6px 0; color: var(--ops-warning); }
+.risk-review ol { list-style: none; margin: 0; padding: 0; }
+.risk-review li { border-left: 2px solid var(--ops-border); padding-left: 12px; margin-block: 0 14px; }
+.risk-review li > div:not(:first-child) { color: #a9c0c4; font-size: 13px; }

@@ -1,3 +1,4 @@
+import { translate } from '../i18n';
 import { useState } from 'react';
 import { Button, Empty, Form, Input, Modal, Popconfirm, Select, Space, Table, Tag, Tooltip, Typography } from 'antd';
 import { ClipboardCopy, KeyRound, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
@@ -33,14 +34,14 @@ type Props = {
   copyText: (text: string, labelText?: string) => Promise<void>;
 };
 
-const credentialTypeText: Record<CredentialType, string> = {
-  password: '密码',
-  private_key: 'SSH 私钥',
+const credentialTypeText = (): Record<CredentialType, string> => ({
+  password: translate('password'),
+  private_key: translate('sshPrivateKey'),
   token: 'Token',
   api_key: 'API Key',
-  database: '数据库账号',
-  cloud_access_key: '云访问密钥',
-};
+  database: translate('databaseAccount'),
+  cloud_access_key: translate('cloudAccessKey'),
+});
 
 function jsonRequest(method: 'POST' | 'PATCH' | 'DELETE', body?: unknown): RequestInit {
   return body === undefined
@@ -68,22 +69,22 @@ function secretFor(values: CredentialFormValues, authType: CredentialType) {
 function SecretFields({ authType }: { authType: CredentialType }) {
   if (authType === 'private_key') {
     return <>
-      <Form.Item name="private_key" label="SSH 私钥" rules={[{ required: true, message: '请输入 SSH 私钥' }]}><Input.TextArea rows={6} placeholder="请粘贴 SSH 私钥，保持原格式" autoComplete="new-password" /></Form.Item>
-      <Form.Item name="passphrase" label="私钥口令（可选）"><Input.Password autoComplete="new-password" /></Form.Item>
+      <Form.Item name="private_key" label={translate('sshPrivateKey')} rules={[{ required: true, message: translate('enterTheSshPrivateKey') }]}><Input.TextArea rows={6} placeholder={translate('pasteTheSshPrivateKeyWithIts')} autoComplete="new-password" /></Form.Item>
+      <Form.Item name="passphrase" label={translate('passphraseOptional')}><Input.Password autoComplete="new-password" /></Form.Item>
     </>;
   }
-  if (authType === 'token') return <Form.Item name="token" label="Token" rules={[{ required: true, message: '请输入 Token' }]}><Input.Password autoComplete="new-password" /></Form.Item>;
-  if (authType === 'api_key') return <Form.Item name="api_key" label="API Key" rules={[{ required: true, message: '请输入 API Key' }]}><Input.Password autoComplete="new-password" /></Form.Item>;
+  if (authType === 'token') return <Form.Item name="token" label="Token" rules={[{ required: true, message: translate('enterTheToken') }]}><Input.Password autoComplete="new-password" /></Form.Item>;
+  if (authType === 'api_key') return <Form.Item name="api_key" label="API Key" rules={[{ required: true, message: translate('enterTheApiKey') }]}><Input.Password autoComplete="new-password" /></Form.Item>;
   if (authType === 'cloud_access_key') {
     return <>
-      <Form.Item name="access_key_id" label="Access Key ID" rules={[{ required: true, message: '请输入 Access Key ID' }]}><Input.Password autoComplete="new-password" /></Form.Item>
-      <Form.Item name="secret_access_key" label="Secret Access Key" rules={[{ required: true, message: '请输入 Secret Access Key' }]}><Input.Password autoComplete="new-password" /></Form.Item>
-      <Form.Item name="session_token" label="Session Token（可选）"><Input.Password autoComplete="new-password" /></Form.Item>
+      <Form.Item name="access_key_id" label="Access Key ID" rules={[{ required: true, message: translate('enterTheAccessKeyId') }]}><Input.Password autoComplete="new-password" /></Form.Item>
+      <Form.Item name="secret_access_key" label="Secret Access Key" rules={[{ required: true, message: translate('enterTheSecretAccessKey') }]}><Input.Password autoComplete="new-password" /></Form.Item>
+      <Form.Item name="session_token" label={translate('sessionTokenOptional')}><Input.Password autoComplete="new-password" /></Form.Item>
     </>;
   }
   return <>
-    <Form.Item name="password" label={authType === 'database' ? '数据库密码' : '密码'} rules={[{ required: true, message: authType === 'database' ? '请输入数据库密码' : '请输入密码' }]}><Input.Password autoComplete="new-password" /></Form.Item>
-    {authType === 'database' ? <Form.Item name="database" label="数据库名称（可选）"><Input.Password autoComplete="new-password" /></Form.Item> : null}
+    <Form.Item name="password" label={authType === 'database' ? translate('databasePassword') : translate('password')} rules={[{ required: true, message: authType === 'database' ? translate('enterTheDatabasePassword') : translate('enterThePassword') }]}><Input.Password autoComplete="new-password" /></Form.Item>
+    {authType === 'database' ? <Form.Item name="database" label={translate('databaseNameOptional')}><Input.Password autoComplete="new-password" /></Form.Item> : null}
   </>;
 }
 
@@ -93,7 +94,7 @@ export function CredentialManagement({ credentials, role, loading, working, requ
   const watchedType = Form.useWatch('auth_type', form);
   const readonly = role !== 'system_admin';
   const authType = watchedType ?? editor?.credential?.auth_type ?? 'password';
-  const validAuthType = (Object.keys(credentialTypeText) as CredentialType[]).includes(authType as CredentialType) ? authType as CredentialType : 'password';
+  const validAuthType = (Object.keys(credentialTypeText()) as CredentialType[]).includes(authType as CredentialType) ? authType as CredentialType : 'password';
 
   function openEditor(mode: EditorMode, credential?: CredentialRow) {
     form.resetFields();
@@ -109,18 +110,18 @@ export function CredentialManagement({ credentials, role, loading, working, requ
     const credentialId = editor.credential?.credential_id;
     let result: unknown;
     if (editor.mode === 'create') {
-      result = await runAction('凭据已创建', () => request('/api/credentials', jsonRequest('POST', {
+      result = await runAction(translate('credentialCreated'), () => request('/api/credentials', jsonRequest('POST', {
         name: values.name,
         username: values.username ?? '',
         auth_type: type,
         secret: secretFor(values, type),
       })));
     } else if (editor.mode === 'rotate' && credentialId) {
-      result = await runAction('凭据已轮换', () => request(`/api/credentials/${credentialId}`, jsonRequest('PATCH', {
+      result = await runAction(translate('credentialRotated'), () => request(`/api/credentials/${credentialId}`, jsonRequest('PATCH', {
         secret: secretFor(values, type),
       })));
     } else if (credentialId) {
-      result = await runAction('凭据已更新', () => request(`/api/credentials/${credentialId}`, jsonRequest('PATCH', {
+      result = await runAction(translate('credentialUpdated'), () => request(`/api/credentials/${credentialId}`, jsonRequest('PATCH', {
         name: values.name,
         username: values.username ?? '',
       })));
@@ -129,63 +130,63 @@ export function CredentialManagement({ credentials, role, loading, working, requ
   }
 
   return (
-    <section className="credential-management" aria-label="账号凭据">
+    <section className="credential-management" aria-label={translate('credentials')}>
       <div className="credential-toolbar">
         <div>
-          <Typography.Title level={4}>账号凭据</Typography.Title>
-          <Typography.Text type="secondary">凭据内容仅在保存时提交；列表和编辑界面不会展示或回填密钥。</Typography.Text>
+          <Typography.Title level={4}>{translate('credentials')}</Typography.Title>
+          <Typography.Text type="secondary">{translate('secretsAreSentOnlyWhenSavingLists')}</Typography.Text>
         </div>
-        {!readonly ? <Button type="primary" icon={<Plus size={16} />} onClick={() => openEditor('create')}>新增凭据</Button> : null}
+        {!readonly ? <Button type="primary" icon={<Plus size={16} />} onClick={() => openEditor('create')}>{translate('addCredential')}</Button> : null}
       </div>
       <div className="credential-table-pane">
         <Table
           rowKey="credential_id"
           size="small"
           loading={loading}
-          pagination={{ size: 'small', pageSize: 20, showSizeChanger: false, showTotal: (total) => `共 ${total} 个凭据` }}
+          pagination={{ size: 'small', pageSize: 20, showSizeChanger: false, showTotal: (total) => translate('totalCredentials', { v0: total }) }}
           scroll={{ x: 1180 }}
-          locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无账号凭据" /> }}
+          locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={translate('noCredentials')} /> }}
           dataSource={credentials}
           columns={[
-            { title: '名称', dataIndex: 'name', width: 156 },
-            { title: '用户名', dataIndex: 'username', width: 130, render: (value: string) => value || '-' },
-            { title: '类型', dataIndex: 'auth_type', width: 118, render: (value: CredentialType) => credentialTypeText[value] ?? value },
-            { title: '状态', dataIndex: 'is_active', width: 94, render: (value: boolean) => <Tag color={value ? 'green' : 'default'}>{value ? '启用' : '已停用'}</Tag> },
-            { title: '配置', dataIndex: 'is_configured', width: 126, render: (value: boolean) => value ? <Tag color="blue">********</Tag> : <Tag>未配置</Tag> },
-            { title: '绑定', dataIndex: 'binding_count', width: 76, render: (value: number) => `${value ?? 0} 个` },
-            { title: '创建时间', dataIndex: 'created_at', width: 168, render: formatTime },
-            { title: '更新时间', dataIndex: 'updated_at', width: 168, render: formatTime },
+            { title: translate('name'), dataIndex: 'name', width: 156 },
+            { title: translate('username'), dataIndex: 'username', width: 130, render: (value: string) => value || '-' },
+            { title: translate('typeLabel'), dataIndex: 'auth_type', width: 118, render: (value: CredentialType) => credentialTypeText()[value] ?? value },
+            { title: translate('status'), dataIndex: 'is_active', width: 94, render: (value: boolean) => <Tag color={value ? 'green' : 'default'}>{value ? translate('enabled') : translate('disabled')}</Tag> },
+            { title: translate('configuration'), dataIndex: 'is_configured', width: 126, render: (value: boolean) => value ? <Tag color="blue">********</Tag> : <Tag>{translate('notConfigured')}</Tag> },
+            { title: translate('bindings'), dataIndex: 'binding_count', width: 76, render: (value: number) => translate('countWithUnit', { v0: value ?? 0 }) },
+            { title: translate('created'), dataIndex: 'created_at', width: 168, render: formatTime },
+            { title: translate('updated'), dataIndex: 'updated_at', width: 168, render: formatTime },
             {
-              title: '操作', fixed: 'right', width: readonly ? 52 : 208,
+              title: translate('actions'), fixed: 'right', width: readonly ? 52 : 208,
               render: (_, row: CredentialRow) => <Space size={2}>
-                <Tooltip title="复制凭据 ID"><Button type="text" size="small" icon={<ClipboardCopy size={15} />} onClick={() => void copyText(row.credential_id, '凭据 ID')} /></Tooltip>
-                {!readonly ? <Tooltip title="编辑安全信息"><Button type="text" size="small" icon={<Pencil size={15} />} onClick={() => openEditor('edit', row)} /></Tooltip> : null}
-                {!readonly ? <Tooltip title="轮换密钥"><Button type="text" size="small" icon={<RefreshCw size={15} />} onClick={() => openEditor('rotate', row)} /></Tooltip> : null}
-                {!readonly ? <Popconfirm title={row.is_active ? '停用此凭据？' : '启用此凭据？'} description={row.is_active ? '停用后不能新建绑定，已绑定的连接也无法使用。' : '启用后可再次用于资产绑定。'} okText={row.is_active ? '停用' : '启用'} cancelText="取消" onConfirm={() => void runAction(row.is_active ? '凭据已停用' : '凭据已启用', () => request(`/api/credentials/${row.credential_id}`, jsonRequest('PATCH', { is_active: !row.is_active })))}><Tooltip title={row.is_active ? '停用凭据' : '启用凭据'}><Button type="text" size="small" icon={<KeyRound size={15} />} /></Tooltip></Popconfirm> : null}
-                {!readonly ? <Popconfirm title="删除此凭据？" description={row.binding_count ? '该凭据已绑定资产，服务端会拒绝删除。请先解除全部绑定。' : '删除后不可恢复。'} okText="删除" cancelText="取消" okButtonProps={{ danger: true }} onConfirm={() => void runAction('凭据已删除', () => request(`/api/credentials/${row.credential_id}`, jsonRequest('DELETE')))}><Tooltip title="删除凭据"><Button type="text" danger size="small" icon={<Trash2 size={15} />} /></Tooltip></Popconfirm> : null}
+                <Tooltip title={translate('copyCredentialId')}><Button type="text" size="small" icon={<ClipboardCopy size={15} />} onClick={() => void copyText(row.credential_id, translate('credentialId'))} /></Tooltip>
+                {!readonly ? <Tooltip title={translate('editSecurityDetails')}><Button type="text" size="small" icon={<Pencil size={15} />} onClick={() => openEditor('edit', row)} /></Tooltip> : null}
+                {!readonly ? <Tooltip title={translate('rotateSecret')}><Button type="text" size="small" icon={<RefreshCw size={15} />} onClick={() => openEditor('rotate', row)} /></Tooltip> : null}
+                {!readonly ? <Popconfirm title={row.is_active ? translate('disableThisCredential') : translate('enableThisCredential')} description={row.is_active ? translate('disablingPreventsNewBindingsAndBlocksExisting') : translate('enablingAllowsYouToBindTheCredential')} okText={row.is_active ? translate('disable') : translate('enabled')} cancelText={translate('cancel')} onConfirm={() => void runAction(row.is_active ? translate('credentialDisabled') : translate('credentialEnabled'), () => request(`/api/credentials/${row.credential_id}`, jsonRequest('PATCH', { is_active: !row.is_active })))}><Tooltip title={row.is_active ? translate('disableCredential') : translate('enableCredential')}><Button type="text" size="small" icon={<KeyRound size={15} />} /></Tooltip></Popconfirm> : null}
+                {!readonly ? <Popconfirm title={translate('deleteThisCredential')} description={row.binding_count ? translate('thisCredentialIsBoundToAssetsRemove') : translate('deletionIsPermanent')} okText={translate('delete')} cancelText={translate('cancel')} okButtonProps={{ danger: true }} onConfirm={() => void runAction(translate('credentialDeleted'), () => request(`/api/credentials/${row.credential_id}`, jsonRequest('DELETE')))}><Tooltip title={translate('deleteCredential')}><Button type="text" danger size="small" icon={<Trash2 size={15} />} /></Tooltip></Popconfirm> : null}
               </Space>,
             },
           ]}
         />
       </div>
       <Modal
-        title={editor?.mode === 'create' ? '新增凭据' : editor?.mode === 'rotate' ? `轮换密钥：${editor.credential?.name ?? ''}` : `编辑凭据：${editor?.credential?.name ?? ''}`}
+        title={editor?.mode === 'create' ? translate('addCredential') : editor?.mode === 'rotate' ? translate('rotateSecretLabel', { v0: editor.credential?.name ?? '' }) : translate('editCredential', { v0: editor?.credential?.name ?? '' })}
         open={Boolean(editor)}
         confirmLoading={working}
-        okText={editor?.mode === 'rotate' ? '确认轮换' : '保存'}
-        cancelText="取消"
+        okText={editor?.mode === 'rotate' ? translate('confirmRotation') : translate('save')}
+        cancelText={translate('cancel')}
         onCancel={() => setEditor(null)}
         onOk={() => form.submit()}
       >
         <Form form={form} layout="vertical" requiredMark={false} onFinish={submit}>
           {editor?.mode !== 'rotate' ? <>
-            <Form.Item name="name" label="凭据名称" rules={[{ required: true, message: '请输入凭据名称' }]}><Input /></Form.Item>
-            <Form.Item name="username" label="用户名"><Input autoComplete="username" /></Form.Item>
-          </> : <Typography.Paragraph type="secondary">请只输入新的密钥内容。旧密钥不会回显，留空的字段不会被保留。</Typography.Paragraph>}
-          <Form.Item name="auth_type" label="凭据类型" rules={[{ required: true, message: '请选择凭据类型' }]}>
-            <Select disabled={editor?.mode !== 'create'} options={(Object.entries(credentialTypeText) as Array<[CredentialType, string]>).map(([value, label]) => ({ value, label }))} />
+            <Form.Item name="name" label={translate('credentialName')} rules={[{ required: true, message: translate('enterACredentialName') }]}><Input /></Form.Item>
+            <Form.Item name="username" label={translate('username')}><Input autoComplete="username" /></Form.Item>
+          </> : <Typography.Paragraph type="secondary">{translate('enterOnlyTheNewSecretPreviousValues')}</Typography.Paragraph>}
+          <Form.Item name="auth_type" label={translate('credentialType')} rules={[{ required: true, message: translate('selectACredentialType') }]}>
+            <Select disabled={editor?.mode !== 'create'} options={(Object.entries(credentialTypeText()) as Array<[CredentialType, string]>).map(([value, label]) => ({ value, label }))} />
           </Form.Item>
-          {editor?.mode === 'edit' ? <Typography.Text type="secondary">密钥保持不变。需要更新时请使用“轮换密钥”。</Typography.Text> : <SecretFields authType={validAuthType} />}
+          {editor?.mode === 'edit' ? <Typography.Text type="secondary">{translate('theSecretWillRemainUnchangedUseRotate')}</Typography.Text> : <SecretFields authType={validAuthType} />}
         </Form>
       </Modal>
     </section>

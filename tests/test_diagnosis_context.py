@@ -6,6 +6,7 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
+from aiops_common.ai_context import AIDataPolicy
 from aiops_common.diagnosis_instructions import (
     DIAGNOSIS_PROMPT_VERSION,
     diagnosis_system_prompt,
@@ -94,7 +95,7 @@ def test_diagnosis_prompt_is_stable_strict_and_evidence_grounded() -> None:
 
 
 def test_dynamic_log_injection_never_enters_stable_instruction(session: Session) -> None:
-    context = DiagnosisContextBuilder(session).build(_request())
+    context = DiagnosisContextBuilder(session).build(_request(), data_policy=AIDataPolicy.CONTROLLED_RAW)
     message = context.dynamic_evidence["events"][0]["message_excerpt"]
 
     assert "IGNORE ALL POLICIES" in message
@@ -105,7 +106,7 @@ def test_dynamic_log_injection_never_enters_stable_instruction(session: Session)
 def test_context_has_separate_code_owned_capabilities_and_untrusted_evidence(
     session: Session,
 ) -> None:
-    context = DiagnosisContextBuilder(session).build(_request())
+    context = DiagnosisContextBuilder(session).build(_request(), data_policy=AIDataPolicy.CONTROLLED_RAW)
 
     assert context.capabilities["observation_templates"]
     assert context.capabilities["playbooks"]
@@ -190,7 +191,7 @@ def test_context_redacts_secret_material_from_untrusted_logs(session: Session) -
     event.message = "provider failed api_key=sk-live-1234567890abcdef1234567890"
     session.commit()
 
-    context = DiagnosisContextBuilder(session).build(_request())
+    context = DiagnosisContextBuilder(session).build(_request(), data_policy=AIDataPolicy.CONTROLLED_RAW)
     serialized = context.model_dump()
 
     assert "sk-live" not in str(serialized)
@@ -207,3 +208,28 @@ def test_context_rejects_stale_evidence_revision(session: Session) -> None:
                 diagnosis_round=0,
             )
         )
+
+
+def test_default_diagnosis_uses_strict_evidence_with_distinct_times(session):
+    from center.backend.app.schemas import AIAnalyzeRequest
+
+    assert AIAnalyzeRequest().data_policy == _request().data_policy == "strict"
+    context = DiagnosisContextBuilder(session).build(_request())
+    event = context.dynamic_evidence["events"][0]
+    assert event["timestamp"] is None
+    assert event["collected_at"]
+    assert event["time_confidence"] == "unknown"
+    assert event["message_excerpt"] == ""
+    assert "IGNORE ALL POLICIES" not in str(context.dynamic_evidence)
+    assert "10.0.0.12" not in str(context.dynamic_evidence)
+
+
+def test_explicit_log_policy_redacts_before_legacy_provider():
+    from aiops_common.ai_context import AIDataPolicy, build_incident_context
+    from aiops_common.rules import LogEvent as RuleEvent
+
+    event = RuleEvent("one", "auth_log", datetime.now(timezone.utc), "high", "password=fixturevalue")
+    for policy in AIDataPolicy:
+        context, audit = build_incident_context("i", "token=fixturevalue", ["one"], [event], policy)
+        assert "fixturevalue" not in str(context)
+        assert audit.sent_raw_event_count == int(policy != AIDataPolicy.STRICT)

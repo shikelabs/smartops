@@ -1,3 +1,4 @@
+import { translate } from '../i18n';
 import { useEffect, useMemo, useRef, useState, type UIEvent } from 'react';
 import { AutoComplete, Button, Form, Input, Tag } from 'antd';
 import { Bot, Check, Plus, RefreshCw, Send, UserRound, X } from 'lucide-react';
@@ -60,33 +61,33 @@ type Props = {
   onCreated: () => Promise<void>;
 };
 
-const statusText: Record<string, string> = {
-  planning_queued: '等待 AI 规划',
-  planning: 'AI 规划中',
-  planned: '计划已生成',
-  waiting_clarification: '等待补充信息',
-  risk_assessing: '风险分析中',
-  auto_authorized: '已自动授权',
-  authorized: '已授权',
-  execution_queued: '等待执行',
-  executing: '执行中',
-  verifying: '验证中',
-  completed: '已完成',
-  blocked: '已阻断',
-  planning_failed: '生成失败',
-  unsupported: '暂不支持',
-  pending_approval: '待审批',
-  pending: '待审批',
-  approved: '已批准',
-  rejected: '已拒绝',
-  queued: '排队中',
-  running: '执行中',
-  success: '已完成',
-  failed: '执行失败',
-  cancelled: '已取消',
-  partial_failure: '部分失败',
-  uncertain: '结果待确认',
-};
+const statusText = (): Record<string, string> => ({
+  planning_queued: translate('awaitingAiPlanning'),
+  planning: translate('aiPlanning'),
+  planned: translate('planGenerated'),
+  waiting_clarification: translate('awaitingInformation'),
+  risk_assessing: translate('assessingRisk'),
+  auto_authorized: translate('automaticallyAuthorized'),
+  authorized: translate('authorized'),
+  execution_queued: translate('awaitingExecution'),
+  executing: translate('executing'),
+  verifying: translate('verifying'),
+  completed: translate('completed'),
+  blocked: translate('blocked'),
+  planning_failed: translate('generationFailed'),
+  unsupported: translate('unsupported'),
+  pending_approval: translate('pendingApproval'),
+  pending: translate('pendingApproval'),
+  approved: translate('approved'),
+  rejected: translate('rejected'),
+  queued: translate('queued'),
+  running: translate('executing'),
+  success: translate('completed'),
+  failed: translate('executionFailed'),
+  cancelled: translate('cancelled'),
+  partial_failure: translate('partiallyFailed'),
+  uncertain: translate('awaitingConfirmation'),
+});
 
 const terminalStatuses = new Set([
   'planning_failed',
@@ -101,40 +102,40 @@ const terminalStatuses = new Set([
   'blocked',
 ]);
 
-const eventText: Record<string, string> = {
-  'execution.task.created': '任务已受理',
-  'planning.started': '正在分析任务并匹配资产与能力',
-  'planning.completed': '执行计划已生成',
-  'planning.clarification_requested': '需要补充任务信息',
-  'planning.clarification_received': '已收到补充信息，重新规划',
-  'planning.unsupported': '当前没有匹配的受控执行能力',
-  'planning.failed': '任务规划失败',
-  'risk.started': '正在进行风险分析',
-  'risk.completed': '风险分析已完成',
-  'approval.requested': '已提交人工审批',
-  'approval.decided': '审批已通过',
-  'approval.scope_exceeded': '执行请求超出原授权范围，正在重新规划',
-  'execution.authorized': '执行范围已授权',
-  'tool.started': 'Codex Agent 正在调用获批工具',
-  'tool.completed': 'Codex Agent 已完成工具调用',
-  'tool.failed': 'Codex Agent 工具调用失败',
-  'execution.started': '任务开始执行',
-  'verification.completed': '执行验证已完成',
-  'execution.completed': '任务执行完成',
-  'execution.failed': '任务执行失败',
-  'execution.uncertain': '执行结果待管理员确认',
-  'execution.blocked': '任务已被安全策略阻断',
-  'execution.cancelled': '任务已取消',
-  'execution.reconciled': '不确定结果已由管理员确认',
-};
+const eventText = (): Record<string, string> => ({
+  'execution.task.created': translate('taskAccepted'),
+  'planning.started': translate('analyzingTaskAndMatchingAssetsAndCapabilities'),
+  'planning.completed': translate('executionPlanGenerated'),
+  'planning.clarification_requested': translate('moreTaskDetailsRequired'),
+  'planning.clarification_received': translate('additionalDetailsReceivedRevisingThePlan'),
+  'planning.unsupported': translate('noMatchingControlledActionIsAvailable'),
+  'planning.failed': translate('taskPlanningFailed'),
+  'risk.started': translate('assessingRiskLabel'),
+  'risk.completed': translate('riskAssessmentCompleted'),
+  'approval.requested': translate('submittedForHumanApproval'),
+  'approval.decided': translate('approvalGranted'),
+  'approval.scope_exceeded': translate('theRequestExceedsTheAuthorizedScopeRevising'),
+  'execution.authorized': translate('executionScopeAuthorized'),
+  'tool.started': translate('codexAgentIsCallingAnApprovedTool'),
+  'tool.completed': translate('codexAgentCompletedTheToolCall'),
+  'tool.failed': translate('codexAgentToolCallFailed'),
+  'execution.started': translate('taskExecutionStarted'),
+  'verification.completed': translate('executionVerified'),
+  'execution.completed': translate('taskExecutionCompleted'),
+  'execution.failed': translate('taskExecutionFailed'),
+  'execution.uncertain': translate('anAdministratorMustConfirmTheResult'),
+  'execution.blocked': translate('securityPolicyBlockedThisTask'),
+  'execution.cancelled': translate('taskCancelled'),
+  'execution.reconciled': translate('anAdministratorConfirmedTheUncertainResult'),
+});
 
-const executionErrorText: Record<string, string> = {
-  codex_runtime_rejected: 'Codex 执行运行时未能完成请求，本次未获得可确认的工具输出。',
-  codex_runtime_unavailable: 'Codex 执行运行时当前不可用，本次未获得可确认的工具输出。',
-  required_tool_not_called: 'Codex 未调用获批工具，本次没有产生资产执行结果。',
-  invalid_response: 'Codex 返回结果无法通过校验，本次未获得可确认的工具输出。',
-  approval_scope_exceeded: '执行请求超出原审批范围，系统已停止执行并重新规划。',
-};
+const executionErrorText = (): Record<string, string> => ({
+  codex_runtime_rejected: translate('theCodexRuntimeCouldNotCompleteThe'),
+  codex_runtime_unavailable: translate('theCodexRuntimeIsUnavailableNoVerifiable'),
+  required_tool_not_called: translate('codexDidNotCallAnApprovedTool'),
+  invalid_response: translate('codexReturnedAnInvalidResultNoVerifiable'),
+  approval_scope_exceeded: translate('theRequestExceededItsApprovalScopeExecution'),
+});
 
 function postBody(body: unknown): RequestInit {
   return { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
@@ -201,7 +202,7 @@ export function ExecutionCenter({ assets, approvals, actionRuns, role, loading, 
       }
       return { tasks: taskResponse.items, approvals: approvalResponse.items, actions: actionResponse.items };
     } catch (reason) {
-      if (!silent) setError(reason instanceof Error ? reason.message : '执行任务加载失败');
+      if (!silent) setError(reason instanceof Error ? reason.message : translate('couldNotLoadExecutionTasks'));
       return null;
     } finally {
       if (!silent) setTaskLoading(false);
@@ -294,7 +295,7 @@ export function ExecutionCenter({ assets, approvals, actionRuns, role, loading, 
           if (cancelled) stream.close();
         };
       } catch (reason) {
-        if (!cancelled) setError(reason instanceof Error ? reason.message : '任务详情加载失败');
+        if (!cancelled) setError(reason instanceof Error ? reason.message : translate('couldNotLoadTaskDetails'));
       }
     };
     void connect();
@@ -336,7 +337,7 @@ export function ExecutionCenter({ assets, approvals, actionRuns, role, loading, 
       await onCreated();
       await loadConversationData(true);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : '任务生成失败，请稍后重试');
+      setError(reason instanceof Error ? reason.message : translate('couldNotGenerateTheTaskTryAgain'));
       setIdempotencyKey(newIdempotencyKey());
     } finally {
       setGenerating(false);
@@ -352,7 +353,7 @@ export function ExecutionCenter({ assets, approvals, actionRuns, role, loading, 
       await loadConversationData(true);
       await onCreated();
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : '审批操作失败，请稍后重试');
+      setError(reason instanceof Error ? reason.message : translate('approvalActionFailedTryAgainLater'));
     } finally {
       setDecisionWorking(false);
     }
@@ -365,7 +366,7 @@ export function ExecutionCenter({ assets, approvals, actionRuns, role, loading, 
       const updated = await request<ExecutionTaskRow>(`/api/execution-tasks/${selectedTask.execution_task_id}/cancel`, postBody({}));
       setTasks((current) => [updated, ...current.filter((item) => item.execution_task_id !== updated.execution_task_id)]);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : '取消任务失败');
+      setError(reason instanceof Error ? reason.message : translate('couldNotCancelTheTask'));
     } finally {
       setDecisionWorking(false);
     }
@@ -378,13 +379,13 @@ export function ExecutionCenter({ assets, approvals, actionRuns, role, loading, 
     try {
       await request(`/api/action-runs/${action.action_run_id}/reconcile`, postBody({
         outcome,
-        note: outcome === 'confirmed_success' ? '管理员已现场确认操作成功' : '管理员已现场确认操作失败',
+        note: outcome === 'confirmed_success' ? translate('administratorVerifiedSuccessOnSite') : translate('administratorVerifiedFailureOnSite'),
       }));
       const refreshed = await request<TaskDetail>(`/api/execution-tasks/${selectedTaskId}`);
       setDetail(refreshed);
       setTasks((current) => [refreshed.task, ...current.filter((item) => item.execution_task_id !== refreshed.task.execution_task_id)]);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : '确认执行结果失败');
+      setError(reason instanceof Error ? reason.message : translate('couldNotConfirmTheExecutionResult'));
     } finally {
       setDecisionWorking(false);
     }
@@ -398,10 +399,10 @@ export function ExecutionCenter({ assets, approvals, actionRuns, role, loading, 
   return <div className="execution-center execution-chat-shell">
     <aside className="execution-chat-history">
       <div className="execution-history-actions">
-        <Button type="primary" block icon={<Plus size={16} />} onClick={startNewConversation}>新建任务</Button>
-        <Button aria-label="刷新任务" icon={<RefreshCw size={16} />} loading={taskLoading || loading} onClick={() => void loadConversationData()} />
+        <Button type="primary" block icon={<Plus size={16} />} onClick={startNewConversation}>{translate('newTask')}</Button>
+        <Button aria-label={translate('refreshTasks')} icon={<RefreshCw size={16} />} loading={taskLoading || loading} onClick={() => void loadConversationData()} />
       </div>
-      <div className="execution-history-label">任务记录</div>
+      <div className="execution-history-label">{translate('taskHistory')}</div>
       <div className="execution-history-list">
         {tasks.map((task) => {
           const runtimeStatus = taskRuntimeStatus(task, approvalRows, actionRows);
@@ -413,12 +414,12 @@ export function ExecutionCenter({ assets, approvals, actionRuns, role, loading, 
           >
             <span className="execution-history-title">{task.objective || task.description}</span>
             <span className="execution-history-meta">
-              <Tag color={statusColor(runtimeStatus)}>{statusText[runtimeStatus] ?? runtimeStatus}</Tag>
+              <Tag color={statusColor(runtimeStatus)}>{statusText()[runtimeStatus] ?? runtimeStatus}</Tag>
               <time>{formatChinaTime(task.created_at)}</time>
             </span>
           </button>;
         })}
-        {!taskLoading && tasks.length === 0 ? <div className="execution-history-empty">暂无任务记录</div> : null}
+        {!taskLoading && tasks.length === 0 ? <div className="execution-history-empty">{translate('noTaskHistory')}</div> : null}
       </div>
     </aside>
 
@@ -447,34 +448,34 @@ export function ExecutionCenter({ assets, approvals, actionRuns, role, loading, 
           {selectedStatus === 'uncertain' && role === 'system_admin' ? <div className="execution-message execution-message-assistant">
             <span className="execution-message-avatar"><Bot size={17} /></span>
             <div className="execution-message-content">
-              <span className="execution-message-role">管理员确认</span>
-              <p>远端命令已发出但连接中断，系统不会自动重试。请核对现场状态后确认。</p>
+              <span className="execution-message-role">{translate('administratorConfirmation')}</span>
+              <p>{translate('theConnectionWasInterruptedAfterDispatchAutomatic')}</p>
               <div className="execution-approval-actions">
-                <Button disabled={decisionWorking} onClick={() => void reconcileAction('confirmed_failed')}>确认失败</Button>
-                <Button type="primary" loading={decisionWorking} onClick={() => void reconcileAction('confirmed_success')}>确认成功</Button>
+                <Button disabled={decisionWorking} onClick={() => void reconcileAction('confirmed_failed')}>{translate('confirmFailure')}</Button>
+                <Button type="primary" loading={decisionWorking} onClick={() => void reconcileAction('confirmed_success')}>{translate('confirmSuccess')}</Button>
               </div>
             </div>
           </div> : null}
           {selectedStatus && !terminalStatuses.has(selectedStatus) ? <div className="execution-task-controls">
-            <Button danger disabled={decisionWorking} onClick={() => void cancelTask()}>取消任务</Button>
+            <Button danger disabled={decisionWorking} onClick={() => void cancelTask()}>{translate('cancelTask')}</Button>
           </div> : null}
         </> : <div className="execution-chat-empty">
           <span className="execution-empty-mark"><Bot size={28} /></span>
-          <strong>需要执行什么运维任务？</strong>
-          <span>输入自然语言描述，SmartOps 会匹配资产和已注册执行工具。</span>
+          <strong>{translate('whatOperationsTaskDoYouNeedTo')}</strong>
+          <span>{translate('describeTheTaskWardfinchMatchesAssetsAnd')}</span>
         </div>}
         {error ? <div className="execution-message execution-message-assistant execution-message-error">
           <span className="execution-message-avatar"><Bot size={17} /></span>
           <div className="execution-message-content">
-            <span className="execution-message-role">SmartOps</span>
+            <span className="execution-message-role">{translate('wardfinchCenter')}</span>
             <p>{error}</p>
           </div>
         </div> : null}
         {generating ? <div className="execution-message execution-message-assistant">
           <span className="execution-message-avatar"><Bot size={17} /></span>
           <div className="execution-message-content">
-            <span className="execution-message-role">SmartOps</span>
-            <div className="execution-thinking"><i /><i /><i /> 正在分析任务并匹配执行能力</div>
+            <span className="execution-message-role">{translate('wardfinchCenter')}</span>
+            <div className="execution-thinking"><i /><i /><i /> {translate('analyzingTheTaskAndMatchingCapabilities')}</div>
           </div>
         </div> : null}
         <div />
@@ -482,22 +483,22 @@ export function ExecutionCenter({ assets, approvals, actionRuns, role, loading, 
 
       <Form form={form} className="execution-chat-composer" onFinish={submitTask}>
         <div className="execution-composer-asset">
-          <span>目标资产（可选）</span>
+          <span>{translate('targetAssetsOptional')}</span>
           <Form.Item name="asset_ref" noStyle>
             <AutoComplete
               allowClear
               options={assetOptions}
               filterOption={(input, option) => `${option?.value ?? ''} ${option?.label ?? ''}`.toLowerCase().includes(input.toLowerCase())}
-              placeholder="输入名称、IP、ID 或标签；留空时由 AI 确认"
+              placeholder={translate('enterANameIpAddressIdOr')}
             />
           </Form.Item>
         </div>
-        <Form.Item name="description" noStyle rules={[{ required: true, whitespace: true, message: '请输入任务描述' }]}>
+        <Form.Item name="description" noStyle rules={[{ required: true, whitespace: true, message: translate('enterATaskDescription') }]}>
           <Input.TextArea
-            aria-label="任务描述"
+            aria-label={translate('taskDescription')}
             autoSize={{ minRows: 2, maxRows: 7 }}
             maxLength={2000}
-            placeholder={selectedTask?.status === 'waiting_clarification' ? '补充任务信息后继续' : '描述你希望 SmartOps 执行的任务'}
+            placeholder={selectedTask?.status === 'waiting_clarification' ? translate('provideMoreDetailsToContinue') : translate('describeWhatYouWantWardfinchToDo')}
             onPressEnter={(event) => {
               if (!event.shiftKey && !generating) {
                 event.preventDefault();
@@ -507,12 +508,12 @@ export function ExecutionCenter({ assets, approvals, actionRuns, role, loading, 
           />
         </Form.Item>
         <div className="execution-composer-footer">
-          <span>请勿输入密码、API Key、Token 等敏感信息；Enter 发送，Shift + Enter 换行。</span>
+          <span>{translate('keepPasswordsApiKeysAndTokensOut')}</span>
           <Button
             type="primary"
             shape="circle"
-            aria-label="提交任务"
-            title="提交任务"
+            aria-label={translate('submitTask')}
+            title={translate('submitTask')}
             icon={<Send size={17} />}
             loading={generating}
             onClick={() => form.submit()}
@@ -527,9 +528,9 @@ function UserMessage({ task }: { task: ExecutionTaskRow }) {
   return <div className="execution-message execution-message-user">
     <span className="execution-message-avatar"><UserRound size={17} /></span>
     <div className="execution-message-content">
-      <span className="execution-message-role">你</span>
+      <span className="execution-message-role">{translate('you')}</span>
       <p>{task.description}</p>
-      {task.asset_id ? <span className="execution-message-context">目标资产：{task.asset_id}</span> : null}
+      {task.asset_id ? <span className="execution-message-context">{translate('targetAssets')}{task.asset_id}</span> : null}
     </div>
   </div>;
 }
@@ -553,38 +554,38 @@ function AssistantPlan({ task, approval, action, detail, runtimeStatus, canAppro
     <span className="execution-message-avatar"><Bot size={17} /></span>
     <div className="execution-message-content">
       <div className="execution-message-heading">
-        <span className="execution-message-role">SmartOps</span>
-        <Tag color={statusColor(runtimeStatus)}>{statusText[runtimeStatus] ?? runtimeStatus}</Tag>
+        <span className="execution-message-role">{translate('wardfinchCenter')}</span>
+        <Tag color={statusColor(runtimeStatus)}>{statusText()[runtimeStatus] ?? runtimeStatus}</Tag>
       </div>
-      <h3>{task.objective || (unsupported ? '当前没有匹配的受控执行能力' : '任务规划结果')}</h3>
+      <h3>{task.objective || (unsupported ? translate('noMatchingControlledActionIsAvailable') : translate('taskPlan'))}</h3>
       {task.details?.length ? <ol className="execution-detail-list">{task.details.map((item, index) => <li key={`${index}-${item}`}>{item}</li>)}</ol> : null}
       <div className="execution-plan-meta">
-        <span><small>目标资产</small>{task.asset_id || '未确认'}</span>
-        <span><small>执行工具</small>{task.capability_id || task.playbook_id || '无'}</span>
-        <span><small>执行代理</small>Codex Agent</span>
-        <span><small>风险等级</small>{task.risk_level || '无'}</span>
+        <span><small>{translate('targetAssetsLabel')}</small>{task.asset_id || translate('unconfirmed')}</span>
+        <span><small>{translate('executionTool')}</small>{task.capability_id || task.playbook_id || translate('none')}</span>
+        <span><small>{translate('executionAgent')}</small>Codex Agent</span>
+        <span><small>{translate('riskLevelLabel')}</small>{task.risk_level || translate('none')}</span>
       </div>
       {detail?.risk ? <div className="execution-risk-summary">
-        <strong>风险分析：{detail.risk.effective_risk}</strong>
-        <span>AI 建议 {detail.risk.suggested_risk}，SmartOps 按策略最终裁定为 {detail.risk.effective_risk}。</span>
+        <strong>{translate('riskAssessment')}{detail.risk.effective_risk}</strong>
+        <span>{translate('aiRecommendation')} {detail.risk.suggested_risk}{translate('policyDecision')} {detail.risk.effective_risk}。</span>
         {detail.risk.proposal.risk_reasons?.length ? <ul>{detail.risk.proposal.risk_reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul> : null}
       </div> : null}
-      {detail?.grants?.[0] ? <span className="execution-record-id">执行授权：{detail.grants[0].grant_id}（{detail.grants[0].status}）</span> : null}
+      {detail?.grants?.[0] ? <span className="execution-record-id">{translate('executionAuthorization')}{detail.grants[0].grant_id}（{detail.grants[0].status}）</span> : null}
       {waitingApproval ? <div className="execution-approval-box">
         <div>
-          <strong>等待人工审批</strong>
-          <span>{canApprove ? '确认后由 Codex Agent 按以上受控方案执行。' : '需要系统管理员批准后，才会交给 Codex Agent 执行。'}</span>
+          <strong>{translate('waitingForHumanApproval')}</strong>
+          <span>{canApprove ? translate('afterConfirmationCodexAgentWillFollowThe') : translate('administratorApprovalIsRequiredBeforeCodexAgent')}</span>
         </div>
         {canApprove ? <div className="execution-approval-actions">
-          <Button icon={<X size={15} />} disabled={decisionWorking} onClick={onReject}>拒绝任务</Button>
-          <Button type="primary" icon={<Check size={15} />} loading={decisionWorking} onClick={onApprove}>批准并执行</Button>
+          <Button icon={<X size={15} />} disabled={decisionWorking} onClick={onReject}>{translate('rejectTask')}</Button>
+          <Button type="primary" icon={<Check size={15} />} loading={decisionWorking} onClick={onApprove}>{translate('approveAndRun')}</Button>
         </div> : null}
       </div> : null}
-      {runtimeStatus === 'approved' && !action ? <p className="execution-progress-copy">审批已通过，正在启动 Codex Agent…</p> : null}
-      {(runtimeStatus === 'queued' || runtimeStatus === 'running') ? <p className="execution-progress-copy">Codex Agent 正在本地中心调用获批工具，结果会自动回传到这里…</p> : null}
-      {runtimeStatus === 'rejected' ? <p className="execution-stop-copy">任务已被拒绝，没有执行任何操作。</p> : null}
-      {unsupported ? <p className="execution-stop-copy">未创建审批单，也不会执行任何操作。</p> : null}
-      {approval?.approval_request_id ? <span className="execution-record-id">审批单：{approval.approval_request_id}</span> : null}
+      {runtimeStatus === 'approved' && !action ? <p className="execution-progress-copy">{translate('approvedStartingCodexAgent')}</p> : null}
+      {(runtimeStatus === 'queued' || runtimeStatus === 'running') ? <p className="execution-progress-copy">{translate('codexAgentIsUsingApprovedToolsIn')}</p> : null}
+      {runtimeStatus === 'rejected' ? <p className="execution-stop-copy">{translate('taskRejectedNoActionsWerePerformed')}</p> : null}
+      {unsupported ? <p className="execution-stop-copy">{translate('noApprovalRequestWasCreatedAndNo')}</p> : null}
+      {approval?.approval_request_id ? <span className="execution-record-id">{translate('approvalRequest')}{approval.approval_request_id}</span> : null}
     </div>
   </div>;
 }
@@ -594,9 +595,9 @@ function ExecutionTimeline({ events }: { events: ExecutionEvent[] }) {
   return <div className="execution-message execution-message-assistant execution-event-message">
     <span className="execution-message-avatar"><Bot size={17} /></span>
     <div className="execution-message-content">
-      <span className="execution-message-role">执行进度</span>
+      <span className="execution-message-role">{translate('executionProgress')}</span>
       <ol className="execution-event-list">{events.map((event) => <li key={event.event_id}>
-        <span>{eventText[event.event_type] ?? event.event_type}</span>
+        <span>{eventText()[event.event_type] ?? event.event_type}</span>
         <time>{formatChinaTime(event.created_at)}</time>
         {typeof event.payload.question === 'string' ? <small>{event.payload.question}</small> : null}
       </li>)}</ol>
@@ -614,29 +615,29 @@ function ExecutionResult({ action }: { action: ActionRunRow }) {
   const errorCategory = action.result_summary?.error_category;
   const hasStructuredResult = filesystems.length > 0 || directoryEntries.length > 0 || commandResults.length > 0;
   const resultMessage = action.verification_result?.summary
-    || (errorCategory ? executionErrorText[errorCategory] : undefined)
-    || (finished ? '暂无验证摘要' : '等待执行验证');
+    || (errorCategory ? executionErrorText()[errorCategory] : undefined)
+    || (finished ? translate('noVerificationSummary') : translate('awaitingVerification'));
   return <div className="execution-message execution-message-assistant execution-result-message">
     <span className="execution-message-avatar"><Bot size={17} /></span>
     <div className="execution-message-content">
       <div className="execution-message-heading">
-        <span className="execution-message-role">SmartOps</span>
-        <Tag color={statusColor(action.status)}>{statusText[action.status] ?? action.status}</Tag>
+        <span className="execution-message-role">{translate('wardfinchCenter')}</span>
+        <Tag color={statusColor(action.status)}>{statusText()[action.status] ?? action.status}</Tag>
       </div>
-      <h3>{finished ? (success ? '任务执行完成' : '任务执行结束') : '任务执行中'}</h3>
+      <h3>{finished ? (success ? translate('taskExecutionCompleted') : translate('executionFinished')) : translate('executionInProgress')}</h3>
       <div className={`execution-result-summary${success ? ' is-success' : ''}`}>
-        <strong>验证结果</strong>
+        <strong>{translate('verificationResult')}</strong>
         <span>{resultMessage}</span>
-        <small>退出码：{action.exit_code ?? '-'}</small>
+        <small>{translate('exitCodeLabel')}{action.exit_code ?? '-'}</small>
       </div>
       {checks.length ? <div className="execution-verification-list">{checks.map((check) => <div key={check.name}>
-        <Tag color={statusColor(check.status)}>{statusText[check.status] ?? check.status}</Tag>
+        <Tag color={statusColor(check.status)}>{statusText()[check.status] ?? check.status}</Tag>
         <strong>{check.name}</strong>
         <span>{check.message}</span>
       </div>)}</div> : null}
-      {hasStructuredResult ? <strong className="execution-structured-result-title">结构化执行结果</strong> : null}
+      {hasStructuredResult ? <strong className="execution-structured-result-title">{translate('structuredResults')}</strong> : null}
       {filesystems.length ? <div className="execution-filesystem-table">
-        <strong>文件系统使用量</strong>
+        <strong>{translate('fileSystemUsage')}</strong>
         {filesystems.map((item, index) => <div key={`${item.filesystem ?? 'fs'}-${index}`}>
           <span>{item.mountpoint ?? item.filesystem ?? '-'}</span>
           <span>{item.used ?? '-'} / {item.size ?? '-'}</span>
@@ -644,34 +645,34 @@ function ExecutionResult({ action }: { action: ActionRunRow }) {
         </div>)}
       </div> : null}
       {directoryEntries.length ? <div className="execution-filesystem-table">
-        <strong>目录内容</strong>
+        <strong>{translate('directoryContents')}</strong>
         {directoryEntries.map((item, index) => <div key={`${item}-${index}`}>
           <span>{item}</span>
         </div>)}
       </div> : null}
       {commandResults.length ? <div className="execution-output-grid">
         {commandResults.map((item, index) => <details open key={`${item.command_hash ?? 'command'}-${index}`}>
-          <summary>工具调用 {index + 1} · 退出码 {item.exit_code ?? '-'}</summary>
-          <pre>{item.stdout || item.stderr || '无输出'}</pre>
+          <summary>{translate('toolCall')} {index + 1} {translate('exitCodeSuffix')} {item.exit_code ?? '-'}</summary>
+          <pre>{item.stdout || item.stderr || translate('noOutput')}</pre>
           {item.stderr && item.stdout ? <pre>{item.stderr}</pre> : null}
         </details>)}
       </div> : null}
       {errorCategory ? <div className="execution-result-error">
-        <strong>未获得可确认的工具输出</strong>
-        <span>{executionErrorText[errorCategory] ?? '执行链路异常，请检查运行时状态后重新提交任务。'}</span>
-        <small>故障类别：{errorCategory}</small>
+        <strong>{translate('noVerifiableToolOutput')}</strong>
+        <span>{executionErrorText()[errorCategory] ?? translate('checkTheRuntimeStatusBeforeResubmittingThis')}</span>
+        <small>{translate('errorCategory')}{errorCategory}</small>
       </div> : null}
       {finished && !action.output_redacted ? <div className="execution-output-grid">
         <details open={Boolean(action.stdout)}>
-          <summary>标准输出</summary>
-          <pre>{action.stdout || '无'}</pre>
+          <summary>{translate('standardOutput')}</summary>
+          <pre>{action.stdout || translate('none')}</pre>
         </details>
         {action.stderr ? <details open={!success}>
-          <summary>错误输出</summary>
+          <summary>{translate('errorOutput')}</summary>
           <pre>{action.stderr}</pre>
         </details> : null}
-      </div> : !finished ? <div className="execution-thinking"><i /><i /><i /> 正在等待本地执行结果</div> : commandResults.length ? <p className="execution-message-context">输出已由本地中心脱敏后展示。</p> : <p className="execution-message-context">原始输出已在本地脱敏，仅展示结构化验证结果。</p>}
-      <span className="execution-record-id">执行记录：{action.action_run_id}</span>
+      </div> : !finished ? <div className="execution-thinking"><i /><i /><i /> {translate('waitingForLocalResults')}</div> : commandResults.length ? <p className="execution-message-context">{translate('centerRedactedThisOutputLocally')}</p> : <p className="execution-message-context">{translate('theRawOutputWasRedactedLocallyOnly')}</p>}
+      <span className="execution-record-id">{translate('executionRecord')}{action.action_run_id}</span>
     </div>
   </div>;
 }
