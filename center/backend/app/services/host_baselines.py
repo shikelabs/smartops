@@ -42,6 +42,7 @@ class _Assessment:
     target_id: str
     digests: dict[str, str] | None
     previous: HostBaselineVersion | None
+    citations: tuple[str, ...] = ()
 
 
 def _assess(
@@ -63,7 +64,10 @@ def _assess(
         "observed_at": None, "changed_files": [], "review_id": None,
     }
     unavailable = _Assessment(row, target, None, None)
-    if not run or run.status != "success" or not events:
+    if not run or run.status != "success" or not events or any(
+        item.fingerprint != sha256_hex(f"{asset.asset_id}:{integrity.SOURCE}:{item.message}")
+        for item in events
+    ):
         return unavailable
     values = integrity.parse_digests([item.message for item in events])
     times = {_utc(item.timestamp) for item in events}
@@ -82,16 +86,22 @@ def _assess(
     else:
         row["changed_files"] = [path for path in integrity.FILES if current.file_hashes.get(path) != values[path]]
         row["status"] = "drift" if row["changed_files"] else "matched"
-    return _Assessment(row, target, values, previous)
+    citations = tuple(sorted(item.event_id for item in events)) if (
+        current and current.run_id != run.run_id and _utc(current.approved_at) <= observed
+    ) else ()
+    return _Assessment(row, target, values, previous, citations)
 
 
 def _load(
     session: Session, now: datetime, asset_id: str | None = None, *, assigned_only: bool = False,
+    scope: set[str] | None = None,
 ) -> list[_Assessment]:
     # The review path locks the asset. Competing publishers also share a composite unique key.
     asset_query = select(Asset).where(Asset.asset_type == "host_linux").order_by(Asset.asset_id)
     if asset_id is not None:
         asset_query = asset_query.where(Asset.asset_id == asset_id).with_for_update()
+    if scope is not None:
+        asset_query = asset_query.where(Asset.asset_id.in_(scope))
     job_query = select(CollectionJob).where(
         CollectionJob.template_id == integrity.TEMPLATE_ID, CollectionJob.enabled.is_(True),
     )
@@ -128,7 +138,7 @@ def _load(
             LogEvent.collection_run_id.in_({run.run_id for run in latest.values()}),
             LogEvent.asset_id.in_(list(assets)),
         )
-        for event in session.scalars(evidence):
+        for event in session.scalars(evidence.execution_options(populate_existing=True)):
             events[event.collection_run_id, event.asset_id].append(event)
 
     version = HostBaselineVersion
@@ -140,7 +150,7 @@ def _load(
     history: dict[str, list[HostBaselineVersion]] = defaultdict(list)
     query = (select(version).join(recent, (recent.c.asset_id == version.asset_id) & (recent.c.version == version.version))
              .where(recent.c.position <= 2).order_by(version.version.desc()))
-    for record in session.scalars(query):
+    for record in session.scalars(query.execution_options(populate_existing=True)):
         history[record.asset_id].append(record)
 
     results = []
@@ -149,6 +159,14 @@ def _load(
         rows = events.get((run.run_id, key), []) if run else []
         results.append(_assess(asset, history[key], key in assigned, run, rows, now))
     return results
+
+
+def baseline_observations(session: Session, now: datetime, scope: set[str]) -> dict[str, tuple]:
+    """An approved sample alone cannot also be independent counterevidence."""
+    return {
+        result.public["asset_id"]: (result.public["status"], result.public["observed_at"], result.citations)
+        for result in _load(session, now, scope=scope, assigned_only=True)
+    }
 
 
 def baseline_summary(session: Session, now: datetime) -> dict[str, int]:

@@ -2163,6 +2163,13 @@ body {
 }
 .login-investigation time { margin-right: 12px; font-variant-numeric: tabular-nums; }
 .login-investigation code { display: block; color: #a4b6ce; font-size: 12px; overflow-wrap: anywhere; }
+.login-checks { margin-bottom: 14px; overflow-wrap: anywhere; }
+.login-signal { padding: 12px 0; border-bottom: 1px solid var(--ops-border); }
+.login-signal strong { display: block; margin-bottom: 4px; }
+.login-signal-change { color: var(--ops-accent); }
+.login-signal details { margin-top: 6px; }
+.login-signal summary { cursor: pointer; color: #91d0fb; width: fit-content; max-width: 100%; padding: 4px 0; }
+.login-signal details div { margin-top: 6px; font-size: 13px; font-variant-numeric: tabular-nums; }
 
 .risk-review {
   border-block: 1px solid var(--ops-border);

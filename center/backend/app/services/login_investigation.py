@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from ipaddress import ip_address
@@ -16,12 +17,15 @@ from sqlalchemy.orm import Session
 from aiops_common.crypto import sha256_hex
 from aiops_common.rules import Incident, LogEvent, default_rules, incident_identifier
 from center.backend.app.agents.modes import configured_agent_runtime_mode
+from center.backend.app.collector.runner import parse_source_time
 from center.backend.app.license.guard_client import GuardClient
 from center.backend.app.models import (
     Asset, AuthLogCheckpoint, CollectionJob, CollectionRun, Incident as StoredIncident, LogEvent as StoredEvent,
 )
 from center.backend.app.services.auth_log_windows import authentication_target_is_current, matching_auth_targets
 from center.backend.app.services.baseline_scope import target_id
+from center.backend.app.services.host_baselines import baseline_observations
+from center.backend.app.services.listener_scope import listener_observations
 from center.backend.app.services.log_evidence import as_rule_event
 
 _WINDOW = timedelta(minutes=30)
@@ -55,7 +59,8 @@ def _parse(event: LogEvent) -> _Observation | None:
     if not event.occurred_at or not event.event_id:
         return None
     at = _utc(event.occurred_at)
-    if not timedelta(0) <= _utc(event.timestamp) - at <= _WINDOW:
+    if (not timedelta(0) <= _utc(event.timestamp) - at <= _WINDOW
+            or parse_source_time(event.message) != (at, event.source_timezone)):
         return None
     match = _AUTH.match(event.message)
     if match:
@@ -266,42 +271,94 @@ def verified_login_review(session: Session, incident: StoredIncident) -> dict[st
     return review
 
 
-def same_source_asset_count(session: Session, incident: StoredIncident) -> int | None:
-    """Scope the comparison to the original batch and current inspection assignment."""
+_MAX_HOSTS = 32
+_EXAMPLES_PER_RELATION = 2
+
+
+def _summarize_checks(
+    scope: list[str], observations: dict[str, tuple], anchor: datetime,
+) -> dict[str, Any]:
+    totals: Counter[str] = Counter()
+    gaps: Counter[str] = Counter()
+    citations = []
+    for asset_id in scope:
+        status, observed, ids = observations.get(asset_id, ("unassigned", None, ()))
+        if status in {"unassigned", "stale", "candidate", "initial", "changed"}:
+            gaps[status] += 1
+        elif status not in {"matched", "drift", "unchanged", "wildcard_increase"} or not observed:
+            gaps["incomplete"] += 1
+        elif abs(datetime.fromisoformat(observed) - anchor) > _WINDOW:
+            gaps["outside_window"] += 1
+        elif len(set(ids)) != 2 or not all(re.fullmatch(r"evt_[0-9a-f]{60}", key) for key in ids):
+            gaps["incomplete"] += 1
+        else:
+            relation = "supporting" if status in {"drift", "wildcard_increase"} else "counter"
+            totals[relation] += 1
+            if totals[relation] <= _EXAMPLES_PER_RELATION:
+                citations.append({"relation": relation, "observed_at": observed, "evidence_ids": list(ids)})
+    return {
+        "supporting": totals["supporting"], "counter": totals["counter"], "unknown": sum(gaps.values()),
+        "gaps": dict(gaps), "citations": sorted(citations, key=lambda item: item["observed_at"]),
+    }
+
+
+def related_login_checks(
+    session: Session, incident: StoredIncident, *, verified: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Compare current authorized evidence locally, without extending a finding or model request."""
     if configured_agent_runtime_mode() not in {"diagnosis", "active"}:
-        return None
+        return {}
     if not GuardClient().check_persisted_feature(session, "collection"):
-        return None
-    evidence = incident.evidence or {}
-    timeline = (review_for_evidence(evidence) or {}).get("timeline", [])
-    if not timeline or len(incident.asset_ids or []) != 1:
-        return None
-    run = session.get(CollectionRun, evidence.get("collection_run_id"))
-    job = session.get(CollectionJob, run.job_id) if run else None
-    if not job or not job.enabled or incident.asset_ids[0] not in (job.asset_ids or []):
-        return None
-    # The source IP and account are used only for local comparison.
-    anchor = session.get(StoredEvent, timeline[0]["evidence_id"])
-    if (not anchor or anchor.asset_id != incident.asset_ids[0] or anchor.source_type != "auth_log"
-            or not session.get(Asset, anchor.asset_id)):
-        return None
-    origin = session.get(CollectionRun, anchor.collection_run_id)
-    if not origin or origin.job_id != run.job_id:
-        return None
+        return {}
+    review = verified or verified_login_review(session, incident)
+    if not review or not review["timeline"]:
+        return {}
+    run_id = incident.evidence["collection_run_id"]
+    run = session.get(CollectionRun, run_id, populate_existing=True)
+    if not run or run.status != "success":
+        return {}
+    job = session.get(CollectionJob, run.job_id, populate_existing=True)
+    primary = incident.asset_ids[0]
+    if (not job or not job.enabled or job.template_id != "linux_basic_collect"
+            or primary not in (job.asset_ids or [])):
+        return {}
+    anchor = session.get(StoredEvent, review["timeline"][0]["evidence_id"], populate_existing=True)
+    if not anchor or anchor.asset_id != primary or not anchor.source_timezone:
+        return {}
+    origin = session.get(CollectionRun, anchor.collection_run_id, populate_existing=True)
+    if not origin or origin.status != "success" or origin.job_id != run.job_id:
+        return {}
     first = _parse(anchor)
     if not first or first.kind != "failure":
-        return None
-    scope = matching_auth_targets(session, origin.run_id, set(job.asset_ids))
-    if anchor.asset_id not in scope:
-        return None
+        return {}
+    # A repeated source is an observation, never an identity or an action scope.
+    authorized = matching_auth_targets(session, origin.run_id, set(job.asset_ids))
+    if primary not in authorized:
+        return {}
+    now = datetime.now(timezone.utc)
     rows = session.scalars(select(StoredEvent).where(
         StoredEvent.collection_run_id == origin.run_id,
         StoredEvent.source_type == "auth_log",
-        StoredEvent.asset_id.in_(scope),
-        StoredEvent.occurred_at.is_not(None),
-    ).execution_options(yield_per=200))
-    return len({
+        StoredEvent.asset_id.in_(authorized),
+        StoredEvent.source_timezone.is_not(None),
+        StoredEvent.timestamp <= now,
+        StoredEvent.occurred_at.between(first.at - _WINDOW, first.at + _WINDOW),
+    ).execution_options(yield_per=200, populate_existing=True))
+    matches = {
         row.asset_id for row in rows
         if (item := _parse(row)) and item.kind == "failure" and item.source == first.source
-        and abs(item.at - first.at) <= _WINDOW
-    })
+        and row.fingerprint == sha256_hex(f"{row.asset_id}:{row.source_type}:{row.message}")
+    }
+    if primary not in matches:
+        return {}
+    hosts = [primary, *sorted(matches - {primary})[:_MAX_HOSTS - 1]]
+    files = baseline_observations(session, now, set(hosts))
+    listeners = listener_observations(session, now, set(hosts))
+    return {
+        "same_source_assets": len(matches),
+        "correlation": {
+            "evaluated": len(hosts), "skipped": len(matches) - len(hosts),
+            "files": _summarize_checks(hosts, files, first.at),
+            "listeners": _summarize_checks(hosts, listeners, first.at),
+        },
+    }

@@ -159,6 +159,18 @@ async function test(browser, service) {
       await language('en-US');
       await page.getByRole('button', { name: 'Open investigation', exact: true }).click();
       await visible('Authorized assets with failures');
+      await visible('Independent checks');
+      await visible('Observed 1 · Unchanged 1 · Unknown 1');
+      await visible('Outside the time window');
+      const checkDetails = page.locator('.login-checks details').first();
+      await checkDetails.locator('summary').press('Enter');
+      await visible('evt_' + '1'.repeat(60));
+      for (const width of [390, 768, 1080, 1440]) {
+        await page.setViewportSize({ width, height: 970 });
+        await noOverflow();
+        assert(await checkDetails.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+      }
+      await checkDetails.locator('summary').press('Enter');
       await visible('Incident details · SSH password sign-in failed');
       await visible('Password authentication failed');
       const exportUrl = await page.getByRole('link', { name: 'Download bilingual report' }).getAttribute('href');
@@ -198,6 +210,9 @@ async function test(browser, service) {
       await page.getByRole('menuitem', { name: '事件与调查', exact: true }).click();
       await page.locator('.ant-table-tbody button').first().click();
       await visible('同批次授权资产');
+      await visible('独立巡检');
+      await visible('观察到 1 台 · 未变化 1 台 · 无法判断 1 台');
+      await visible('超出时间窗口');
       await page.waitForTimeout(450);
       await snapshot('review-zh');
       await page.locator('.risk-review-heading').click();

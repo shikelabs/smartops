@@ -693,3 +693,163 @@ def test_changed_auth_target_invalidates_downstream_decisions(database, tmp_path
     else:
         with pytest.raises(ApprovalEligibilityError):
             approvals.verify_pending(pending)
+
+
+def _host_signals(database, tmp_path, *, changed):
+    """Run separately authorized checks and publish the initial reference through the real service."""
+    from center.backend.app.collector.runner import CommandOutput
+    from center.backend.app.main import create_collection_job
+    from center.backend.app.schemas import CollectionJobCreate, HostBaselineReview
+    from center.backend.app.services.collection_execution import execute_collection_job
+    from center.backend.app.services.host_baselines import list_baselines, review_baseline
+
+    def assignment(template):
+        return create_collection_job(CollectionJobCreate(
+            name="Authorized", template_id=template, asset_ids=["a"],
+        ), database)["job_id"]
+
+    def collect(job, sample):
+        [result] = execute_collection_job(database, job, FileRawLogStore(tmp_path),
+                                          lambda *_: CommandOutput(sample, "", 0))
+        assert result.status == "success"
+        return result.events
+
+    files, listeners = assignment("linux_file_integrity"), assignment("linux_tcp_listeners")
+    baseline = "a" * 64 + "  /etc/hosts\n" + "b" * 64 + "  /etc/ssh/sshd_config\n"
+    collect(files, baseline)
+    reference = next(row for row in list_baselines(database)["assets"] if row["asset_id"] == "a")
+    review_baseline(database, "a", HostBaselineReview(
+        action="publish", expected_version=0, review_id=reference["review_id"],
+    ), actor_id=1)
+    previous = collect(listeners, "wf_tcp_v1 2 1 0\n")
+    latest = collect(files, baseline.replace("b" * 64, "c" * 64) if changed else baseline)
+    current = collect(listeners, "wf_tcp_v1 2 1 1\n" if changed else "wf_tcp_v1 2 1 0\n")
+    return files, listeners, [e.event_id for e in latest], [e.event_id for e in previous + current]
+
+
+@pytest.mark.parametrize("changed", [True, False])
+def test_sign_in_cross_checks_current_host_evidence_without_extending_access(
+    database, tmp_path, install_execution_license, changed,
+):
+    from center.backend.app.main import get_incident, export_investigation
+    from center.backend.app.models import CollectionRun
+
+    install_execution_license(database)
+    database.add(Asset(asset_id="b", hostname="other-private", ip="192.0.2.77", asset_type="host_linux"))
+    database.get(CollectionJob, "job").asset_ids = ["a", "b"]
+    database.commit()
+    lines = _lines()
+    [incident] = persist_collection_result(database, "job", _collect(tmp_path, "shared", "a", lines))
+    persist_collection_result(database, "job", _collect(tmp_path, "shared", "b", lines[:1]))
+    files, listeners, file_refs, socket_refs = _host_signals(database, tmp_path, changed=changed)
+    runs = set(database.scalars(select(CollectionRun.run_id)))
+    result = get_incident(incident.incident_id, database)["login_investigation"]
+    assert result["same_source_assets"] == 2
+    summary = result["correlation"]
+    assert summary["evaluated"] == 2 and summary["skipped"] == 0
+    for signal, refs in (("files", file_refs), ("listeners", socket_refs)):
+        row = summary[signal]
+        assert row["supporting"] == int(changed) and row["counter"] == int(not changed)
+        assert row["unknown"] == 1 and row["gaps"] == {"unassigned": 1}
+        [example] = row["citations"]
+        assert set(example["evidence_ids"]) == set(refs)
+        assert example["relation"] == ("supporting" if changed else "counter")
+        assert datetime.fromisoformat(example["observed_at"]).tzinfo is not None
+    output = export_investigation(incident.incident_id, incident.evidence_revision, "both", database).body.decode()
+    assert "Independent checks" in output and "独立巡检" in output
+    assert all(ref in output for ref in file_refs + socket_refs)
+    for value in ("192.0.2.", "alice", "other-private", "/etc/ssh", "wf_tcp", "b" * 64, files, listeners):
+        assert value not in str(summary) and value not in output
+    assert "correlation" not in str(incident.evidence)
+    ctx = DiagnosisContextBuilder(database).build(DiagnosisRequest(
+        incident_id=incident.incident_id, evidence_revision=1, diagnosis_round=0,
+    ))
+    assert not any(ref in str(ctx.dynamic_evidence) for ref in file_refs + socket_refs)
+    assert set(database.scalars(select(CollectionRun.run_id))) == runs
+    assert database.scalar(select(ApprovalRequest)) is None and database.scalar(select(ActionRun)) is None
+
+
+@pytest.mark.parametrize("problem", ["revoked", "outside_window", "fingerprint", "mode", "assignment", "origin"])
+def test_sign_in_cross_checks_refuse_changed_or_uncertain_evidence(
+    database, tmp_path, install_execution_license, problem, monkeypatch,
+):
+    from center.backend.app.main import get_incident
+    from center.backend.app.models import CollectionRun, LogEvent
+
+    install_execution_license(database)
+    [incident] = persist_collection_result(database, "job", _collect(tmp_path, "initial", "a", _lines()))
+    files, listeners, file_refs, socket_refs = _host_signals(database, tmp_path, changed=True)
+    if problem == "revoked":
+        for key in (files, listeners):
+            database.get(CollectionJob, key).enabled = False
+    elif problem == "outside_window":
+        for key in file_refs + socket_refs:
+            event = database.get(LogEvent, key)
+            event.timestamp -= timedelta(hours=2)
+    elif problem == "fingerprint":
+        for key in (file_refs[0], socket_refs[0]):
+            database.get(LogEvent, key).fingerprint = "0" * 64
+    elif problem == "mode":
+        monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE", "shadow")
+    elif problem == "origin":
+        database.get(CollectionRun, "initial").status = "failed"
+    else:
+        database.get(Asset, "a").ip = "192.0.2.129"
+    database.commit()
+    review = get_incident(incident.incident_id, database)["login_investigation"]
+    if problem in {"assignment", "mode", "origin"}:
+        assert "same_source_assets" not in review and "correlation" not in review
+    else:
+        for name in ("files", "listeners"):
+            signal = review["correlation"][name]
+            assert signal["supporting"] == signal["counter"] == 0
+            assert signal["unknown"] == 1 and signal["citations"] == []
+            assert sum(signal["gaps"].values()) == 1
+    assert all(ref not in str(review) for ref in file_refs + socket_refs)
+
+
+@pytest.mark.parametrize("damage", ["removed_zone", "inconsistent_time", "altered_message", "no_time"])
+def test_untrusted_peer_does_not_expand_the_local_comparison(
+    database, tmp_path, install_execution_license, damage,
+):
+    from center.backend.app.main import get_incident
+    from center.backend.app.models import LogEvent
+
+    install_execution_license(database)
+    database.add(Asset(asset_id="b", hostname="peer", ip="192.0.2.18", asset_type="host_linux"))
+    database.get(CollectionJob, "job").asset_ids = ["a", "b"]
+    database.commit()
+    for key in ("a", "b"):
+        persist_collection_result(database, "job", _collect(tmp_path, "batch", key, _lines()[:1]))
+    peer = database.scalar(select(LogEvent).where(LogEvent.asset_id == "b"))
+    if damage == "removed_zone":
+        peer.source_timezone = None
+    elif damage == "inconsistent_time":
+        peer.occurred_at -= timedelta(minutes=1)
+    elif damage == "altered_message":
+        peer.message = peer.message.replace("alice", "another")
+    else:
+        peer.occurred_at = None
+    database.commit()
+    review = get_incident("inc_ssh_failed_password_a", database)["login_investigation"]
+    assert review["same_source_assets"] == review["correlation"]["evaluated"] == 1
+
+
+def test_correlation_preserves_anchor_and_reports_budget_exclusions(
+    database, tmp_path, install_execution_license, monkeypatch,
+):
+    from center.backend.app.main import get_incident
+    from center.backend.app.services import login_investigation
+
+    install_execution_license(database)
+    monkeypatch.setattr(login_investigation, "_MAX_HOSTS", 1)
+    database.add(Asset(asset_id="0", hostname="peer", ip="192.0.2.19", asset_type="host_linux"))
+    database.get(CollectionJob, "job").asset_ids = ["0", "a"]
+    database.commit()
+    for key in ("0", "a"):
+        persist_collection_result(database, "job", _collect(tmp_path, "batch", key, _lines()[:1]))
+    _host_signals(database, tmp_path, changed=True)
+    review = get_incident("inc_ssh_failed_password_a", database)["login_investigation"]
+    assert review["same_source_assets"] == 2
+    assert review["correlation"]["skipped"] == 1 and review["correlation"]["evaluated"] == 1
+    assert review["correlation"]["files"]["supporting"] == 1

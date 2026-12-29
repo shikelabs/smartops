@@ -58,7 +58,7 @@ _SOURCE_TIME = re.compile(
 )
 
 
-def _source_time(line: str) -> tuple[datetime | None, str | None]:
+def parse_source_time(line: str) -> tuple[datetime | None, str | None]:
     """Only trust a timestamp prefix with an explicit UTC offset."""
     match = _SOURCE_TIME.match(line)
     if not match:
@@ -124,7 +124,7 @@ class FileRawLogStore:
             fingerprint = sha256_hex(f"{asset_id}:{source_type}:{line}")
             occurrences[fingerprint] += 1
             identity = f"{collection_run_id}:{fingerprint}:{occurrences[fingerprint]}"
-            occurred_at, source_timezone = _source_time(line)
+            occurred_at, source_timezone = parse_source_time(line)
             events.append(CollectedLogEvent(
                 event_id=f"evt_{sha256_hex(identity)[:60]}",
                 asset_id=asset_id,

@@ -31,10 +31,12 @@ def _sample(run, rows: list[LogEvent]) -> tuple[datetime, dict[str, int]] | None
     return (at.replace(tzinfo=timezone.utc) if at.tzinfo is None else at.astimezone(timezone.utc), counts)
 
 
-def _rows(session: Session, now: datetime, *, assigned_only: bool = False) -> list[dict[str, Any]]:
+def _rows(
+    session: Session, now: datetime, *, assigned_only: bool = False, scope: set[str] | None = None,
+) -> list[dict[str, Any]]:
     jobs = list(session.scalars(select(CollectionJob).where(
         CollectionJob.enabled.is_(True), CollectionJob.template_id == listeners.TEMPLATE_ID,
-    )))
+    ).execution_options(populate_existing=True)))
     if not jobs and assigned_only:
         return []
     query = select(Asset).where(Asset.asset_type == "host_linux").options(load_only(
@@ -42,6 +44,8 @@ def _rows(session: Session, now: datetime, *, assigned_only: bool = False) -> li
     )).order_by(Asset.asset_id)
     if assigned_only:
         query = query.where(Asset.asset_id.in_({key for job in jobs for key in job.asset_ids or []}))
+    if scope is not None:
+        query = query.where(Asset.asset_id.in_(scope))
     hosts = {asset.asset_id: asset for asset in session.scalars(query.execution_options(populate_existing=True))}
     # Choose the most recent completed job for this host. Do not compare runs
     # from different jobs or substitute older good evidence after a failure.
@@ -70,7 +74,7 @@ def _rows(session: Session, now: datetime, *, assigned_only: bool = False) -> li
                 LogEvent.collection_run_id.in_({run.run_id for job in latest.values() for run in batches[job]}),
                 LogEvent.asset_id.in_(latest.keys()),
             )
-            for row in session.scalars(samples_query):
+            for row in session.scalars(samples_query.execution_options(populate_existing=True)):
                 samples[row.collection_run_id, row.asset_id].append(row)
 
     start = now - timedelta(hours=WINDOW_HOURS)
@@ -102,11 +106,21 @@ def _rows(session: Session, now: datetime, *, assigned_only: bool = False) -> li
             row["status"] = "interrupted"
             continue
         row["previous_at"], row["previous"] = previous[0].isoformat(), previous[1]
+        if scope is not None:
+            row["citations"] = tuple(samples[run.run_id, key][0].event_id for run in reversed(runs))
         if current[1]["wildcard"] > previous[1]["wildcard"]:
             row["status"] = "wildcard_increase"
         else:
             row["status"] = "unchanged" if current[1] == previous[1] else "changed"
     return results
+
+
+def listener_observations(session: Session, now: datetime, scope: set[str]) -> dict[str, tuple]:
+    """Expose the change and its two citations locally, without socket information."""
+    return {
+        row["asset_id"]: (row["status"], row["observed_at"], row.get("citations", ()))
+        for row in _rows(session, now, scope=scope, assigned_only=True)
+    }
 
 
 def listener_summary(session: Session, now: datetime) -> dict[str, int]:

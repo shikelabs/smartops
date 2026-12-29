@@ -123,6 +123,9 @@ The phase-three HTTP MCP adapter exposes only grant-scoped tools. Initialization
 
 - Scope SSH read transports to one asset and one run. Never lend them to an action. Recheck assignments, credentials, installation permissions and the claim before dispatch and before accepting output. Limit handshakes independently of read concurrency. Reader sessions must not commit evidence. Preserve assignment order and the coordinator's atomic terminal transition.
 
+- Keep release dependencies pinned and hash-checked. Build inventories from the exact saved images and an independently approved offline advisory snapshot. Verify the entire installer against external trust material before execution. Never fetch runtime tools through Agents.
+- Compare sign-in evidence locally in diagnosis or active mode only. Verify the original successful batch, fingerprint, timestamp, license and current target bindings. Limit independent file and listener checks to the primary and 31 related hosts with separate assignments. Expose only counts and bounded citations. Do not change the model input, approval scope or host settings.
+
 ## Verification
 
 1. Run `python .agents/skills/smartops-development/scripts/check_agent_invariants.py`.

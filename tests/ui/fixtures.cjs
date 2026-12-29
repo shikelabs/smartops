@@ -489,7 +489,21 @@ async function mockServices(page, service) {
       '/api/incidents': { items: [incident] },
       ['/api/incidents/' + incident.incident_id]: {
         ...incident,
-        login_investigation: { ...review, same_source_assets: 3 },
+        login_investigation: {
+          ...review,
+          same_source_assets: 3,
+          correlation: {
+            evaluated: 3, skipped: 0,
+            files: {
+              supporting: 1, counter: 1, unknown: 1, gaps: { unassigned: 1 },
+              citations: [{ relation: 'supporting', observed_at: now, evidence_ids: ['evt_' + '1'.repeat(60), 'evt_' + '2'.repeat(60)] }],
+            },
+            listeners: {
+              supporting: 0, counter: 1, unknown: 2, gaps: { incomplete: 1, outside_window: 1 },
+              citations: [{ relation: 'counter', observed_at: now, evidence_ids: ['evt_' + '3'.repeat(60), 'evt_' + '4'.repeat(60)] }],
+            },
+          },
+        },
       },
       '/api/reports/weekly': { items: [report] },
       '/api/reports/weekly/report_001': {

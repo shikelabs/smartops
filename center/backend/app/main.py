@@ -170,7 +170,7 @@ from center.backend.app.services.responses_relay import (
 )
 from center.backend.app.services.audit import audit_log_to_dict, record_audit
 from center.backend.app.services.operations import OperationFilters, OperationRepository, operations_csv
-from center.backend.app.services.login_investigation import same_source_asset_count, verified_login_review
+from center.backend.app.services.login_investigation import related_login_checks, verified_login_review
 from center.backend.app.report.investigation import login_report_html
 from center.backend.app.report.generator import ReportLocale
 from center.backend.app.services.reports import WeeklyReportRepository, weekly_report_to_dict
@@ -1820,9 +1820,7 @@ def get_incident(incident_id: str, session: Session = Depends(get_session)) -> d
     attach_review_summaries(session, [incident], [detail])
     attach_diagnosis_progress(session, [detail])
     if "login_investigation" in detail:
-        count = same_source_asset_count(session, incident)
-        if count is not None:
-            detail["login_investigation"] = {**detail["login_investigation"], "same_source_assets": count}
+        detail["login_investigation"] = {**detail["login_investigation"], **related_login_checks(session, incident)}
     return detail
 
 
@@ -1838,13 +1836,14 @@ def export_investigation(
         raise HTTPException(status_code=404, detail="incident not found")
     if incident.evidence_revision != revision or not (review := verified_login_review(session, incident)):
         raise HTTPException(status_code=409, detail="investigation_evidence_changed")
-    count = same_source_asset_count(session, incident)
+    comparison = related_login_checks(session, incident, verified=review)
     content = login_report_html(
-        review, revision=revision, severity=incident.severity, related=count, locale=locale,
+        {**review, **comparison}, revision=revision, severity=incident.severity,
+        related=comparison.get("same_source_assets"), locale=locale,
     )
     record_audit(session, "login_investigation_exported", {
         "incident_id": incident.incident_id, "evidence_revision": revision, "locale": locale,
-        "citation_count": len(review["timeline"]), "comparison_included": count is not None,
+        "citation_count": len(review["timeline"]), "comparison_included": bool(comparison),
     }, object_type="incident", object_id=incident.incident_id)
     session.commit()
     return Response(content=content, media_type="text/html; charset=utf-8", headers={

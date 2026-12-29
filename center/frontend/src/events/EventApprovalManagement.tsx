@@ -4,6 +4,7 @@ import type { BriefIncident } from '../overview/OperationsBrief';
 import { formatChinaTime } from '../time';
 import { useLanguage, translate } from '../i18n';
 import { ReviewApproval, ReconcileAction, uncertainSummary } from './ApprovalReview';
+import { LoginChecks, type LoginCorrelation } from './LoginChecks';
 import { RiskReview, riskStates, type ReviewControls, type ReviewSummary } from './RiskReview';
 
 type ApiRequest = <T>(url: string, options?: RequestInit) => Promise<T>;
@@ -18,6 +19,7 @@ type LoginReview = {
     evidence_id: string;
   }>;
   same_source_assets?: number;
+  correlation?: LoginCorrelation;
 };
 
 type DiagnosisProgress = {
@@ -235,8 +237,9 @@ function InvestigationDownload({ id, revision }: { id: string; revision: number 
 function LoginInvestigation({ incident, request }: { incident: IncidentRow; request: ApiRequest }) {
   const { t } = useLanguage();
   const { incident_id, evidence_revision, login_investigation: review } = incident;
-  const [scope, setScope] = useState<number | 'reviewStale' | 'reviewUnavailable'>();
+  const [scope, setScope] = useState<LoginReview | 'reviewStale' | 'reviewUnavailable'>();
   useEffect(() => {
+    setScope(undefined);
     if (!review || !evidence_revision || !review.timeline.length) return;
     const controller = new AbortController();
     request<IncidentRow>(`/api/incidents/${encodeURIComponent(incident_id)}`, {
@@ -247,7 +250,8 @@ function LoginInvestigation({ incident, request }: { incident: IncidentRow; requ
         setScope('reviewStale');
         return;
       }
-      setScope(row.login_investigation?.same_source_assets ?? 'reviewUnavailable');
+      const result = row.login_investigation;
+      setScope(result?.same_source_assets !== undefined ? result : 'reviewUnavailable');
     }).catch(() => {
       if (!controller.signal.aborted) setScope('reviewUnavailable');
     });
@@ -267,7 +271,8 @@ function LoginInvestigation({ incident, request }: { incident: IncidentRow; requ
       </li>)}
     </ol> : <p>{t('reviewUnknown')}</p>}
     {review.missing_time > 0 && <p>{t('reviewGaps', { n: review.missing_time })}</p>}
-    {scope !== undefined && <p role="status">{typeof scope === 'number' ? t('reviewCross', { n: scope }) : t(scope)}</p>}
+    {scope && <p role="status">{typeof scope === 'string' ? t(scope) : t('reviewCross', { n: scope.same_source_assets })}</p>}
+    {typeof scope === 'object' && scope.correlation && <LoginChecks summary={scope.correlation} />}
     {evidence_revision && scope !== 'reviewStale' ?
       <InvestigationDownload id={incident_id} revision={evidence_revision} /> : null}
   </Card>;

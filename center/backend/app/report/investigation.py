@@ -40,6 +40,47 @@ _RISK = {
     "critical": ("严重", "Critical"), "high": ("高", "High"),
     "medium": ("中", "Medium"), "low": ("低", "Low"),
 }
+_GAPS = {
+    "unassigned": ("未获专项授权", "No current assignment"),
+    "stale": ("记录已过期", "Stale sample"),
+    "outside_window": ("超出时间窗口", "Outside the time window"),
+    "candidate": ("基线待确认", "Reference pending review"),
+    "initial": ("缺少前次记录", "No preceding sample"),
+    "changed": ("监听分布有其他变化", "Other listener changes"),
+    "incomplete": ("缺少独立有效的比对记录", "Incomplete independent evidence"),
+}
+
+
+def _checks(summary: dict, en: bool) -> list[str]:
+    evaluated, skipped = int(summary["evaluated"]), int(summary["skipped"])
+    rows = [
+        "<h2>Independent checks</h2>" if en else "<h2>独立巡检</h2>",
+        f"<p>Reviewed {evaluated} assets. Skipped {skipped}. Samples within 30 minutes of the first cited failure "
+        "show observations, not the time or cause of a change.</p>" if en else
+        f"<p>已复核 {evaluated} 台，另有 {skipped} 台未复核。仅纳入首条引用的认证失败前后 30 分钟内的采样，"
+        "采样时间无法证明变化时间或原因。</p>",
+    ]
+    for name, label in (("files", ("关键文件偏离基线", "File drift from the approved baseline")),
+                        ("listeners", ("全地址监听数量增加", "Increase in wildcard TCP listeners"))):
+        item = summary[name]
+        positive, negative, unknown = (int(item[key]) for key in ("supporting", "counter", "unknown"))
+        rows.append(f"<p><strong>{label[en]}</strong></p>")
+        rows.append(f"<p>Observed {positive} · Unchanged {negative} · Unknown {unknown}</p>" if en else
+                    f"<p>观察到 {positive} 台 · 未变化 {negative} 台 · 无法判断 {unknown} 台</p>")
+        if item["gaps"]:
+            details = " · ".join(f"{_GAPS[key][en]} {int(n)}" for key, n in item["gaps"].items())
+            rows.append(f"<small>{details}</small>")
+        for sample in item["citations"]:
+            at = datetime.fromisoformat(sample["observed_at"]).astimezone(timezone.utc)
+            status = ("Observed" if en else "观察到变化") if sample["relation"] == "supporting" else (
+                "Unchanged" if en else "未观察到变化"
+            )
+            rows.append(f"<p>{status} · <time>{at:%Y-%m-%d %H:%M:%S} UTC</time></p>")
+            rows.extend(f"<code>{escape(ref)}</code>" for ref in sample["evidence_ids"])
+    rows.append("<p>Check the maintenance schedule. Unchanged samples cannot rule out compromise. "
+                "Listener counts alone cannot establish external access.</p>" if en else
+                "<p>请核对维护计划。巡检未见变化仍不能排除入侵，监听数量也不能证明外部可访问。</p>")
+    return rows
 
 
 def login_report_html(
@@ -84,6 +125,8 @@ def login_report_html(
                 "A shared source does not identify a person.</p>" if en else
                 f"<p>原批次中有 {related} 台授权资产记录了同源失败。同一来源无法确认是同一人。</p>"
             )
+        if review.get("correlation"):
+            lines.extend(_checks(review["correlation"], en))
         lines.extend([
             "<h2>Next steps</h2>" if en else "<h2>复核建议</h2>",
             "<p>Confirm the account owner and compare the sign-in with the change log. "

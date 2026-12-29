@@ -152,6 +152,13 @@ PostgreSQL 16, Redis and one loopback SSH fixture. Each host generated 100 sampl
 
 - **Delivery**　Install hash-locked backend dependencies. Check image identities and per-image SBOMs against a frozen local advisory database at build time. Verify the whole installer independently. Check previous release integrity, platform and authorization compatibility before rollback. See [release verification](release.md). Customer installation timing, production keys and field rollback remain pending.
 
+### Sign-in investigation and paired evaluation
+
+- **Independent checks**　In effective `diagnosis` or `active` mode, verify the current license, Linux assignment, asset generation and endpoint for failures from the same source. Details and exports review the original host and up to 31 other hosts from that batch locally. File and TCP listener jobs require separate assignments. Preserve each finding and action scope. No extra reads from hosts or model calls are initiated.
+- **Evidence**　Compare the latest samples within 30 minutes of the first cited failure. Require a previously approved file baseline or two consecutive valid TCP samples from the same job within 24 hours. Separate observed changes, unchanged samples and unknowns. Show up to two examples per outcome and explain missing authorization, absent references, interruptions and timing gaps. Samples cannot establish compromise, causation or reachability.
+- **Comparison**　Use the same redacted cases for blinded manual review, rules plus one model call and diagnosis with up to two follow-ups. Include maintenance, denied access, out-of-order records, replays and customer isolation. Run `python -m scripts.compare_investigations paired.json` with a JSON array following the [synthetic examples](../../tests/test_investigation_comparison.py). Pair independent `truth` labels with `manual`, `single` and `bounded` measurements. Exclude logs and customer identifiers.
+- **Metrics**　Use actual benign and risk totals for false positive and false negative rates respectively. Count unknowns separately. An empty denominator returns null. Compare supported claims, median and p95 duration, calls and model fees in millionths of a US dollar. Local results cover synthetic replay and scoring only. Field cases, measured fees and blinded evaluation remain open.
+
 ### Group alert scope and acceptance
 
 - **Implemented.** Support DingTalk, WeCom, Lark / Feishu and Telegram. Configure email separately. Groups receive incident and approval reminders. Sign in to review evidence, request changes, decide or execute. QQ and personal WeChat, chat commands and the gateway are retired. Retain historical tables and encrypted settings. Check for legacy containers on upgrade.
