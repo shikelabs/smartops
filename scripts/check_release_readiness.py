@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
+import json
 import os
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -15,6 +17,7 @@ from aiops_common.mfa import factor_ready
 
 
 LABELS = {
+    "capacity": ("100 台巡检容量（最近 24 个完整周期）", "100-host capacity (last 24 complete windows)"),
     "authentication": ("已启用登录认证", "Authentication enabled"),
     "cookies": ("安全会话 Cookie", "Secure session cookies"),
     "admin_mfa": ("全部启用的管理员已绑定可读取的验证器", "All active administrators have usable MFA bindings"),
@@ -105,24 +108,35 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("service", choices=("center", "cloud"))
     parser.add_argument("--asset-id", default="", help="Center pilot asset ID")
+    parser.add_argument("--capacity-job", help="Check a 100-host Center job scheduled every five minutes")
     parser.add_argument("--writes", action="store_true", help="check an isolated write pilot")
     parser.add_argument("--public-url", default="", help="Cloud HTTPS origin")
     parser.add_argument("--lang", choices=("zh-CN", "en-US"), default="zh-CN")
     args = parser.parse_args()
     english = args.lang == "en-US"
+    if args.capacity_job is not None and (args.service != "center" or args.writes or not args.capacity_job.strip()):
+        parser.error("Capacity requires a read-only Center job." if english else "容量检查仅适用于本地中心只读巡检任务。")
     if args.service == "center":
         from center.backend.app.db.session import SessionLocal
     else:
         from cloud.backend.app.db.session import SessionLocal
 
+    report = None
     try:
         with SessionLocal() as session:
             results = checks(session, args.service, public_url=args.public_url, asset_id=args.asset_id, writes=args.writes)
+            if args.capacity_job:
+                from center.backend.app.services.collection_capacity import pilot_report
+
+                report = pilot_report(session, args.capacity_job, datetime.now(timezone.utc))
+                results["capacity"] = report["passed"]
     except Exception:
         print("Could not complete local checks." if english else "本地检查未完成，请核对服务和数据库配置。")
         return 1
     for key, passed in results.items():
         print("[OK]" if passed else "[!!]", LABELS[key][int(english)])
+    if report is not None:
+        print(json.dumps(report, sort_keys=True))
     print("Verify live TLS, sign-in and host identity separately." if english else "请另行现场验证 TLS、登录与主机身份。")
     return 0 if all(results.values()) else 1
 

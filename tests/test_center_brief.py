@@ -176,7 +176,8 @@ def test_brief_distinguishes_approval_and_uncertainty_without_exposing_internals
 
 
 @pytest.mark.parametrize("problem", [
-    "never_finished", "clock_skew", "missed_cycle", "bad_schedule", "scope_changed", "no_results", "failed_asset",
+    "never_finished", "clock_skew", "missed_cycle", "late_finish", "bad_schedule", "scope_changed", "no_results",
+    "failed_asset",
 ])
 def test_brief_never_counts_stale_or_ambiguous_success_as_completed(center, problem):
     client, session = center
@@ -184,15 +185,17 @@ def test_brief_never_counts_stale_or_ambiguous_success_as_completed(center, prob
     job = CollectionJob(job_id="job", name="Linux", asset_ids=["one"], template_id="linux_basic_collect",
                         schedule="*/5 * * * *", next_run_at=now + timedelta(minutes=4))
     run = CollectionRun(run_id="r", job_id="job", trigger_source="schedule", status="success",
-                        created_at=now - timedelta(minutes=12), total_assets=1, success_assets=1, ended_at=now,
+                        created_at=now, total_assets=1, success_assets=1, ended_at=now,
                         asset_results=[{"asset_id": "one", "status": "success"}])
     if problem == "never_finished":
         run.ended_at = None
     elif problem == "clock_skew":
         run.ended_at = now + timedelta(minutes=2)
-    elif problem == "missed_cycle":
+    elif problem in {"missed_cycle", "late_finish"}:
         # A skipped firing can advance next_run_at without new evidence.
-        run.ended_at = now - timedelta(minutes=10)
+        run.created_at = now - timedelta(minutes=12)
+        if problem == "missed_cycle":
+            run.ended_at = now - timedelta(minutes=10)
     elif problem == "bad_schedule":
         job.schedule = "invalid"
     elif problem == "scope_changed":

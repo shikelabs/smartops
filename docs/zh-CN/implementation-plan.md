@@ -139,6 +139,7 @@ Observation 采集，Detection 用版本化规则生成发现，Supervisor 用�
 - **采集**　每台资产在一次只读巡检中复用一条 SSH 连接，逐项复验目标、凭据、许可和租约。独立读取会话按分配顺序汇总，整轮提交。单个 Worker 进程最多同时进行 8 次认证握手。设置 `SMARTOPS_COLLECTION_CONCURRENCY=1` 可恢复串行，另支持 4、8、16。并发上限按任务计算，现场需计入 Worker 进程数和重叠任务。原有巡检频率不变。
 - **复测**　安装 PostgreSQL 16 命令行、Redis、AsyncSSH 及 Center 依赖后，以普通用户运行 `python tests/verify_pilot_capacity.py --hosts 100 --width 1 --rounds 24 --restart`。默认连续加速运行，附加 `--period 300` 可按五分钟间隔演练。脚本在临时库和本机回环上分别验证 Linux、Nginx、重复投递、Redis 重启及旧租约失效，输出整轮 P95、排队、数据库语句数、连接数、CPU 和进程峰值内存。真实客户网络及硬件仍需单独验收。
 - **上线条件**　无持续积压、错误归属、重复入库或未授权写入。通过后才可按实测选择满足窗口的最低并发档位。审计事件 `collection_capacity` 记录每轮排队、耗时、连接尝试和待处理数量。
+- **现场验收**　按[快速上手](quick-start.md)运行 `--capacity-job JOB_ID`。按 UTC 对齐的最近 24 个完整五分钟窗口核对 100 台目标、逐台结果和 Worker 审计。手动补跑不能冲抵漏检。最后采样仍有排队、期间存在执行记录或统计不完整时须查明原因。保留汇总输出，另行复核主机身份、证据归属和实际权限。
 
 ### 本地验收记录 · 采集与交付
 

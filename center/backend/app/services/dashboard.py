@@ -10,6 +10,7 @@ from aiops_common.license import LicenseClaims, LicenseState
 from aiops_common.rules import default_rules
 from aiops_common.safe_text import redact_secret_material
 from center.backend.app.action.authority import REVIEW_TTL
+from center.backend.app.services.collection_capacity import all_targets_succeeded, missing_log_source
 from center.backend.app.services.collection_jobs import validate_collection_schedule
 from center.backend.app.services.diagnosis_requests import investigation_summary
 from center.backend.app.services.host_baselines import baseline_summary
@@ -25,7 +26,6 @@ from center.backend.app.models import (
     CollectionJob,
     CollectionRun,
     Incident,
-    LogEvent,
     NotificationOutboxDelivery,
     SystemAuditLog,
 )
@@ -203,39 +203,17 @@ def _utc(value: datetime) -> datetime:
     return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
 
 
-def _missing_logs(run_id: Any):
-    # Linux log fallbacks deliberately return exit code zero when no source is readable.
-    return (
-        select(LogEvent.event_id)
-        .where(
-            LogEvent.collection_run_id == run_id,
-            LogEvent.source_type.in_(("system_log", "auth_log")),
-            LogEvent.message.startswith("SMARTOPS_NO_LOG_SOURCE:", autoescape=True),
-        )
-        .exists()
-        .label("missing_logs")
-    )
-
-
 def _current_success(row: Any, now: datetime, targets: set[str]) -> bool:
     # A skipped firing advances next_run_at without creating a new run.
     if not row.ended_at or not row.created_at or not _utc(row.created_at) <= _utc(row.ended_at) <= now:
         return False
     try:
-        following = validate_collection_schedule(row.schedule, row.timezone, after=_utc(row.ended_at))
+        following = validate_collection_schedule(row.schedule, row.timezone, after=_utc(row.created_at))
     except (ValueError, OverflowError):
         return False
     if not following or following <= now:
         return False
-    # A matching total alone cannot distinguish two assignments of the same size.
-    results = row.asset_results
-    if not isinstance(results, list) or len(results) != len(targets):
-        return False
-    return {
-        item["asset_id"] for item in results
-        if isinstance(item, dict) and isinstance(item.get("asset_id"), str)
-        and item.get("status") == "success" and not item.get("failed_command_count")
-    } == targets
+    return all_targets_succeeded(row, targets)
 
 
 def _schedule_coverage(session: Session, now: datetime) -> dict[str, Any]:
@@ -267,7 +245,7 @@ def _schedule_coverage(session: Session, now: datetime) -> dict[str, Any]:
             CollectionRun.success_assets,
             CollectionRun.failed_assets,
             CollectionRun.total_assets,
-            _missing_logs(ranked.c.run_id),
+            missing_log_source(ranked.c.run_id),
         )
         .select_from(CollectionJob)
         .outerjoin(
@@ -293,15 +271,7 @@ def _schedule_coverage(session: Session, now: datetime) -> dict[str, Any]:
             counts["waiting"] += 1
         elif row.status in {"running", "queued"}:
             counts["running"] += 1
-        elif (
-            row.status == "success"
-            and not row.missing_logs
-            and not row.failed_assets
-            and targets
-            and targets <= assets
-            and row.total_assets == row.success_assets == len(targets)
-            and _current_success(row, now, targets)
-        ):
+        elif targets <= assets and _current_success(row, now, targets):
             counts["completed"] += 1
         else:
             counts["incomplete"] += 1
@@ -375,7 +345,7 @@ def _recent_inspections(session: Session, trigger: str, count: int) -> list[dict
         .subquery()
     )
     activity = session.execute(
-        select(recent, _missing_logs(recent.c.run_id)).order_by(
+        select(recent, missing_log_source(recent.c.run_id)).order_by(
             recent.c.created_at.desc(), recent.c.run_id.desc()
         )
     ).all()
