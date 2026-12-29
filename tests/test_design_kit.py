@@ -9,10 +9,10 @@ from zipfile import ZipFile
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-PAGES = ("design-review", "implementation-plan", "quick-start")
+PAGES = ("design-review", "implementation-plan", "quick-start", "architecture-review")
 
 
-def test_preview_gives_mobile_and_desktop_access_to_all_three_documents():
+def test_preview_gives_mobile_and_desktop_access_to_all_documents():
     source = (ROOT / "docs/wardfinch-preview.html").read_text()
     footer = source.split("<footer>", 1)[1].split("</footer>")[0]
     for name in PAGES:
@@ -31,7 +31,11 @@ def test_offline_kit_contains_only_portable_documents_and_design_assets(tmp_path
         assert kit.testzip() is None
         members = set(kit.namelist())
         assert len(members) == len(kit.namelist())
-        assert len([p for p in members if p.startswith("WardFinch/images/")]) == 27
+        images = {p for p in members if p.startswith("WardFinch/images/")}
+        assert images == {f"WardFinch/images/{p.name}" for p in (ROOT / "docs/images").glob("wardfinch-*.png")}
+        for lang in ("zh-CN", "en-US"):
+            for layout in ("approval", "approval-mobile"):
+                assert f"WardFinch/images/wardfinch-{layout}-{lang}.png" in images
         for name in ("wardfinch", "wardfinch-head", "wardfinch-reverse", "wardfinch-icon"):
             svg = (ROOT / "frontend_shared" / f"{name}.svg").read_bytes()
             assert kit.read(f"WardFinch/brand/{name}.svg") == svg
@@ -40,6 +44,7 @@ def test_offline_kit_contains_only_portable_documents_and_design_assets(tmp_path
             assert png[:8] == b"\x89PNG\r\n\x1a\n"
             assert int.from_bytes(png[16:20], "big") == int.from_bytes(png[20:24], "big") >= 1024
             assert png[25] == 6  # RGBA
+        assert kit.read("WardFinch/brand/wardfinch-art.png") == (ROOT / "frontend_shared/wardfinch-art.png").read_bytes()
         sheet = kit.read("WardFinch/brand/preview.html").decode()
         for ext in ("svg", "png"):
             for name in ("wardfinch", "wardfinch-head", "wardfinch-reverse"):

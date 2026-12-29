@@ -26,11 +26,11 @@ def test_agent_runtime_mode_is_fail_closed_and_observation_takeover_is_staged() 
 
 
 def test_execution_takeover_uses_effective_approved_runtime_mode(monkeypatch) -> None:
-    from center.backend.app.main import _execution_agent_active
+    from center.backend.app.agents.modes import configured_agent_runtime_mode
 
     monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_MODE", "active")
     monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE", "diagnosis")
-    assert _execution_agent_active() is False
+    assert action_agents_take_over(configured_agent_runtime_mode()) is False
 
     monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE", "active")
-    assert _execution_agent_active() is True
+    assert action_agents_take_over(configured_agent_runtime_mode()) is True

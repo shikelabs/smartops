@@ -33,6 +33,7 @@ from center.backend.app.models import (
 )
 from center.backend.app.services.audit import record_audit
 from center.backend.app.services.collection_jobs import CollectionRunRepository
+from center.backend.app.services.followup_scope import followup_scope
 
 
 Identifier = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")]
@@ -112,6 +113,7 @@ class ObservationAgent:
                 output_summary={
                     "run_id": output["run_id"],
                     "status": output["status"],
+                    **({"followup_scope": output["followup_scope"]} if "followup_scope" in output else {}),
                 },
                 object_refs={"collection_run_id": output["run_id"]},
             ),
@@ -165,7 +167,11 @@ class ObservationAgent:
             agent_event_id=new_agent_id("agevt_"),
             requested_checks=request.requested_checks,
         )
-        return {"run_id": run.run_id, "status": run.status}
+        result = {"run_id": run.run_id, "status": run.status}
+        if request.purpose == "diagnosis_followup":
+            task = self.session.get(AgentTask, task_id, populate_existing=True)
+            result["followup_scope"] = followup_scope(self.session, run, job, task)
+        return result
 
     def _enqueue_collection_run(self, run_id: str) -> None:
         run = self.session.get(CollectionRun, run_id)
@@ -452,6 +458,8 @@ def _validated_template(request: ObservationRequest) -> dict[str, object]:
     )
     if template is None:
         raise ValueError(f"observation template is not registered: {request.template_id}")
+    if request.purpose == "diagnosis_followup" and (request.job_id or not request.requested_checks):
+        raise ValueError("diagnosis follow-up requires explicit checks on a one-time job")
     if template.get("requires_explicit_job") and (not request.job_id or request.purpose == "diagnosis_followup"):
         raise ValueError("observation requires an explicit inspection job")
     declared_checks = {

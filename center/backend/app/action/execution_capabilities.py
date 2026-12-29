@@ -341,20 +341,20 @@ def list_execution_capability_metadata() -> list[dict[str, Any]]:
 
 
 def list_planning_capability_metadata() -> list[dict[str, Any]]:
-    """Return specialized tools plus the general phase-three Codex executor."""
+    """The generic fallback can only inspect service state."""
 
     return [
         *list_execution_capability_metadata(),
         {
             "tool_name": CODEX_AGENT_TOOL_NAME,
-            "name": "Codex Agent 通用执行",
-            "description": "在风险评估和授权完成后，由 Codex Agent 使用获批工具集完成任务",
+            "name": "Codex Agent 只读检查",
+            "description": "仅允许受限的只读状态检查，任何变更均需独立的已注册操作",
             "asset_types": ["*"],
-            "risk_level": "dynamic",
-            "risk_label": "按任务评估",
+            "risk_level": "R0",
+            "risk_label": "只读 R0",
             "requires_approval": False,
-            "is_read_only": False,
-            "required_privilege": "dynamic",
+            "is_read_only": True,
+            "required_privilege": "read",
             "definition_hash": sha256_hex(CODEX_AGENT_TOOL_NAME),
             "parameter_schema": {},
         },

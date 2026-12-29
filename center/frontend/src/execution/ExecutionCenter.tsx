@@ -1,7 +1,8 @@
 import { translate } from '../i18n';
 import { useEffect, useMemo, useRef, useState, type UIEvent } from 'react';
 import { AutoComplete, Button, Form, Input, Tag } from 'antd';
-import { Bot, Check, Plus, RefreshCw, Send, UserRound, X } from 'lucide-react';
+import { ReconcileAction, ReviewApproval, uncertainSummary } from '../events/ApprovalReview';
+import { Bot, Plus, RefreshCw, Send, UserRound } from 'lucide-react';
 import type { AssetRow } from '../assets/AssetManagement';
 import type { ActionRunRow, ApprovalRow } from '../events/EventApprovalManagement';
 import { formatChinaTime } from '../time';
@@ -344,16 +345,18 @@ export function ExecutionCenter({ assets, approvals, actionRuns, role, loading, 
     }
   };
 
-  const decideApproval = async (action: 'approve' | 'reject') => {
-    if (!selectedTask?.approval_request_id) return;
+  const runReview = async (_label: string, operation: () => Promise<unknown>) => {
     setDecisionWorking(true);
     setError(null);
     try {
-      await request(`/api/approvals/${selectedTask.approval_request_id}/${action}`, postBody({}));
+      const result = await operation();
       await loadConversationData(true);
       await onCreated();
+      if (selectedTaskId) setDetail(await request<TaskDetail>(`/api/execution-tasks/${selectedTaskId}`));
+      return result;
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : translate('approvalActionFailedTryAgainLater'));
+      return null;
     } finally {
       setDecisionWorking(false);
     }
@@ -372,25 +375,7 @@ export function ExecutionCenter({ assets, approvals, actionRuns, role, loading, 
     }
   };
 
-  const reconcileAction = async (outcome: 'confirmed_success' | 'confirmed_failed') => {
-    const action = detailAction ?? selectedAction;
-    if (!action) return;
-    setDecisionWorking(true);
-    try {
-      await request(`/api/action-runs/${action.action_run_id}/reconcile`, postBody({
-        outcome,
-        note: outcome === 'confirmed_success' ? translate('administratorVerifiedSuccessOnSite') : translate('administratorVerifiedFailureOnSite'),
-      }));
-      const refreshed = await request<TaskDetail>(`/api/execution-tasks/${selectedTaskId}`);
-      setDetail(refreshed);
-      setTasks((current) => [refreshed.task, ...current.filter((item) => item.execution_task_id !== refreshed.task.execution_task_id)]);
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : translate('couldNotConfirmTheExecutionResult'));
-    } finally {
-      setDecisionWorking(false);
-    }
-  };
-
+  const currentAction = detailAction ?? selectedAction;
   const assetOptions = assets.map((asset) => ({
     value: asset.asset_id,
     label: `${asset.hostname}（${asset.ip}）`,
@@ -439,21 +424,17 @@ export function ExecutionCenter({ assets, approvals, actionRuns, role, loading, 
             action={detailAction ?? selectedAction}
             detail={detail}
             runtimeStatus={selectedStatus ?? selectedTask.status}
-            canApprove={role === 'system_admin'}
-            decisionWorking={decisionWorking}
-            onApprove={() => void decideApproval('approve')}
-            onReject={() => void decideApproval('reject')}
+            controls={role === 'system_admin' && (detail?.approval ?? selectedApproval) ? <ReviewApproval
+              row={(detail?.approval ?? selectedApproval)!} request={request} working={decisionWorking} runAction={runReview} /> : null}
           />
-          {(detailAction ?? selectedAction) ? <ExecutionResult action={(detailAction ?? selectedAction)!} /> : null}
-          {selectedStatus === 'uncertain' && role === 'system_admin' ? <div className="execution-message execution-message-assistant">
+          {currentAction ? <ExecutionResult action={currentAction} /> : null}
+          {currentAction?.status === 'uncertain' && role === 'system_admin' ? <div className="execution-message execution-message-assistant">
             <span className="execution-message-avatar"><Bot size={17} /></span>
             <div className="execution-message-content">
               <span className="execution-message-role">{translate('administratorConfirmation')}</span>
-              <p>{translate('theConnectionWasInterruptedAfterDispatchAutomatic')}</p>
-              <div className="execution-approval-actions">
-                <Button disabled={decisionWorking} onClick={() => void reconcileAction('confirmed_failed')}>{translate('confirmFailure')}</Button>
-                <Button type="primary" loading={decisionWorking} onClick={() => void reconcileAction('confirmed_success')}>{translate('confirmSuccess')}</Button>
-              </div>
+              <p>{uncertainSummary(currentAction)}</p>
+              <ReconcileAction key={currentAction.action_run_id} row={currentAction} approval={detail?.approval ?? selectedApproval}
+                request={request} working={decisionWorking} runAction={runReview} />
             </div>
           </div> : null}
           {selectedStatus && !terminalStatuses.has(selectedStatus) ? <div className="execution-task-controls">
@@ -541,13 +522,10 @@ type AssistantPlanProps = {
   action?: ActionRunRow;
   detail?: TaskDetail | null;
   runtimeStatus: string;
-  canApprove: boolean;
-  decisionWorking: boolean;
-  onApprove: () => void;
-  onReject: () => void;
+  controls: React.ReactNode;
 };
 
-function AssistantPlan({ task, approval, action, detail, runtimeStatus, canApprove, decisionWorking, onApprove, onReject }: AssistantPlanProps) {
+function AssistantPlan({ task, approval, action, detail, runtimeStatus, controls }: AssistantPlanProps) {
   const unsupported = task.status === 'unsupported';
   const waitingApproval = runtimeStatus === 'pending' || runtimeStatus === 'pending_approval';
   return <div className="execution-message execution-message-assistant">
@@ -562,7 +540,7 @@ function AssistantPlan({ task, approval, action, detail, runtimeStatus, canAppro
       <div className="execution-plan-meta">
         <span><small>{translate('targetAssetsLabel')}</small>{task.asset_id || translate('unconfirmed')}</span>
         <span><small>{translate('executionTool')}</small>{task.capability_id || task.playbook_id || translate('none')}</span>
-        <span><small>{translate('executionAgent')}</small>Codex Agent</span>
+        <span><small>{translate('executionAgent')}</small>{translate('registeredExecutor')}</span>
         <span><small>{translate('riskLevelLabel')}</small>{task.risk_level || translate('none')}</span>
       </div>
       {detail?.risk ? <div className="execution-risk-summary">
@@ -574,16 +552,14 @@ function AssistantPlan({ task, approval, action, detail, runtimeStatus, canAppro
       {waitingApproval ? <div className="execution-approval-box">
         <div>
           <strong>{translate('waitingForHumanApproval')}</strong>
-          <span>{canApprove ? translate('afterConfirmationCodexAgentWillFollowThe') : translate('administratorApprovalIsRequiredBeforeCodexAgent')}</span>
+          <span>{controls ? translate('afterConfirmationCodexAgentWillFollowThe') : translate('administratorApprovalIsRequiredBeforeCodexAgent')}</span>
         </div>
-        {canApprove ? <div className="execution-approval-actions">
-          <Button icon={<X size={15} />} disabled={decisionWorking} onClick={onReject}>{translate('rejectTask')}</Button>
-          <Button type="primary" icon={<Check size={15} />} loading={decisionWorking} onClick={onApprove}>{translate('approveAndRun')}</Button>
-        </div> : null}
+        {controls && <div className="execution-approval-actions">{controls}</div>}
       </div> : null}
       {runtimeStatus === 'approved' && !action ? <p className="execution-progress-copy">{translate('approvedStartingCodexAgent')}</p> : null}
       {(runtimeStatus === 'queued' || runtimeStatus === 'running') ? <p className="execution-progress-copy">{translate('codexAgentIsUsingApprovedToolsIn')}</p> : null}
       {runtimeStatus === 'rejected' ? <p className="execution-stop-copy">{translate('taskRejectedNoActionsWerePerformed')}</p> : null}
+      {task.failure_category === 'preview_only' && <p className="execution-stop-copy">{translate('planPreviewOnly')}</p>}
       {unsupported ? <p className="execution-stop-copy">{translate('noApprovalRequestWasCreatedAndNo')}</p> : null}
       {approval?.approval_request_id ? <span className="execution-record-id">{translate('approvalRequest')}{approval.approval_request_id}</span> : null}
     </div>

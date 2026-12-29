@@ -137,7 +137,6 @@ body {
 .summary-grid,
 .workbench,
 .single-panel,
-.im-guide-grid,
 .action-output,
 .workbench > .ant-card,
 .single-panel > .ant-card,
@@ -376,23 +375,52 @@ body {
   margin-top: 16px;
 }
 
-.im-guide-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1.1fr) minmax(300px, 0.9fr);
-  gap: 14px;
-  margin-top: 14px;
-}
-
-.command-list {
+.reminder-head,
+.reminder-row {
   display: flex;
+  justify-content: space-between;
+  align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 14px;
+  padding: 16px 12px;
 }
 
-.command-list .ant-tag {
-  margin-inline-end: 0;
-  padding: 4px 8px;
-  border-radius: 6px;
+.reminder-head h5.ant-typography {
+  margin: 0 0 4px;
+}
+
+.reminder-row {
+  border-top: 1px solid var(--ops-border);
+}
+
+.reminder-id,
+.reminder-empty {
+  color: var(--ops-muted);
+  font-size: 13px;
+}
+
+.reminder-id {
+  margin-top: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.reminder-empty {
+  display: grid;
+  justify-items: center;
+  text-align: center;
+  gap: 8px;
+  padding: 38px 12px;
+  border-top: 1px solid var(--ops-border);
+}
+
+.reminder-empty strong {
+  color: var(--ops-ink);
+}
+
+@media (max-width: 540px) {
+  .reminder-head, .reminder-row {
+    padding: 14px 2px;
+  }
 }
 
 .loop-grid {
@@ -1886,7 +1914,6 @@ body {
   .center-summary,
   .workbench,
   .action-output,
-  .im-guide-grid,
   .pending-list {
     grid-template-columns: 1fr;
   }
@@ -2163,3 +2190,14 @@ body {
 .risk-review ol { list-style: none; margin: 0; padding: 0; }
 .risk-review li { border-left: 2px solid var(--ops-border); padding-left: 12px; margin-block: 0 14px; }
 .risk-review li > div:not(:first-child) { color: #a9c0c4; font-size: 13px; }
+
+
+.approval-versions summary {
+  color: var(--ops-ink);
+  cursor: pointer;
+  padding: 4px 0;
+}
+
+.approval-versions[open] summary {
+  margin-bottom: 8px;
+}

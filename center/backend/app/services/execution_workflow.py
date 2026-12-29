@@ -170,6 +170,7 @@ class ExecutionWorkflowRepository:
         payload: dict[str, Any],
         correlation_id: str,
         causation_id: str | None = None,
+        commit: bool = True,
     ) -> AgentEvent:
         ensure_safe_runtime_payload(payload, path="execution_event")
         task = self._task(execution_task_id)
@@ -202,6 +203,9 @@ class ExecutionWorkflowRepository:
             causation_id=causation_id,
         )
         self.session.add(event)
+        if not commit:
+            self.session.flush()
+            return event
         self.session.commit()
         self.session.refresh(event)
         return event

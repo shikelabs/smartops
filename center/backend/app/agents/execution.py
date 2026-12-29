@@ -25,6 +25,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from aiops_common.safe_text import assert_no_secret_material, redact_secret_material
+from center.backend.app.action.authority import require_dispatch_authority, target_fingerprint
 from center.backend.app.action.execution_capabilities import (
     CODEX_EXECUTION_TOOL_NAMES,
     CodexAgentApprovalSnapshot,
@@ -276,7 +277,9 @@ class ExecutionAgent:
             if action.status in {"queued", "running"}:
                 return AgentDispatchResult.waiting_external(output)
             return AgentDispatchResult.completed(output)
-        if self._codex_executor is not None:
+        # Typed actions already have a frozen command sequence. Dispatch only
+        # after the owning task has durably entered waiting_external.
+        if self._codex_executor is not None and is_codex_agent_tool(record.capability_id):
             output_summary = self._codex_executor.run(task, record, plan, grant)
             if output_summary.get("status") in {"queued", "running"}:
                 return AgentDispatchResult.waiting_external(output_summary)
@@ -381,9 +384,10 @@ class ExecutionAgent:
                 self.session.commit()
                 raise ValueError("execution grant expired")
         approval = self.session.get(ApprovalRequestModel, grant.approval_request_id, populate_existing=True)
-        verify_grant_scope(record, plan, grant, approval)
+        verify_grant_scope(self.session, record, plan, grant, approval)
         assert approval is not None
         _verify_approval_snapshot(approval, self.session)
+        require_dispatch_authority(self.session, approval)
         if not self.guard_client.check_persisted_feature(self.session, "playbook_execution"):
             raise ValueError("license does not permit controlled agent execution")
         return record, plan, grant, approval
@@ -412,6 +416,8 @@ class ExecutionAgent:
 
         # 1. 重验审批快照
         _verify_approval_snapshot(approval, self.session)
+
+        require_dispatch_authority(self.session, approval)
 
         # 2. Guard 许可证能力检查
         if not self.guard_client.check_persisted_feature(self.session, "playbook_execution"):
@@ -447,6 +453,7 @@ class ExecutionAgent:
 
 
 def verify_grant_scope(
+    session: Session,
     record: ExecutionTask,
     plan: ExecutionPlanSnapshot,
     grant: ExecutionGrant,
@@ -465,8 +472,27 @@ def verify_grant_scope(
         raise ValueError("execution grant does not match the active plan")
     plan_tools = sorted({str(item.get("tool_name")) for item in (plan.tool_intents or [])})
     if is_codex_agent_tool(record.capability_id):
+        if grant.max_privilege != "read" or approval is None or approval.risk_level != "R0":
+            raise ValueError("generic execution is read-only")
         plan_tools = sorted(CODEX_EXECUTION_TOOL_NAMES)
-    elif not record.capability_id:
+    elif record.capability_id:
+        capability = get_execution_capability(record.capability_id)
+        params = dict((plan.command_scope or {}).get("validated_params") or {})
+        if (plan_tools != [capability.tool_name] or grant.max_privilege != capability.required_privilege
+                or grant.allowed_commands != [step.command for step in capability.render_commands(params)]
+                or grant.allowed_paths != ([params["path"]] if params.get("path") else [])
+                or grant.allowed_network_targets != ([params["target"]] if params.get("target") else [])
+                or approval is None or approval.capability_id != capability.tool_name
+                or (not capability.is_read_only and approval.risk_level == "R0")):
+            raise ValueError("execution grant command scope does not match the plan")
+    else:
+        from center.backend.app.action.playbook_executor import load_registered_playbook
+
+        params = dict((plan.command_scope or {}).get("validated_params") or {})
+        if (not record.playbook_id or record.playbook_id != (plan.command_scope or {}).get("playbook_id")
+                or approval is None or approval.playbook_id != record.playbook_id
+                or grant.allowed_commands != load_registered_playbook(record.playbook_id).render_commands(params)):
+            raise ValueError("registered playbook grant changed")
         plan_tools = sorted(set(plan_tools) | {"execution.verify.v1"})
     if sorted(grant.allowed_tools or []) != plan_tools:
         raise ValueError("execution grant tool scope does not match the plan")
@@ -478,6 +504,9 @@ def verify_grant_scope(
         or approval.plan_hash != plan.plan_hash
     ):
         raise ValueError("execution grant approval is invalid")
+    from center.backend.app.agents.execution_risk import verify_grant_terms
+
+    verify_grant_terms(session, grant, approval)
 
 
 def grant_risk(session: Session, grant: ExecutionGrant) -> Literal["R0", "R1", "R2", "R3"]:
@@ -538,8 +567,13 @@ def _verify_approval_snapshot(
         )
         raise ValueError("approval snapshot missing")
 
+    snapshot_raw = dict(snapshot_raw)
+    snapshot_raw.pop("review_target", None)
+    if "target_fingerprint" in snapshot_raw:
+        original_target = snapshot_raw.pop("target_fingerprint")
+        if original_target != target_fingerprint(session, snapshot_raw.get("asset_ids") or []):
+            raise ValueError("approval target or credential binding changed")
     if "license_scope" in snapshot_raw:
-        snapshot_raw = dict(snapshot_raw)
         original = snapshot_raw.pop("license_scope")
         if not original or original != GuardClient().authorization_scope(session, "playbook_execution"):
             raise ValueError("approval license scope changed")
@@ -652,6 +686,14 @@ def _verify_approval_snapshot(
             raise ValueError("approval incident is no longer open")
         if not authentication_target_is_current(session, incident):
             raise ValueError("approval authentication target changed")
+        if (approval.action_snapshot or {}).get("target_fingerprint"):
+            from center.backend.app.services.risk_policies import active_policy_snapshot
+
+            current_policy = active_policy_snapshot(session)
+            if current_policy.policy_hash != approval.policy_hash or current_policy.version != approval.policy_version:
+                raise ValueError("approval policy changed")
+            if not incident.asset_ids:
+                raise ValueError("approval target is no longer in scope")
         if incident.asset_ids and (len(snapshot.asset_ids) != 1 or snapshot.asset_ids[0] not in incident.asset_ids):
             raise ValueError("approval target no longer belongs to incident")
         revision = incident.evidence_revision
@@ -802,15 +844,21 @@ def finalize_execution_task(
             "status": status,
         },
         finalize_session=True,
+        commit=False,
     )
-    if not finalized or action_run.plan_id is None:
-        return finalized
+    if not finalized:
+        session.rollback()
+        return False
+    if action_run.plan_id is None:
+        session.commit()
+        return True
 
     execution_task = session.scalar(
         select(ExecutionTask).where(ExecutionTask.active_plan_id == action_run.plan_id)
     )
     if execution_task is None:
-        return finalized
+        session.rollback()
+        return False
     execution_task.status = (
         "completed" if status == "success" else "uncertain" if status == "uncertain" else "failed"
     )
@@ -833,7 +881,7 @@ def finalize_execution_task(
     assert_no_secret_material(safe_result, path="execution_result_summary")
     action_run.result_summary = safe_result
     action_run.output_redacted = True
-    session.commit()
+    session.flush()
     from center.backend.app.services.execution_workflow import ExecutionWorkflowRepository
 
     workflow = ExecutionWorkflowRepository(session)
@@ -848,6 +896,7 @@ def finalize_execution_task(
         },
         correlation_id=execution_task.execution_task_id,
         causation_id=agent_task_id,
+        commit=False,
     )
     workflow.append_event(
         execution_task.execution_task_id,

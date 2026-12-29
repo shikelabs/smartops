@@ -36,7 +36,7 @@ fi
 chmod 600 "$ENV_FILE"
 
 # Only read keys needed by the installer. Compose parses other settings itself.
-for setting in SMARTOPS_CENTER_ENCRYPTION_KEY SMARTOPS_IM_BRIDGE_TOKEN SMARTOPS_CLOUD_ENCRYPTION_KEY \
+for setting in SMARTOPS_CENTER_ENCRYPTION_KEY SMARTOPS_CLOUD_ENCRYPTION_KEY \
     SMARTOPS_CENTER_ADMIN_PASSWORD SMARTOPS_CENTER_AUDITOR_USERNAME SMARTOPS_CENTER_AUDITOR_PASSWORD \
     SMARTOPS_CENTER_OPERATOR_USERNAME SMARTOPS_CENTER_OPERATOR_PASSWORD SMARTOPS_CLOUD_ADMIN_PASSWORD \
     SMARTOPS_LICENSE_KEY SMARTOPS_CENTER_VERSION SMARTOPS_MACHINE_FINGERPRINT_HASH SMARTOPS_INSTALL_MODE \
@@ -57,10 +57,12 @@ ensure_generated() {
 }
 
 ensure_generated SMARTOPS_CENTER_ENCRYPTION_KEY "${SMARTOPS_CENTER_ENCRYPTION_KEY:-}"
-ensure_generated SMARTOPS_IM_BRIDGE_TOKEN "${SMARTOPS_IM_BRIDGE_TOKEN:-}"
 ensure_generated SMARTOPS_CLOUD_ENCRYPTION_KEY "${SMARTOPS_CLOUD_ENCRYPTION_KEY:-}"
 ensure_generated SMARTOPS_CENTER_ADMIN_PASSWORD "${SMARTOPS_CENTER_ADMIN_PASSWORD:-}"
 ensure_generated SMARTOPS_CLOUD_ADMIN_PASSWORD "${SMARTOPS_CLOUD_ADMIN_PASSWORD:-}"
+
+export SMARTOPS_CONFIG_DIR="${SMARTOPS_CONFIG_DIR:-$COMPOSE_DIR/.wardfinch}"
+wardfinch_prepare_trust combined "$SMARTOPS_CONFIG_DIR"
 
 case "${SMARTOPS_CENTER_OPERATOR_PASSWORD:-}" in
   ""|generate-on-install)
@@ -84,12 +86,13 @@ esac
 
 wardfinch_message "正在安装玄雀 WardFinch。" "Starting WardFinch installation with license key activation."
 cd "$COMPOSE_DIR"
+wardfinch_stop_legacy_gateway "$ENV_FILE" "$COMPOSE_DIR/docker-compose.yaml"
 
 fail_closed() {
   status=$?
   trap - EXIT
   if [ "$status" -ne 0 ]; then
-    if docker compose --env-file "$ENV_FILE" stop center-worker center-scheduler center-agent-runtime center-codex-runtime center-agent-actions center-im-gateway center-backend cloud-backend >/dev/null 2>&1; then
+    if docker compose --env-file "$ENV_FILE" stop center-worker center-scheduler center-agent-runtime center-codex-runtime center-agent-actions center-backend cloud-backend >/dev/null 2>&1; then
       wardfinch_message "安装或升级失败。Runtime、Worker、Action Worker 和 Scheduler 保持停止。" \
         "Installation failed. Background services remain stopped." >&2
     else
@@ -103,7 +106,7 @@ fail_closed() {
 trap fail_closed EXIT
 trap 'exit 1' HUP INT TERM
 
-docker compose --env-file "$ENV_FILE" stop center-worker center-scheduler center-agent-runtime center-codex-runtime center-agent-actions center-im-gateway center-backend cloud-backend
+docker compose --env-file "$ENV_FILE" stop center-worker center-scheduler center-agent-runtime center-codex-runtime center-agent-actions center-backend cloud-backend
 if [ "${SMARTOPS_INSTALL_MODE:-images}" = "source" ]; then
   docker compose --env-file "$ENV_FILE" build center-backend cloud-backend
 fi
@@ -129,8 +132,9 @@ for attempt in 1 2 3 4 5 6 7 8 9 10; do
 done
 
 if [ "${SMARTOPS_LICENSE_KEY:-}" != "" ] && [ "$SMARTOPS_LICENSE_KEY" != "replace-with-license-key" ]; then
-  wardfinch_activate "$SMARTOPS_LICENSE_KEY" "${SMARTOPS_MACHINE_FINGERPRINT_HASH:-local-compose}" \
-    "${SMARTOPS_CENTER_VERSION:-0.1.0}" "$CENTER_API_URL/api/license/activate-key"
+  wardfinch_activation_payload "$SMARTOPS_LICENSE_KEY" "${SMARTOPS_MACHINE_FINGERPRINT_HASH:-local-compose}" \
+    "${SMARTOPS_CENTER_VERSION:-0.1.0}" |
+    docker compose --env-file "$ENV_FILE" exec -T center-backend python -m scripts.activate_center
   wardfinch_message "许可证激活完成。" "License key activated."
 else
   wardfinch_message "未配置授权码，可稍后在本地中心激活。" "Activate the license in Center when ready."

@@ -32,6 +32,7 @@ from center.backend.app.services.cloud_heartbeat import CloudHeartbeatResult
 from center.backend.app.services.licenses import LicenseStatusRepository
 from center.backend.app.services.collection_jobs import CollectionRunRepository
 from center.backend.app.services import notification_outbox
+from license_support import install_signed_license
 
 
 def test_scheduler_heartbeat_uses_persisted_installation_token_and_asset_count() -> None:
@@ -53,7 +54,7 @@ def test_scheduler_heartbeat_uses_persisted_installation_token_and_asset_count()
     )
 
     with session_factory() as session:
-        LicenseStatusRepository(session).upsert(claims, "active", now, signed_license_token="signed-installation-token")
+        install_signed_license(session, claims, "active", now)
         session.add(Asset(asset_id="asset_000001", hostname="web-01", ip="10.0.0.10", asset_type="nginx", os_type="linux"))
         session.commit()
 
@@ -63,7 +64,7 @@ def test_scheduler_heartbeat_uses_persisted_installation_token_and_asset_count()
         assert client.calls == [
             {
                 "installation_id": "inst_scheduler",
-                "signed_token": "signed-installation-token",
+                "signed_token": LicenseStatusRepository(session).get_signed_license_token(claims.installation_id),
                 "asset_count": 1,
                 "center_version": "0.2.0",
                 "enabled_features": ["collection", "weekly_report"],

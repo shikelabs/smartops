@@ -40,9 +40,6 @@ dramatiq center.backend.app.worker.actions --queues agent-actions
 # Center scheduler (heartbeat + scheduled jobs + agent dispatch)
 python -m center.backend.app.scheduler.service
 
-# Center IM gateway (QQ/WeChat real-time messaging)
-python -m center.backend.app.im.gateway
-
 # Cloud backend
 uvicorn cloud.backend.app.main:app --reload --port 8001
 ```
@@ -64,7 +61,7 @@ cd deploy/docker-compose && docker compose up -d
 
 SmartOps is a two-service AIOps platform: a customer-local **Center** service that manages assets and executes remediation playbooks, and a **Cloud** service that authorizes licenses and routes managed AI analysis.
 
-The Center is being refactored from a monolithic FastAPI app into a **7-agent system**. The durable runtime plus Observation, Detection, Approval, and Execution Verification handlers are connected; Supervisor, Diagnosis, and Interaction remain incomplete. The Agent runtime coexists with legacy endpoints while responsibilities progressively move behind explicit rollout gates.
+Center uses seven logical roles. The durable runtime coordinates bounded observation, detection, diagnosis, approval and verification. Interaction formats one-way reminders.
 
 ### Directory Layout
 
@@ -73,7 +70,7 @@ The Center is being refactored from a monolithic FastAPI app into a **7-agent sy
 | `aiops_common/` | Shared domain primitives — license tokens, playbook engine, rule engine, crypto, secret envelope, approvals |
 | `center/backend/` | Center FastAPI app — monolithic `main.py` with all routes; services, models, schemas in `app/` subpackages |
 | `center/backend/app/agents/` | Agent runtime — contracts, dispatcher, tool registry, worker, and per-agent implementations |
-| `center/backend/app/im/` | IM gateway for QQ/WeChat direct messaging (gateway.py, wechat_ilink.py) |
+| `center/backend/app/im/` | Fixed outbound group notification adapters |
 | `center/backend/app/scheduler/` | License heartbeat, scheduled collection jobs, and agent dispatch cycle |
 | `center/backend/app/worker/` | Dramatiq task queue worker for collection runs and notifications |
 | `center/frontend/` | React/Vite/Ant Design admin console for the Center |
@@ -98,7 +95,6 @@ The Center runs as multiple processes:
 | **center-worker (agent)** | `dramatiq ...agents.worker --queues agent-runtime` | Async task executor for agent runtime tasks |
 | **center-worker (actions)** | `dramatiq ...worker.actions --queues agent-actions` | Isolated executor for approved write actions; no automatic retry |
 | **center-scheduler** | `python -m center.backend.app.scheduler.service` | License heartbeat (every 15 min), job scheduling, and agent task dispatch (every 30 sec) |
-| **center-im-gateway** | `python -m center.backend.app.im.gateway` | Real-time QQ/WeChat message handling |
 | **guard** | `smartops-guard` | Rust sidecar for Playbook/rule signature verification |
 
 ### Key Architectural Patterns
@@ -109,21 +105,21 @@ The Center runs as multiple processes:
 
 **License-based capability gating.** The `_require_capability(capability, session)` helper (center) checks the license state before allowing write operations. The license state is derived from `LicensePolicy.evaluate()` based on expiration, heartbeat status, and `enabled_features`. Capabilities include `asset_write`, `collection`, `playbook_execution`, `ai_analysis`, `weekly_report`.
 
-**Approval token workflow.** Before a Playbook executes, an approval request is created with a short-lived signed token (HMAC, 15-min TTL). The token is sent via IM webhook; the approver visits a public URL (`/api/public/approvals/{token}`) to approve/reject without logging in.
+**Console approval.** One other signed-in administrator reviews the frozen action within 30 minutes. A message can direct the reviewer to the console. The `If-Match` digest protects the reviewed version. The decision, grant, state and work item commit together. Check the effective `active` stage and `SMARTOPS_REMOTE_WRITES_ENABLED=1` before each write. Isolate ambiguous results for manual reconciliation.
 
 **Encrypted secrets.** Credentials, IM webhook URLs, and signing secrets are stored encrypted with AES-GCM via `aiops_common/secret_envelope.py`. Requires `SMARTOPS_CENTER_ENCRYPTION_KEY` env var (32-byte URL-safe Base64 key).
 
-**License tokens.** Custom JWT-like format with HS256 signatures. Cloud signs license claims; Center verifies them with the shared `CLOUD_SIGNING_SECRET`. Heartbeat is required at least every 24 hours to maintain an active license.
+**License tokens.** Cloud signs Ed25519 v2 tokens with an owner-only key at `SMARTOPS_LICENSE_SIGNING_KEY_FILE`. Center revalidates the signature and stored claims against `SMARTOPS_LICENSE_PUBLIC_KEY_FILE` at authorization and heartbeat time. A heartbeat is required every 24 hours to keep a license active.
 
 **Database.** SQLite by default (`smartops-center.db`, `smartops-cloud.db`), PostgreSQL supported via `DATABASE_URL` env var. SQLAlchemy ORM with separate Alembic version tables (`center_alembic_version`, `cloud_alembic_version`). All Center models are in `center/backend/app/models.py`; Cloud models are in `cloud/backend/app/models.py`.
 
 **Database migrations.** Alembic is used for schema migrations. Run `python scripts/migrate_database.py center --database-url <url>` to upgrade the Center database, or `python scripts/migrate_database.py cloud` for the Cloud database.
 
-**Frontend.** Two independent React apps (no shared code yet). Both use Vite + TypeScript + Ant Design. Center has pages for assets, credentials, inspections (collection jobs/runs), events (incidents + approvals), IM integration, notifications, operations history, user management, and system settings. Cloud has model management, model gateway, and license dashboard.
+**Frontend.** The Center and Cloud React apps share identity assets under `frontend_shared/`. Both use Vite + TypeScript + Ant Design. Center has pages for assets, credentials, inspections (collection jobs/runs), events (incidents + approvals), IM integration, notifications, operations history, user management, and system settings. Cloud has model management, model gateway, and license dashboard.
 
-**Rust Guard.** A sidecar compiled as a static binary. Performs Ed25519 signature verification on Playbook/rule packages and enforces license-backed capability checks independently of the Python layer.
+**Runtime enforcement.** Center performs online authorization in Python and verifies the published catalog. The Rust Guard process currently reports startup status. Keep production decisions in Center until an independently tested integration replaces that boundary.
 
-**Direct IM Connections.** QQ and WeChat single-chat integration via `center-im-gateway`. QQ uses WebSocket connection; WeChat uses iLink API with long polling. Users are bound to SmartOps accounts via 8-digit bind codes.
+**Group alerts.** DingTalk, WeCom, Lark / Feishu and Telegram only receive fixed reminders. Retain the encrypted legacy configuration on upgrade. No callbacks, polling, chat commands or approval actions are enabled.
 
 **Dramatiq task queue.** Collection runs are enqueued via Redis and processed asynchronously by `center-worker`.
 
@@ -139,9 +135,9 @@ The Center is being refactored into 7 specialized agents coordinated by the agen
 | 观测 Agent | `observation` | Implemented | Asset data collection via SSH, collection run management |
 | 检测 Agent | `detection` | Implemented | Event pattern matching, incident creation, routes `detection.completed` to Supervisor |
 | 诊断 Agent | `diagnosis` | Implemented, license-gated registration | AI-powered root cause analysis, routed through Cloud; read-only R0 |
-| 审批 Agent | `approval` | Implemented, active-gated | Approval token workflow, policy enforcement, durable continuation |
+| 审批 Agent | `approval` | Implemented, active-gated | Console decision, policy enforcement, durable continuation |
 | 执行验证 Agent | `execution_verification` | Implemented, active-gated | Playbook execution with precheck/execute/postcheck verification |
-| 交互 Agent | `interaction` | Runtime handler, license-gated | IM direct messages routed to per-conversation AgentSessions; deterministic command gate + `operator_interaction` model path |
+| 交互 Agent | `interaction` | Deterministic | Render outbound reminders. Drain old chats without dispatching commands or calling models. |
 
 **Agent runtime core** (`center/backend/app/agents/`):
 
@@ -162,9 +158,8 @@ The Center is being refactored into 7 specialized agents coordinated by the agen
 | `supervisor.py` | `SupervisorAgent` + pure transition table for the incident-diagnosis workflow |
 | `supervisor_repository.py` | `SupervisorStateRepository` — optimistic state projection with CAS |
 | `supervisor_reconciler.py` | Routes unconsumed `detection`/`diagnosis`/`observation` events into Supervisor tasks |
-| `model_factory.py` | License-backed `ManagedAgentModelClient` construction for Diagnosis and Interaction |
-| `interaction.py` | `InteractionAgent` — command gate first, then `operator_interaction` model path; replies via outbox |
-| `command_gate.py` | Deterministic IM commands (批准/拒绝/取消/查看/分析/执行/帮助) with `pending` CAS identity from `AgentConversationLink.local_user_id` |
+| `model_factory.py` | License-backed model clients for diagnosis and controlled execution planning |
+| `interaction.py` | Fixed incident, approval and test reminders with console destinations |
 | `approval.py` | `ApprovalAgent` — risk policy and durable human-approval waiting |
 | `execution.py` | `ExecutionAgent` — approval validation and isolated action dispatch |
 
@@ -181,7 +176,7 @@ The Center is being refactored into 7 specialized agents coordinated by the agen
 
 `diagnosis` mode requires a persisted license granting `ai_analysis` (evaluated from the database, never process-global state) for the Diagnosis handler to register.
 
-The current default is `shadow`. Production rollout is gated by `SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE`.
+New installations default to `off`. Production rollout is gated by `SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE`.
 
 ### Domain Concepts
 
@@ -190,14 +185,13 @@ The current default is `shadow`. Production rollout is gated by `SMARTOPS_AGENT_
 - **Collection Job / Run**: Scheduled or manual data collection from assets using SSH command templates; runs are enqueued and executed asynchronously via Dramatiq
 - **Incident**: Created when collected log events match detection rules (disk usage, 5xx errors, service failures, etc.)
 - **Playbook**: A signed remediation script with precheck/execute/postcheck phases, restricted to R1 risk level in commercial v1
-- **Approval**: Required before executing a Playbook; supports IM webhook delivery and public URL approval
+- **Approval**: A registered change requires one independent administrator decision. IM links open the authenticated console.
 - **AI Analysis**: Managed AI analysis of incidents, routed through the Cloud service to configured AI models
 - **Weekly Report**: Aggregated health/operations report generated manually or on schedule
-- **IM Integration**: Webhook-based notifications (Feishu/DingTalk/Wecom bot) and direct messaging (QQ/WeChat via bindings)
-- **Direct IM Connection**: Real-time QQ/WeChat single-chat integration with user binding mechanism
+- Group notifications use only official provider endpoints. Never log webhook addresses, chat IDs or bot tokens.
 - **SMTP Notification**: Email alerts for incidents and system events
 - **Operations (Audit)**: All significant actions are recorded in `system_audit_logs` with actor, action, object, result, risk level
-- **Agent Session**: A top-level agent interaction — created per trigger source (manual, scheduled, IM), tracks overall goal and status across multiple agent tasks
+- **Agent Session**: A top-level agent interaction — created per trigger source (manual or scheduled), tracks overall goal and status across multiple agent tasks
 - **Agent Task**: A unit of work for a specific agent type, persisted in `agent_tasks` with lease-based claiming, retry tracking, and idempotency keys
 - **Agent Step**: Tracks progress within a task — each step records agent_type, status, and input/output summaries
 - **Agent Event**: Immutable event log with sequence numbers, correlation IDs, and causation IDs for debugging agent chains
@@ -221,13 +215,16 @@ The current default is `shadow`. Production rollout is gated by `SMARTOPS_AGENT_
 | `SMARTOPS_CLOUD_ENCRYPTION_KEY` | Cloud | AES-GCM encryption key for secrets |
 | `SMARTOPS_CLOUD_URL` | Center | URL of Cloud service for license activation/heartbeat |
 | `SMARTOPS_LICENSE_KEY` | Center | License key for activation |
-| `SMARTOPS_PUBLIC_BASE_URL` | Center | Public URL for approval links |
-| `SMARTOPS_IM_BRIDGE_TOKEN` | Center | Internal token for IM gateway authentication |
+| `SMARTOPS_PUBLIC_BASE_URL` | Center | HTTPS console origin for notification links |
+| `SMARTOPS_REMOTE_WRITES_ENABLED` | Center | Default `0`. Use `1` only for an approved change pilot |
+| `SMARTOPS_SSH_KNOWN_HOSTS` | Center | File of independently verified SSH host identities |
+| `SMARTOPS_LICENSE_PUBLIC_KEY_FILE` | Both | Trusted Ed25519 issuer public keys |
+| `SMARTOPS_LICENSE_SIGNING_KEY_FILE` | Cloud | Owner-only Ed25519 issuer key |
 | `SMARTOPS_CLOUD_AI_ENDPOINT` | Cloud | AI provider API endpoint |
 | `SMARTOPS_CLOUD_AI_API_KEY` | Cloud | AI provider API key |
 | `SMARTOPS_CLOUD_AI_MODEL` | Cloud | Default AI model name |
 | `DATABASE_URL` | Both | PostgreSQL connection URL |
 | `REDIS_URL` | Center | Redis connection URL for task queue |
 | `SMARTOPS_AUTH_DISABLED` | Both | Disable authentication (for testing) |
-| `SMARTOPS_AGENT_RUNTIME_MODE` | Center | Agent runtime mode: `off`, `shadow`, `diagnosis`, or `active` (default: `shadow`) |
+| `SMARTOPS_AGENT_RUNTIME_MODE` | Center | Agent runtime mode: `off`, `shadow`, `diagnosis`, or `active` (default: `off`) |
 | `SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE` | Center | Gate for progressive agent rollout |

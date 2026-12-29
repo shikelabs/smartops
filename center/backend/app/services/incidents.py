@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
+from uuid import uuid4
 
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import and_, or_, select, update
 from sqlalchemy.orm import Session, aliased
 
 from aiops_common.rules import Incident as RuleIncident
@@ -11,14 +12,16 @@ from aiops_common.rules import LogEvent as RuleLogEvent
 from aiops_common.rules import RuleEngine, default_rules
 from aiops_common.safe_text import assert_no_secret_material
 
+from center.backend.app.action.authority import REVIEW_TTL, review_hash, target_fingerprint
 from center.backend.app.agents.modes import configured_agent_runtime_mode
 from center.backend.app.analyzer.provider import AIAnalysisProvider
 from center.backend.app.license.guard_client import GuardClient
-from center.backend.app.models import AIAnalysisRecord, ActionRun, ApprovalRequest, Incident
+from center.backend.app.models import AIAnalysisRecord, ActionRun, ApprovalRequest, Asset, Incident
 from center.backend.app.schemas import ApprovalRequestCreate
 from center.backend.app.services.auth_log_windows import authentication_target_is_current
 from center.backend.app.services.audit import record_audit as record_structured_audit
 from center.backend.app.services.smtp_notifications import enqueue_policy_email
+from center.backend.app.services.risk_policies import active_policy_snapshot
 from center.backend.app.services.login_investigation import review_for_evidence
 
 
@@ -117,7 +120,13 @@ def bind_approval_license(session: Session, snapshot: dict[str, Any]) -> dict[st
     # A later license cannot retroactively authorize a request made without one.
     # Keep the scope outside the versioned playbook/tool snapshots.
     scope = GuardClient().authorization_scope(session, "playbook_execution")
-    return {**snapshot, "license_scope": scope}
+    targets = snapshot.get("asset_ids") or []
+    fingerprint = target_fingerprint(session, targets)
+    asset = session.get(Asset, targets[0]) if fingerprint else None
+    display = None if not asset else {
+        "asset_id": asset.asset_id, "hostname": asset.hostname, "ip": asset.ip, "port": asset.ssh_port,
+    }
+    return {**snapshot, "license_scope": scope, "target_fingerprint": fingerprint, "review_target": display}
 
 
 class ApprovalRepository:
@@ -131,8 +140,7 @@ class ApprovalRepository:
         return self.session.get(ApprovalRequest, approval_request_id)
 
     def next_approval_id(self) -> str:
-        count = int(self.session.scalar(select(func.count()).select_from(ApprovalRequest)) or 0)
-        return f"apr_{count + 1:06d}"
+        return f"apr_{uuid4().hex}"
 
     def create(
         self,
@@ -142,6 +150,7 @@ class ApprovalRepository:
         *,
         requested_by_user_id: int | None = None,
         agent_task_id: str | None = None,
+        commit: bool = True,
     ) -> ApprovalRequest:
         # Console and IM requests freeze server-owned facts at creation.
         try:
@@ -163,7 +172,7 @@ class ApprovalRepository:
             if incident is None:
                 raise ApprovalEligibilityError("事件不存在。")
             targets = _extract_asset_ids(payload.params)
-            if incident.asset_ids and (len(targets) != 1 or targets[0] not in incident.asset_ids):
+            if len(targets) != 1 or targets[0] not in (incident.asset_ids or []):
                 raise ApprovalEligibilityError("审批目标不在事件关联的资产范围内。")
             if len({"asset_id", "target_asset_id", "asset_ids"} & payload.params.keys()) > 1:
                 raise ApprovalEligibilityError("审批请求只能指定一个目标资产。")
@@ -176,8 +185,11 @@ class ApprovalRepository:
                 channel_id=payload.channel_id or "console",
                 approval_group=payload.approval_group or "admins",
             )).model_dump(mode="json")
+        policy = active_policy_snapshot(self.session)
         approval = ApprovalRequest(
             approval_request_id=approval_request_id,
+            policy_version=policy.version,
+            policy_hash=policy.policy_hash,
             incident_id=incident_id,
             playbook_id=payload.playbook_id,
             capability_id=payload.capability_id,
@@ -205,6 +217,9 @@ class ApprovalRepository:
             ),
             idempotency_key=f"pending_approval:{approval_request_id}",
         )
+        if not commit:
+            self.session.flush()
+            return approval
         self.session.commit()
         self.session.refresh(approval)
         return approval
@@ -226,13 +241,8 @@ class ApprovalRepository:
                          {"approval_request_id": approval.approval_request_id})
             raise ApprovalEligibilityError("审批快照缺失或已失效，请重新申请审批。") from exc
 
-    def set_status_if_pending(self, approval_request_id: str, status: str) -> tuple[ApprovalRequest | None, bool]:
-        """Compare-and-set a pending approval to ``status``.
-
-        Returns ``(approval, True)`` when the transition was applied, or
-        ``(current, False)`` when the approval was already decided so a replay
-        never re-executes the action.
-        """
+    def cancel_if_pending(self, approval_request_id: str) -> tuple[ApprovalRequest | None, bool]:
+        """A cancellation cannot grant permission or overwrite an administrator's decision."""
         result = self.session.execute(
             update(ApprovalRequest)
             .where(
@@ -240,9 +250,9 @@ class ApprovalRepository:
                 ApprovalRequest.status == "pending",
             )
             .values(
-                status=status,
-                decided_at=datetime.utcnow(),
-                updated_at=datetime.utcnow(),
+                status="cancelled",
+                decided_at=datetime.now(timezone.utc),
+                updated_at=datetime.now(timezone.utc),
             )
             .execution_options(synchronize_session=False)
             .returning(ApprovalRequest.approval_request_id)
@@ -250,110 +260,14 @@ class ApprovalRepository:
         if result.scalar_one_or_none() is None:
             self.session.rollback()
             return self.get(approval_request_id), False
+        record_audit(self.session, "approval_status_changed",
+                     {"approval_request_id": approval_request_id, "status": "cancelled"})
         self.session.commit()
         self.session.expire_all()
-        approval = self.get(approval_request_id)
-        record_audit(self.session, "approval_status_changed", {"approval_request_id": approval_request_id, "status": status})
-        self.session.commit()
-        return approval, True
-
-    def decide_public_approval(
-        self,
-        approval_request_id: str,
-        action: str,
-        audit_identity: dict[str, Any],
-    ) -> tuple[ApprovalRequest, ActionRun] | None:
-        approval = self.get(approval_request_id)
-        if approval is None:
-            return None
-        decision_status = "approved" if action == "approve" else "rejected"
-        applied = self.session.execute(
-            update(ApprovalRequest)
-            .where(ApprovalRequest.approval_request_id == approval_request_id,
-                   ApprovalRequest.status == "pending")
-            .values(status=decision_status, decided_at=datetime.utcnow())
-        )
-        if applied.rowcount != 1:
-            raise ApprovalEligibilityError("审批已处理，不能重复处理。")
-        action_run = ActionRun(
-            action_run_id=self._next_action_id(),
-            approval_request_id=approval_request_id,
-            status="queued" if action == "approve" else "cancelled",
-            stdout=None,
-            stderr=None,
-            exit_code=None,
-        )
-        self.session.add(action_run)
-        record_audit(
-            self.session,
-            "public_approval_decided",
-            {"approval_request_id": approval_request_id, "action": action, **audit_identity},
-        )
-        self.session.commit()
-        self.session.refresh(approval)
-        self.session.refresh(action_run)
-        return approval, action_run
+        return self.get(approval_request_id), True
 
     def list_action_runs(self) -> list[ActionRun]:
         return list(self.session.scalars(select(ActionRun).order_by(ActionRun.action_run_id)))
-
-    def create_action_run(self, approval_request_id: str, status: str = "queued") -> ActionRun:
-        action_run = ActionRun(
-            action_run_id=self._next_action_id(),
-            approval_request_id=approval_request_id,
-            status=status,
-            stdout=None,
-            stderr=None,
-            exit_code=None,
-        )
-        self.session.add(action_run)
-        record_audit(
-            self.session,
-            "action_run_created",
-            {"action_run_id": action_run.action_run_id, "approval_request_id": approval_request_id, "status": status},
-        )
-        self.session.commit()
-        self.session.refresh(action_run)
-        return action_run
-
-    def complete_action_run(self, action_run_id: str, summary: dict[str, Any]) -> ActionRun | None:
-        action_run = self.session.get(ActionRun, action_run_id)
-        if action_run is None:
-            return None
-        steps = list(summary.get("steps") or [])
-        action_run.status = str(summary.get("status") or "failed")
-        now = datetime.utcnow()
-        action_run.started_at = action_run.started_at or action_run.created_at or now
-        action_run.ended_at = now
-        action_run.stdout = "\n".join(_format_step_output(step, "stdout") for step in steps if isinstance(step, dict))
-        action_run.stderr = "\n".join(str(step.get("stderr") or "") for step in steps if isinstance(step, dict))
-        action_run.exit_code = 0 if action_run.status == "success" else 1
-        action_run.verification_result = _build_verification_result(action_run.status, steps)
-        record_audit(
-            self.session,
-            "action_run_completed",
-            {"action_run_id": action_run_id, "status": action_run.status, "step_count": len(steps)},
-        )
-        status_label = "成功" if action_run.status == "success" else "失败"
-        enqueue_policy_email(
-            self.session,
-            "action_result",
-            f"玄雀 WardFinch 执行{status_label}：{action_run_id}",
-            f"执行记录 {action_run_id} 已结束，结果：{status_label}。请登录本地中心查看验证详情。",
-            english=lambda: (
-                f"WardFinch Execution result · {action_run_id}",
-                f"Execution {action_run_id} finished with status {action_run.status}. Review verification details in Center.",
-                None,
-            ),
-            idempotency_key=f"action_result:{action_run_id}:{action_run.status}",
-        )
-        self.session.commit()
-        self.session.refresh(action_run)
-        return action_run
-
-    def _next_action_id(self) -> str:
-        count = int(self.session.scalar(select(func.count()).select_from(ActionRun)) or 0)
-        return f"act_{count + 1:06d}"
 
 
 class ApprovalEligibilityError(ValueError):
@@ -416,9 +330,17 @@ def _analysis_items(value: Any) -> list[Any]:
     return list(value) if isinstance(value, list) else []
 
 
-def approval_to_dict(approval: ApprovalRequest, public_approval_token: str | None = None) -> dict[str, Any]:
+def approval_to_dict(approval: ApprovalRequest) -> dict[str, Any]:
+    snapshot = approval.action_snapshot or {}
+    created = approval.created_at
+    if created and created.tzinfo is None:
+        created = created.replace(tzinfo=timezone.utc)
     result: dict[str, Any] = {
         "approval_request_id": approval.approval_request_id,
+        "review_target": snapshot.get("review_target"),
+        "playbook_sha256": snapshot.get("playbook_sha256"),
+        "evidence_revision": snapshot.get("evidence_revision"),
+        "review_expires_at": (created + REVIEW_TTL).isoformat() if created else None,
         "incident_id": approval.incident_id,
         "playbook_id": approval.playbook_id,
         "capability_id": approval.capability_id,
@@ -431,10 +353,10 @@ def approval_to_dict(approval: ApprovalRequest, public_approval_token: str | Non
         "plan_hash": approval.plan_hash,
         "policy_version": approval.policy_version,
         "policy_hash": approval.policy_hash,
+        "requested_by_user_id": approval.requested_by_user_id,
         "decided_by_user_id": approval.decided_by_user_id,
+        "review_hash": review_hash(approval),
     }
-    if public_approval_token is not None:
-        result["public_approval_token"] = public_approval_token
     return result
 
 
@@ -458,62 +380,6 @@ def action_run_to_dict(action_run: ActionRun) -> dict[str, Any]:
 
 def record_audit(session: Session, event_type: str, payload: dict[str, Any], **fields: Any) -> None:
     record_structured_audit(session, event_type, payload, **fields)
-
-
-def _format_step_output(step: dict[str, Any], field: str) -> str:
-    command = str(step.get("command") or "")
-    output = str(step.get(field) or "")
-    if not command:
-        return output
-    if not output:
-        return f"$ {command}"
-    return f"$ {command}\n{output}"
-
-
-def _build_verification_result(status: str, steps: list[Any]) -> dict[str, Any]:
-    checks = [_step_to_check(step) for step in steps if isinstance(step, dict)]
-    passed = sum(1 for check in checks if check["status"] == "success")
-    total = len(checks)
-    if total == 0:
-        return _empty_verification_result()
-    return {
-        "status": "success" if status == "success" and passed == total else "failed",
-        "summary": f"{passed} 项检查通过" if passed == total else f"{passed}/{total} 项检查通过",
-        "checks": checks,
-    }
-
-
-def _step_to_check(step: dict[str, Any]) -> dict[str, str]:
-    command = str(step.get("command") or "")
-    stdout = str(step.get("stdout") or "").strip()
-    stderr = str(step.get("stderr") or "").strip()
-    exit_code = int(step.get("exit_code") or 0)
-    return {
-        "name": _check_name(command),
-        "status": "success" if exit_code == 0 else "failed",
-        "message": _check_message(exit_code, stdout, stderr),
-    }
-
-
-def _check_name(command: str) -> str:
-    if "command -v" in command:
-        return "命令可用性"
-    if "nginx -t" in command or "caddy validate" in command:
-        return "配置检测"
-    if "systemctl reload" in command:
-        return "服务重载"
-    if "systemctl restart" in command:
-        return "服务重启"
-    if "systemctl is-active" in command:
-        return "服务状态"
-    return "命令执行"
-
-
-def _check_message(exit_code: int, stdout: str, stderr: str) -> str:
-    detail = stderr or stdout
-    if detail:
-        return f"退出码 {exit_code}：{detail}"
-    return f"退出码 {exit_code}"
 
 
 def _empty_verification_result() -> dict[str, Any]:

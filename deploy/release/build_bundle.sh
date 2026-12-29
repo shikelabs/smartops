@@ -20,6 +20,7 @@ if [ -n "$signing_key" ] && [ ! -f "$signing_key" ]; then
   exit 1
 fi
 
+if [ "$platform" = center ]; then (cd "$root_dir" && python3 -m scripts.sign_catalog); fi
 mkdir -p "$output_dir"
 work_dir="$(mktemp -d "${TMPDIR:-/tmp}/smartops-$platform-bundle.XXXXXX")"
 trap 'rm -rf "$work_dir"' EXIT HUP INT TERM
@@ -43,7 +44,7 @@ case "$platform" in
     image_refs="postgres:16-alpine smartops-cloud-backend:$version smartops-cloud-frontend:$version"
     ;;
   center)
-    image_refs="postgres:16-alpine redis:7-alpine smartops-guard:$version smartops-center-backend:$version smartops-center-worker:$version smartops-center-scheduler:$version smartops-center-im-gateway:$version smartops-center-frontend:$version"
+    image_refs="postgres:16-alpine redis:7-alpine smartops-guard:$version smartops-center-backend:$version smartops-center-worker:$version smartops-center-scheduler:$version smartops-center-frontend:$version"
     ;;
 esac
 
@@ -77,7 +78,7 @@ else
   else
     docker build --platform linux/amd64 -f "$root_dir/guard/Dockerfile" -t "smartops-guard:$version" "$root_dir"
     docker build --platform linux/amd64 -f "$root_dir/center/backend/Dockerfile" -t "smartops-center-backend:$version" "$root_dir"
-    for image in worker scheduler im-gateway; do docker tag "smartops-center-backend:$version" "smartops-center-$image:$version"; done
+    for image in worker scheduler; do docker tag "smartops-center-backend:$version" "smartops-center-$image:$version"; done
     docker build --platform linux/amd64 -f "$root_dir/center/frontend/Dockerfile" -t "smartops-center-frontend:$version" "$root_dir"
   fi
   for image in $image_refs; do

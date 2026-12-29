@@ -261,7 +261,11 @@ def test_online_compose_and_install_scripts_are_present() -> None:
     assert "SMARTOPS_MACHINE_FINGERPRINT_HASH" in env_template
     assert "SMARTOPS_CENTER_VERSION" in env_template
     assert "license key" in install_script.lower()
-    assert "/api/license/activate-key" in install_script
+    assert "/api/license/activate-key" not in install_script
+    for launcher in (install_script, (ROOT / "deploy/release/runtime/platformctl.sh").read_text()):
+        assert "exec -T center-backend python -m scripts.activate_center" in launcher
+    assert "COPY scripts/activate_center.py" in (ROOT / "center/backend/Dockerfile").read_text()
+    assert "COPY scripts/rotate_activation.py" in (ROOT / "cloud/backend/Dockerfile").read_text()
     assert "SMARTOPS_LICENSE_KEY" in install_script
     assert "SMARTOPS_CLOUD_URL" in install_script
     assert "scripts.migrate_database" in migrate_script
@@ -371,12 +375,16 @@ def test_split_center_compose_uses_remote_cloud_without_cloud_services() -> None
         "center-agent-runtime",
         "center-agent-actions",
         "center-scheduler",
-        "center-im-gateway",
         "center-frontend",
     }
     assert compose["services"]["center-backend"]["environment"]["SMARTOPS_CLOUD_URL"] == "${SMARTOPS_CLOUD_URL}"
     assert compose["services"]["center-scheduler"]["environment"]["SMARTOPS_CLOUD_URL"] == "${SMARTOPS_CLOUD_URL}"
-    assert compose["services"]["center-im-gateway"]["environment"]["SMARTOPS_IM_BRIDGE_TOKEN"] == "${SMARTOPS_IM_BRIDGE_TOKEN}"
+    assert "SMARTOPS_IM_BRIDGE_TOKEN" not in str(compose)
+    for name in ("docker-compose.yaml", "docker-compose.center.yaml"):
+        config = yaml.safe_load((ROOT / "deploy/docker-compose" / name).read_text())
+        assert "center-im-gateway" not in config["services"]
+        for service in ("center-worker", "center-agent-runtime", "center-backend"):
+            assert "SMARTOPS_PUBLIC_BASE_URL" in config["services"][service]["environment"]
     assert "cloud-backend" not in compose["services"]["center-backend"].get("depends_on", {})
     assert "cloud-backend" not in compose["services"]["center-scheduler"].get("depends_on", {})
     assert "SMARTOPS_CLOUD_AI_API_KEY" not in str(compose)
@@ -402,7 +410,7 @@ def test_agent_runtime_is_an_independent_packaged_service() -> None:
             "agent-runtime",
         ]
         assert runtime["restart"] == "unless-stopped"
-        assert runtime.get("volumes", []) == []
+        assert runtime["volumes"] == ["${SMARTOPS_CONFIG_DIR:-./.wardfinch}/trust:/etc/wardfinch/trust:ro"]
         assert runtime["environment"]["DATABASE_URL"] == services["center-worker"]["environment"]["DATABASE_URL"]
         assert runtime["environment"]["REDIS_URL"] == "${REDIS_URL:-redis://redis:6379/0}"
         assert runtime["environment"]["SMARTOPS_CLOUD_URL"] == "${SMARTOPS_CLOUD_URL}"
@@ -422,6 +430,10 @@ def test_agent_runtime_is_an_independent_packaged_service() -> None:
         for role in ("center-worker", "center-agent-actions", "center-scheduler"):
             assert "SMARTOPS_DIAGNOSIS_LOCALE" not in services[role]["environment"]
         assert set(runtime["environment"]) == {
+            "SMARTOPS_PUBLIC_BASE_URL",
+            "SMARTOPS_SSH_KNOWN_HOSTS",
+            "SMARTOPS_LICENSE_PUBLIC_KEY_FILE",
+            "SMARTOPS_REMOTE_WRITES_ENABLED",
             "SMARTOPS_DIAGNOSIS_LOCALE",
             "DATABASE_URL",
             "REDIS_URL",
@@ -491,6 +503,9 @@ def test_agent_actions_has_a_dedicated_packaged_consumer() -> None:
         assert worker["environment"]["REDIS_URL"] == "${REDIS_URL:-redis://redis:6379/0}"
         assert worker["environment"]["SMARTOPS_CENTER_ENCRYPTION_KEY"] == "${SMARTOPS_CENTER_ENCRYPTION_KEY}"
         assert set(worker["environment"]) == {
+            "SMARTOPS_SSH_KNOWN_HOSTS",
+            "SMARTOPS_LICENSE_PUBLIC_KEY_FILE",
+            "SMARTOPS_REMOTE_WRITES_ENABLED",
             "DATABASE_URL",
             "REDIS_URL",
             "SMARTOPS_CENTER_ENCRYPTION_KEY",
@@ -575,7 +590,7 @@ def test_online_release_manifest_declares_all_commercial_v1_artifacts() -> None:
         "playbooks/network/host_ping_check.yaml",
         "deploy/release/README.md",
         "deploy/release/manifest.yaml",
-        "deploy/release/license_public_key.pem",
+        "aiops_common/catalog_public.pem",
         "docs/deployment_guide.md",
         "docs/demo_delivery_guide.md",
         "docs/split_deployment_guide.md",
@@ -623,7 +638,7 @@ def test_online_release_packaging_script_builds_expected_tarball(tmp_path) -> No
         "smartops-commercial-v1/playbooks/network/host_ping_check.yaml",
         "smartops-commercial-v1/deploy/release/README.md",
         "smartops-commercial-v1/deploy/release/manifest.yaml",
-        "smartops-commercial-v1/deploy/release/license_public_key.pem",
+        "smartops-commercial-v1/aiops_common/catalog_public.pem",
         "smartops-commercial-v1/docs/deployment_guide.md",
         "smartops-commercial-v1/docs/demo_delivery_guide.md",
         "smartops-commercial-v1/docs/split_deployment_guide.md",
@@ -687,13 +702,14 @@ def test_demo_delivery_guide_documents_image_tar_deployment_flow() -> None:
         "SMARTOPS_PUBLIC_BASE_URL",
         "http://服务器IP:3000",
         "http://服务器IP:3001",
-        "IM 交互接入",
-        "查看异常",
-        "分析 inc_xxx",
-        "执行 nginx_config_test inc_xxx",
-        "批准 apr_xxx",
+        "群通知",
+        "Telegram",
+        "Lark",
+        "在控制台审批",
+        "消息仅用于提醒",
     ):
         assert required in guide
+    assert "批准 apr_xxx" not in guide and "拒绝 apr_xxx" not in guide
 
 
 def test_online_release_packaging_script_accepts_relative_output_dir() -> None:
@@ -718,7 +734,7 @@ def test_release_documentation_points_to_package_and_deployment_flow() -> None:
 
     assert "deploy/release/build_cloud_bundle.sh" in readme
     assert "deploy/release/build_center_bundle.sh" in readme
-    assert "docs/single_package_deployment_guide.md" in readme
+    assert "docs/en-US/installation.md" in readme
     assert "smartops-cloud-linux-amd64-<version>.run" in release_readme
     assert "smartops-center-linux-amd64-<version>.run" in release_readme
     assert "SMARTOPS_RELEASE_SIGNING_KEY" in release_readme
@@ -1050,7 +1066,7 @@ def test_management_frontends_follow_wardfinch_visual_system() -> None:
     center_css = (ROOT / "center/frontend/src/styles.css").read_text().lower()
     cloud_css = (ROOT / "cloud/frontend/src/styles.css").read_text().lower()
 
-    for label_text in ("资产管理", "账号凭据", "事件分析", "审批执行", "报告中心", "消息接入", "AI 服务", "操作历史"):
+    for label_text in ("资产管理", "账号凭据", "事件分析", "审批执行", "报告中心", "群通知", "AI 服务", "操作历史"):
         assert label_text in center_source
 
     for legacy_label in ("资产与凭据", "事件与分析"):
@@ -1187,8 +1203,8 @@ def test_center_execution_center_exposes_ai_planned_task_creation() -> None:
         "目标资产（可选）",
         "任务描述",
         "提交任务",
-        "批准并执行",
-        "拒绝任务",
+        "ReviewApproval",
+        "ReconcileAction",
         "execution-chat-shell",
         "execution-chat-history",
         "execution-chat-thread",
@@ -1343,54 +1359,26 @@ def test_center_management_pages_expose_customer_operational_actions() -> None:
         assert action_copy in source
 
 
-def test_center_frontend_supports_feishu_dingtalk_wecom_notification_setup() -> None:
+def test_center_frontend_only_supports_four_outbound_providers() -> None:
     source = _frontend_tsx_source("center/frontend")
-
     for copy in (
-        "消息接入",
-        "接入能力",
-        "群机器人通知",
-        "飞书",
-        "钉钉",
-        "企业微信",
-        "Webhook 地址",
-        "签名密钥",
-        "发送测试",
-        "查看异常",
-        "分析 inc_xxx",
-        "批准 apr_xxx",
-        "审批通道",
-        "控制台审批",
+        "群通知", "钉钉", "企业微信", "飞书", "Lark", "Telegram", "机器人令牌", "会话 ID",
+        "Webhook 地址", "签名密钥", "发送测试", "提醒方式", "控制台审批", "消息只用于提醒",
+        "type IMChannelRow", "renderIMChannels", "buildChannelOptions", "/api/im/channels",
+        "telegram_chat_id", "telegram_bot_token", "/enabled", "/test",
     ):
         assert copy in source
-
-    for symbol in (
-        "type IMChannelRow",
-        "renderIMChannels",
-        "buildChannelOptions",
-        "/api/im/channels",
-        "/api/im/commands",
-        "/test",
-    ):
-        assert symbol in source
+    for retired in ("批准 apr_xxx", "拒绝 apr_xxx", "/api/im/commands", "/api/im/direct-",
+                    "QQ 官方机器人", "微信 iLink", "执行 nginx_config_test inc_xxx"):
+        assert retired not in source
 
 
-def test_im_interaction_design_is_documented_for_hermes_like_flow() -> None:
+def test_notification_guide_only_describes_outbound_channels() -> None:
     guide = (ROOT / "docs/deployment_guide.md").read_text()
-
-    for required in (
-        "IM 交互入口",
-        "飞书/钉钉/企业微信 -> SmartOps 云端中继 -> 本地中心",
-        "查看异常",
-        "分析 inc_xxx",
-        "给出修改建议 inc_xxx",
-        "执行 nginx_config_test inc_xxx",
-        "批准 apr_xxx",
-        "拒绝 apr_xxx",
-        "执行类指令必须走 R1 Playbook + 人工审批",
-        "POST /api/im/commands",
-    ):
+    for required in ("群通知", "飞书", "钉钉", "企业微信", "Lark", "Telegram", "在控制台审批", "消息仅用于提醒"):
         assert required in guide
+    for retired in ("批准 apr_xxx", "拒绝 apr_xxx", "执行 nginx_config_test inc_xxx", "/api/im/commands"):
+        assert retired not in guide
 
 
 def test_center_dashboard_recent_loop_table_surfaces_chain_fields() -> None:
@@ -1445,6 +1433,11 @@ def test_center_incident_approval_defaults_to_r1_reload_playbooks() -> None:
     assert "incident.asset_ids.includes(item.asset_id)" in source
     assert "options={approvalTargets.map(" in source
     assert "asset_id: incident.asset_ids[0]" not in source
+    assert 'name="approval_group"' not in source
+    assert "translate('oneApprovalNotice')" in source
+    review = (ROOT / "center/frontend/src/events/ApprovalReview.tsx").read_text()
+    assert "<details" in review and "translate('reviewVersion')" in review
+    assert "review.review_hash" in review and "If-Match" in review
     for copy in ("风险等级", "需要审批", "审计分类", "只读验证", "服务变更"):
         assert copy in source
 
@@ -1453,7 +1446,9 @@ def test_center_forms_keep_modal_open_when_submit_action_fails() -> None:
     source = (ROOT / "center/frontend/src/main.tsx").read_text()
 
     assert "return null;" in source
-    assert source.count("if (!result) return;") >= 5
+    assert source.count("if (!result) return;") >= 4
+    channel_form = (ROOT / "center/frontend/src/im/MessageIntegration.tsx").read_text()
+    assert "if (saved) onClose();" in channel_form
 
 
 def test_center_has_one_first_inspection_flow_without_claiming_ssh_or_ai_success() -> None:
@@ -1877,7 +1872,7 @@ def test_deployment_guide_contains_chinese_first_use_smoke_flow() -> None:
         "AI 服务",
         "新增凭据",
         "新增资产",
-        "消息接入",
+        "群通知",
         "飞书",
         "钉钉",
         "企业微信",
@@ -2050,7 +2045,7 @@ def test_center_notification_language_controls_are_independent_of_console_locale
     channel_table = (root / "im/MessageIntegration.tsx").read_text()
     assert "name={['event_locales', event.key]}" in settings
     assert "event_locales: values.event_locales" in settings
-    assert 'name="locale"' in (root / "main.tsx").read_text()
+    assert 'name="locale"' in channel_table
     assert '/api/im/channels/${row.channel_id}/locale' in channel_table
     assert 'row.locale' in channel_table
 
@@ -2126,7 +2121,8 @@ def test_center_runtime_view_is_read_only_and_uses_the_existing_status_endpoint(
 def test_login_pages_share_accessible_identity_and_private_first_use_help():
     identity = (ROOT / "frontend_shared/identity.css").read_text()
     assert "--wf-mint: #70e1c1" in identity.lower()
-    assert "wardfinch.svg" in identity
+    assert "wardfinch-art.png" in identity
+    assert (ROOT / "frontend_shared/wardfinch-art.png").read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
     assert ":focus-visible" in identity
     for service in ("center", "cloud"):
         src = ROOT / service / "frontend/src"
@@ -2149,3 +2145,23 @@ def test_risk_review_is_shared_by_event_and_security_views():
     for field in ("risk-reviews", "evidence_revision", "verification_run_id", "no-store",
                   "expected_version", "next_states", "duration_days", "canReview"):
         assert field in risk
+
+
+def test_english_readme_guides_and_architecture_review():
+    readme = (ROOT / "README.md").read_text()
+    guides = set(re.findall(r"\]\(([^):#]+\.md)(?:#[^)]+)?\)", readme))
+    required = {"ai-credential-security", "agent-architecture", "architecture-review", "demo",
+                "deployment", "installation", "release", "split-deployment", "upgrade"}
+    assert {f"docs/en-US/{name}.md" for name in required} <= guides
+    for name in guides - {"README_cn.md", "AGENTS.md"}:
+        assert name.startswith("docs/en-US/"), name
+        content = (ROOT / name).read_text()
+        assert content.startswith("# ") and not re.search(r"^#+ .*[\u4e00-\u9fff]", content, re.M), name
+        for link in re.findall(r"\]\(([^):#]+)(?:#[^)]+)?\)", content):
+            assert (ROOT / name).parent.joinpath(link).is_file(), (name, link)
+    for lang in ("zh-CN", "en-US"):
+        folder = ROOT / "docs" / lang
+        assert "(architecture-review.md)" in (folder / "implementation-plan.md").read_text()
+        review = (folder / "architecture-review.md").read_text()
+        for topic in ("ARTEX", "Rust", "Go", "Python", "R0", "R1", "R2", "Syft"):
+            assert topic in review

@@ -32,5 +32,5 @@ rollback:
     command: systemctl restart {{service_name}}
     timeout: 20
     manual_approval_required: true
-signature: dev-release-signature
+signature: aM_JfWyaGki4u1NuVdR8zzfyrE_YaDjkI7igtPW7K55OK9yEQnu5mpHZlIoN9xFVU227DqzLyiZ16dz-pBE2AA
 

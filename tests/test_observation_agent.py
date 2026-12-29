@@ -882,3 +882,83 @@ def test_retryable_process_event_does_not_consume_final_run_event_id(tmp_path) -
 
 def _raise_runtime_error(message: str) -> CommandOutput:
     raise RuntimeError(message)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [None, "checks", "task", "target", "during_read", "license", "stage", "expired", "enabled", "replay", "trigger"],
+)
+def test_linux_diagnostic_followup_has_bounded_one_time_authority(
+    tmp_path, install_execution_license, monkeypatch, change,
+):
+    from datetime import timedelta
+    from center.backend.app.services.collection_execution import CollectionExecutionError
+    from center.backend.app.models import LicenseStatus, LogEvent
+
+    monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_MODE", "diagnosis")
+    monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE", "diagnosis")
+    monkeypatch.setattr("center.backend.app.agents.worker.enqueue_agent_task", lambda _: None)
+    engine, factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    with factory() as session:
+        install_execution_license(session)
+        asset = Asset(asset_id="linux", hostname="linux-test", ip="192.0.2.23", asset_type="host_linux")
+        session.add(asset)
+        repo = AgentRuntimeRepository(session)
+        runtime = repo.create_session(kind="manual_observation", goal="补充检查", trigger_source="console",
+                                      asset_ids=[asset.asset_id], runtime_mode="diagnosis")
+        task = repo.enqueue_task(runtime.session_id, "observation", "补充检查", {
+            "asset_ids": [asset.asset_id], "template_id": "linux_basic_collect",
+            "purpose": "diagnosis_followup", "requested_checks": ["collect_resource_snapshot"],
+        }, "followup:linux")
+        runs = []
+        run_agent_task_worker(session, task.task_id, get_agent_dispatcher(session, collection_enqueuer=runs.append))
+        assert len(runs) == 1
+        run = session.get(CollectionRun, runs[0])
+        job = session.get(CollectionJob, run.job_id)
+        assert not job.enabled and job.schedule == "manual"
+        if change == "checks":
+            run.requested_checks = ["collect_auth_log"]
+        elif change == "target":
+            asset.ip = "192.0.2.24"
+        elif change == "task":
+            task.input_refs = {**task.input_refs, "purpose": "scheduled"}
+        elif change == "license":
+            session.scalar(select(LicenseStatus)).status = "disabled"
+        elif change == "stage":
+            monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE", "shadow")
+        elif change == "expired":
+            run.created_at = datetime.now(timezone.utc) - timedelta(hours=1)
+        elif change == "enabled":
+            job.enabled = True
+        elif change == "replay":
+            run.agent_task_id = None
+        elif change == "trigger":
+            run.trigger_source = "manual"
+            job.enabled = True
+        session.commit()
+        calls = []
+
+        def read(key, command, timeout):
+            calls.append(command)
+            if change == "during_read":
+                asset.ip = "192.0.2.30"
+                session.flush()
+            return CommandOutput("linux status", "", 0)
+
+        def run_worker():
+            return run_collection_job_worker(
+                session, runs[0], FileRawLogStore(tmp_path), read, notification_publisher=lambda _: None,
+            )
+
+        if change is None:
+            assert run_worker()["status"] == "success"
+            assert len(calls) == 1 and "uptime" in calls[0]
+            assert run_worker()["status"] == "ignored" and len(calls) == 1
+            assert not job.enabled
+        else:
+            with pytest.raises(CollectionExecutionError):
+                run_worker()
+            assert len(calls) == int(change == "during_read")
+            assert session.scalar(select(LogEvent)) is None
+            assert run.status == "failed"

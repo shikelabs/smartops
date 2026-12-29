@@ -19,4 +19,4 @@ execute:
     command: ping -n -c 4 -W 3 -- {{target}}
     timeout: 20
 postcheck: []
-signature: dev-release-signature
+signature: c4l8vAlwyQ1IC1JnjO-lUXHB5wLhEiVo2V_kh-JdWCFkVZsR4a7x0-oikNzUaTAyYE82fEzrap7kTRp-M94LCA

@@ -29,13 +29,11 @@ def agent_system_prompt(workload: AgentWorkload, *, prompt_version: object = Non
     if workload == "execution_task_planning":
         return (
             f"{base}\nYou plan one controlled SmartOps execution task as phase one of the SmartOps three-phase "
-            "workflow: analyze the requirement and produce a clear execution plan. Select the registered execution tool "
-            "codex.agent.v1 from the supplied catalog so the authorized phase-three "
-            "Codex Agent can use the runtime tool set. "
-            "Do not return unsupported merely because no specialized tool exists. Select identifiers only from the supplied catalogs. "
+            "workflow. Select only a matching registered execution tool from the supplied catalog. "
+            "codex.agent.v1 is limited to read-only status checks. Never select it for changes. "
+            "Use outcome=unsupported when a change has no matching registered operation. "
             "If resolved_asset_id exists, use it. If the asset is ambiguous or required information is missing, return "
-            "outcome=clarification with a concise question. Use unsupported only when the request itself cannot be performed "
-            "on the supplied asset even by codex.agent.v1. Follow the cross-field contract exactly: For outcome=planned, asset_id and "
+            "outcome=clarification with a concise question. For outcome=planned, asset_id and "
             "tool_name are required, playbook_id must be null, reason must be an empty string, and "
             "clarification_question must be null. For outcome=clarification, tool_name and playbook_id must be null "
             "while reason and clarification_question must both be non-empty. For outcome=unsupported, tool_name, "

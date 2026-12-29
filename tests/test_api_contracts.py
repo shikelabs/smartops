@@ -6,12 +6,13 @@ from collections.abc import Iterator
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
-from aiops_common.license import LicenseClaims, sign_license_token
+from aiops_common.license import LicenseClaims
 from center.backend.app.main import app as center_app
 from center.backend.app.db.session import create_sqlite_memory_session_factory, get_session, initialize_database
 from center.backend.app.models import AIAnalysisRecord, Incident
 from center.backend.app.state import state as center_state
 from cloud.backend.app.main import app as cloud_app
+from cloud.backend.app.license_signer import sign_license_token
 
 
 def test_cloud_license_activation_and_heartbeat_contract() -> None:
@@ -56,7 +57,7 @@ def test_cloud_license_activation_and_heartbeat_contract() -> None:
     assert "diagnosis-locale-v1" in heartbeat.json()["ai_capabilities"]
 
 
-def test_center_activation_assets_and_public_approval_contract() -> None:
+def test_center_activation_assets_and_retired_public_approval_contract() -> None:
     engine, session_factory = create_sqlite_memory_session_factory()
     initialize_database(engine)
 
@@ -81,7 +82,6 @@ def test_center_activation_assets_and_public_approval_contract() -> None:
             expires_at=now + timedelta(days=30),
             grace_period_days=7,
         ),
-        secret="dev-cloud-signing-secret",
     )
 
     try:
@@ -156,20 +156,9 @@ def test_center_activation_assets_and_public_approval_contract() -> None:
                 "approval_group": "ops-oncall",
             },
         )
-        assert approval.status_code == 201
-        approval_token = approval.json()["public_approval_token"]
-
-        approved = client.post(
-            f"/api/public/approvals/{approval_token}",
-            json={"action": "approve"},
-            headers={"user-agent": "FeishuBot"},
-        )
-        assert approved.status_code == 200
-        assert approved.json()["status"] == "approved"
-
-        reused = client.post(f"/api/public/approvals/{approval_token}", json={"action": "approve"})
-        assert reused.status_code == 400
-        assert "used" in reused.json()["detail"]
+        assert approval.status_code == 403
+        assert "public_approval_token" not in approval.json()
+        assert client.post("/api/public/approvals/retired", json={"action": "approve"}).status_code == 404
     finally:
         center_app.dependency_overrides.pop(get_session, None)
         center_state.license_claims, center_state.last_heartbeat_at = previous_claims, previous_heartbeat

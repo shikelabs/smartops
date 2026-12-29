@@ -1,4 +1,4 @@
-"""Common control plane for the console, direct IM and bound interaction sessions."""
+"""Authenticated console requests for incident diagnosis."""
 from __future__ import annotations
 
 from datetime import datetime, timezone

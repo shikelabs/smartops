@@ -94,7 +94,6 @@ def test_cloud_and_center_bundles_contain_only_their_own_services(tmp_path: Path
                 "center-agent-runtime",
                 "center-agent-actions",
                 "center-scheduler",
-                "center-im-gateway",
                 "center-frontend",
             },
             {"cloud-backend", "cloud-frontend"},
@@ -266,6 +265,11 @@ if [ "$1" = "info" ] && [ "${ENGINE_DOWN:-}" = "1" ]; then exit 1; fi
 case "$*" in
   *"compose up --help"*) [ "${OLD_COMPOSE:-}" = "1" ] || echo "   --wait   Wait for services" ;;
   *"config --quiet"*) [ "${BAD_CONFIG:-}" != "1" ] || { echo "private-docker-error" >&2; exit 1; } ;;
+  *"ps --all --orphans"*)
+    if [ "${LEGACY_GATEWAY:-}" = "1" ]; then
+      printf '%s\\n' 'center-im-gateway deadbeef0001' 'a-different-service deadbeef0002'
+    fi ;;
+  "stop deadbeef0001") [ "${GATEWAY_STOP_FAILED:-}" != "1" ] || exit 1 ;;
   *"stop center-worker"*) [ "${STOP_FAILED:-}" != "1" ] || exit 1 ;;
   *pg_dump*) [ "${EMPTY_BACKUP:-}" = "1" ] || echo "synthetic database backup" ;;
   *pg_restore*)
@@ -613,3 +617,73 @@ def test_bundle_upgrade_blocks_corrupt_archives_without_overwriting_previous_bac
     subprocess.run([bundle, "upgrade", *args], env=env, input="", capture_output=True, text=True, check=True)
     assert original.read_text() == "protected first backup"
     assert len(list(backups.glob("*.dump"))) == 2
+
+
+@pytest.mark.parametrize("platform", ["center", "cloud", "combined"])
+def test_install_provisions_only_the_expected_trust_material(tmp_path, platform, monkeypatch):
+    from aiops_common.license import trusted_license_keys
+    from cloud.backend.app.license_signer import load_issuer
+
+    config = tmp_path / "settings folder"
+    command = ["sh", "-ec", '. "$1"; SMARTOPS_LANG=en-US; wardfinch_prepare_trust "$2" "$3"',
+               "sh", ROOT / "scripts/preflight.sh", platform, config]
+
+    def prepare():
+        result = subprocess.run(command, capture_output=True, text=True)
+        assert "PRIVATE KEY" not in result.stdout + result.stderr
+        return result
+
+    assert prepare().returncode == 0
+    signing = config / "issuer/license-signing.pem"
+    public = config / "issuer/license-public.pem"
+    pinned = config / "trust/license-public.pem"
+    hosts = config / "trust/known_hosts"
+    assert signing.is_file() == public.is_file() == (platform != "center")
+    assert hosts.is_file() == (platform != "cloud")
+    assert pinned.is_file() == (platform == "combined")
+    if hosts.exists():
+        hosts.write_text("# customer inventory")
+    if signing.exists():
+        monkeypatch.setenv("SMARTOPS_LICENSE_SIGNING_KEY_FILE", str(signing))
+        monkeypatch.setenv("SMARTOPS_LICENSE_PUBLIC_KEY_FILE", str(pinned if pinned.exists() else public))
+        assert load_issuer().public_key() in trusted_license_keys()
+        assert signing.stat().st_mode & 0o777 == 0o600
+    before = {f: f.read_bytes() for f in config.rglob("*") if f.is_file()}
+    assert prepare().returncode == 0
+    assert before == {f: f.read_bytes() for f in config.rglob("*") if f.is_file()}
+    if signing.exists():
+        signing.unlink()
+        assert prepare().returncode != 0
+        assert not signing.exists()
+
+
+@pytest.mark.parametrize("suffix", ["", ".center", ".cloud"])
+def test_compose_isolates_issuer_and_mounts_center_pins_read_only(suffix):
+    services = yaml.safe_load((ROOT / f"deploy/docker-compose/docker-compose{suffix}.yaml").read_text())["services"]
+    for name, spec in services.items():
+        mounts = spec.get("volumes", [])
+        env = spec.get("environment", {})
+        issuer = name == "cloud-backend"
+        assert any("/issuer:/etc/wardfinch/issuer:ro" in item for item in mounts) == issuer
+        assert ("SMARTOPS_LICENSE_SIGNING_KEY_FILE" in env) == issuer
+        if name in {"center-backend", "center-worker", "center-agent-runtime", "center-agent-actions", "center-scheduler"}:
+            assert any("/trust:/etc/wardfinch/trust:ro" in item for item in mounts)
+            assert env["SMARTOPS_LICENSE_PUBLIC_KEY_FILE"] == "/etc/wardfinch/trust/license-public.pem"
+            assert env["SMARTOPS_SSH_KNOWN_HOSTS"] == "/etc/wardfinch/trust/known_hosts"
+            assert env["SMARTOPS_REMOTE_WRITES_ENABLED"] == "${SMARTOPS_REMOTE_WRITES_ENABLED:-0}"
+        if issuer:
+            assert env["SMARTOPS_LICENSE_PUBLIC_KEY_FILE"] == "/etc/wardfinch/issuer/license-public.pem"
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_upgrade_stops_only_the_retired_gateway_and_aborts_if_it_cannot_stop(tmp_path, failed):
+    env = _isolated_installer(tmp_path)
+    env.update(LEGACY_GATEWAY="1", GATEWAY_STOP_FAILED=str(int(failed)))
+    script = '. ./scripts/preflight.sh; wardfinch_stop_legacy_gateway demo.env compose.yaml'
+    run = subprocess.run(["sh", "-c", script], cwd=ROOT, env=env, capture_output=True, text=True)
+    assert (run.returncode != 0) == failed
+    trace = Path(env["TRACE"]).read_text()
+    assert "stop deadbeef0001" in trace
+    assert "stop deadbeef0002" not in trace
+    for path in ("scripts/migrate.sh", "scripts/install.sh", "deploy/release/runtime/platformctl.sh"):
+        assert "wardfinch_stop_legacy_gateway" in (ROOT / path).read_text()

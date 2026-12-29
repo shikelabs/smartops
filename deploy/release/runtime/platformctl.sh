@@ -71,6 +71,7 @@ esac
 
 install_root="${install_root:-/opt/smartops/$platform}"
 config_dir="${SMARTOPS_CONFIG_DIR:-/etc/smartops}"
+export SMARTOPS_CONFIG_DIR="$config_dir"
 env_file="$config_dir/$platform.env"
 current="$install_root/current"
 releases="$install_root/releases"
@@ -155,7 +156,7 @@ prepare_config() {
     wardfinch_message "保留已有配置 ${env_file}，已忽略 --config。" "Keeping $env_file and ignoring --config." >&2
   fi
   chmod 600 "$env_file"
-  for key in POSTGRES_PASSWORD SMARTOPS_CLOUD_ENCRYPTION_KEY SMARTOPS_CENTER_ENCRYPTION_KEY SMARTOPS_IM_BRIDGE_TOKEN SMARTOPS_CLOUD_ADMIN_PASSWORD SMARTOPS_CENTER_ADMIN_PASSWORD SMARTOPS_CENTER_OPERATOR_PASSWORD; do
+  for key in POSTGRES_PASSWORD SMARTOPS_CLOUD_ENCRYPTION_KEY SMARTOPS_CENTER_ENCRYPTION_KEY SMARTOPS_CLOUD_ADMIN_PASSWORD SMARTOPS_CENTER_ADMIN_PASSWORD SMARTOPS_CENTER_OPERATOR_PASSWORD; do
     if [ "$(wardfinch_config_value "$env_file" "$key" || true)" = "generate-on-install" ]; then
       generated="$(wardfinch_random_value)" || exit 1
       replace_setting "$key" "$generated"
@@ -177,7 +178,8 @@ compose() {
 
 stop_writers() {
   if [ "$platform" = center ]; then
-    set -- center-worker center-scheduler center-agent-runtime center-codex-runtime center-agent-actions center-im-gateway center-backend
+    wardfinch_stop_legacy_gateway "$env_file" "$current/compose.yaml" || return 1
+    set -- center-worker center-scheduler center-agent-runtime center-codex-runtime center-agent-actions center-backend
   else
     set -- cloud-backend
   fi
@@ -230,10 +232,9 @@ activate_license() {
   license_key="$(wardfinch_config_value "$env_file" SMARTOPS_LICENSE_KEY || true)"
   fingerprint="$(wardfinch_config_value "$env_file" SMARTOPS_MACHINE_FINGERPRINT_HASH || true)"
   center_version="$(wardfinch_config_value "$env_file" SMARTOPS_CENTER_VERSION || true)"
-  backend_port="$(wardfinch_config_value "$env_file" CENTER_BACKEND_PORT || true)"
   case "$license_key" in ""|replace-with-license-key) return 0 ;; esac
-  wardfinch_activate "$license_key" "$fingerprint" "$center_version" \
-    "http://127.0.0.1:${backend_port:-8000}/api/license/activate-key"
+  wardfinch_activation_payload "$license_key" "$fingerprint" "$center_version" |
+    compose exec -T center-backend python -m scripts.activate_center
   wardfinch_message "许可证激活完成。" "License activation complete."
 }
 
@@ -254,6 +255,7 @@ install_release() {
   fi
   ln -sfn "$release_dir" "$current"
   prepare_config
+  wardfinch_prepare_trust "$platform" "$config_dir"
   docker load -i "$current/images/images.tar" >/dev/null
   if [ "$platform" = center ]; then
     compose up -d --wait postgres redis

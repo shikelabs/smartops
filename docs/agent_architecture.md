@@ -1,6 +1,6 @@
 # 玄雀 WardFinch Agent 架构设计
 
-[分支架构评审](zh-CN/design-review.md) · [English review](en-US/design-review.md) · [实施计划](zh-CN/implementation-plan.md)
+[分支架构评审](zh-CN/design-review.md) · [English architecture](en-US/agent-architecture.md) · [第二轮复核](zh-CN/architecture-review.md) · [实施计划](zh-CN/implementation-plan.md)
 
 玄雀本地中心以多 Agent 协同支撑运维和防御性安全调查。角色通过持久化任务和证据协作，执行权限来自本地策略、有效授权与人工审批。ARTEX 仅为调查组织方式的参考。当前实现没有引入 ARTEX 组件。
 
@@ -18,7 +18,7 @@
 6. 执行验证 Agent。
 7. 交互 Agent。
 
-当前生产实现中，[总控 Agent](../center/backend/app/agents/supervisor.py) 用确定性状态机安排诊断和补充观测。诊断和交互 Agent 按运行阶段与许可使用模型。观测、检测、审批和执行验证保持确定性。多个逻辑 Agent 共用一个本地 Ops Agent Runtime、PostgreSQL 状态和异步 Worker，不按 Agent 数量部署容器。
+当前生产实现中，[总控 Agent](../center/backend/app/agents/supervisor.py) 用确定性状态机安排诊断和补充观测。诊断 Agent 按运行阶段与许可使用模型。交互 Agent 仅生成固定的单向提醒。观测、检测、审批和执行验证保持确定性。多个逻辑 Agent 共用一个本地 Ops Agent Runtime、PostgreSQL 状态和异步 Worker，不按 Agent 数量部署容器。
 
 ```text
 Observe -> Detect -> Diagnose -> Approve -> Execute -> Verify -> Observe
@@ -30,27 +30,24 @@ Observe -> Detect -> Diagnose -> Approve -> Execute -> Verify -> Observe
 
 ## Agent
 
-玄雀保留 7 个逻辑 Agent。Ops 总控 Agent 负责任务编排与状态推进，观测 Agent 采集上下文，检测 Agent 触发规则判断，诊断 Agent 生成受控分析，审批 Agent 管理风险确认，执行验证 Agent 负责动作后的结果核验，交互 Agent 负责把自然语言请求转成受控任务。
-
-微信、QQ、飞书、钉钉和企业微信不是 Agent。它们只把消息送入交互 Agent，再由 Ops 总控、诊断和审批等 Agent 接续处理。每位运维人员的单聊对应独立 AgentSession，但不会创建新的 Agent 类型或运行实例。
+玄雀保留 7 个逻辑 Agent。Ops 总控 Agent 负责任务编排与状态推进，观测 Agent 采集上下文，检测 Agent 触发规则判断，诊断 Agent 生成受控分析，审批 Agent 管理风险确认，执行验证 Agent 负责动作后的结果核验，交互 Agent 生成群提醒。
 
 ```text
-渠道 Adapter
-  -> 身份绑定与消息去重
-  -> 交互 Agent
-  -> Ops 总控 / 诊断 / 审批
-  -> 渠道 Adapter 回复原单聊
+新事件 → 本地发件箱 → 默认队列 → 已启用的群通知通道
+待审批申请 → 可选群提醒 → 管理员登录控制台 → 核对后决定
 ```
+
+钉钉、企业微信、飞书 / Lark、Telegram 均仅用于单向提醒。用户登录 Center 后才能查看证据、申请或审批。旧会话及身份绑定仅供历史记录兼容。既有私聊任务不进入模型或处置流程。
 
 ## Tool
 
 Tool 是玄雀 对外部能力的有界封装，具有类型化输入输出、风险等级、超时和审计分类。Agent 只通过 Tool 触达主机、规则、审批、通知和验证能力，不直接持有自由 Shell 权限，也不生成并执行开放式命令，v1 does not expose open-ended shell autonomy。
 
-所有有副作用的 Tool 调用必须通过风险分类、身份校验、审批、Guard 和执行后验证。模型不能直接获得 Shell 权限，也不能生成并执行自由命令。
+所有有副作用的 Tool 调用必须通过风险分类、身份校验、审批、在线许可校验和执行后验证。模型不能直接获得 Shell 权限，也不能生成并执行自由命令。
 
 ## Service
 
-多个逻辑 Agent 共用同一个本地 Ops Agent Runtime、PostgreSQL 状态存储和渠道 Adapter 服务，不按 Agent 数量部署容器。渠道 Adapter 负责登录、长连接、验签、消息归一化、身份绑定、去重和回复投递；PostgreSQL 继续作为 Agent 状态与业务事实来源；Redis/Dramatiq 只承担消息投递和任务排队。
+多个逻辑 Agent 共用本地运行时。PostgreSQL 保存业务事实与任务状态，Redis/Dramatiq 负责排队。通知由 Center 投递，无需部署私聊网关或开通入站回调。
 
 本地中心已提供独立的 `center-agent-runtime` 和 `center-agent-actions` 服务。实际接管范围受运行阶段限制。现有 Incident、ApprovalRequest、ActionRun、CollectionRun 和审计记录继续作为业务事实来源。
 
@@ -126,7 +123,7 @@ flowchart TD
     E -->|只读复核| O
 ```
 
-图中三组并列节点仅为便于阅读。九个专项共享观测结果，互相之间没有固定的调用顺序。交互 Agent 通过绑定的消息渠道向用户提供查询和受控决策入口。
+图中三组并列节点仅为便于阅读。九个专项共享观测结果，互相之间没有固定的调用顺序。交互 Agent 只生成提醒，审核和操作均在本地控制台完成。
 
 | 拟议专项 | 关注的问题 | 主要只读证据 | 复核目标 |
 | --- | --- | --- | --- |

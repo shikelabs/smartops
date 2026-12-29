@@ -7,6 +7,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 
+from center.backend.app.im.webhook import valid_telegram, valid_webhook
 from center.backend.app.services.collection_jobs import (
     DEFAULT_COLLECTION_TIMEZONE,
     InvalidCollectionScheduleError,
@@ -460,54 +461,34 @@ class IMChannelLocaleUpdate(BaseModel):
     locale: Literal["zh-CN", "en-US"]
 
 
+class IMChannelEnabledUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    enabled: bool
+
+
 class IMChannelCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
     locale: Literal["zh-CN", "en-US"] = "zh-CN"
-    channel_type: Literal["feishu", "dingtalk", "wecom"]
-    webhook_url: str
-    signing_secret: str | None = None
+    channel_type: Literal["dingtalk", "wecom", "feishu", "telegram"]
+    webhook_url: SecretStr | None = None
+    signing_secret: SecretStr | None = None
+    telegram_bot_token: SecretStr | None = None
+    telegram_chat_id: SecretStr | None = None
     enabled: bool = True
-
-
-class IMCommandRequest(BaseModel):
-    channel_type: Literal["feishu", "dingtalk", "wecom", "qq", "wechat"]
-    channel_id: str
-    conversation_id: str
-    sender_id: str
-    text: str
-
-
-class DirectIMConnectionCreate(BaseModel):
-    platform: Literal["qq", "wechat"]
-    name: str = Field(min_length=1, max_length=128)
-    config: dict[str, str] = Field(default_factory=dict)
-    enabled: bool = True
-
-
-class DirectIMConnectionUpdate(BaseModel):
-    name: str | None = Field(default=None, min_length=1, max_length=128)
-    config: dict[str, str] | None = None
-    enabled: bool | None = None
 
     @model_validator(mode="after")
-    def require_change(self) -> DirectIMConnectionUpdate:
-        if self.name is None and self.config is None and self.enabled is None:
-            raise PydanticCustomError("direct_im_connection", "至少提供一个要修改的字段")
+    def validate_destination(self) -> IMChannelCreate:
+        if self.channel_type == "telegram":
+            if (self.webhook_url is not None or self.signing_secret is not None
+                    or not self.telegram_bot_token or not self.telegram_chat_id
+                    or not valid_telegram(self.telegram_bot_token.get_secret_value(), self.telegram_chat_id.get_secret_value())):
+                raise PydanticCustomError("telegram_target", "请核对 Telegram 机器人令牌和会话 ID。")
+        elif (self.telegram_bot_token is not None or self.telegram_chat_id is not None
+              or not self.webhook_url or not valid_webhook(self.channel_type, self.webhook_url.get_secret_value())):
+            raise PydanticCustomError("webhook_target", "请输入对应平台的 HTTPS 群机器人地址。")
+        if self.signing_secret and (self.channel_type not in {"dingtalk", "feishu"} or len(self.signing_secret) > 512):
+            raise PydanticCustomError("webhook_signing", "请核对群机器人的签名设置。")
         return self
-
-
-class DirectIMBindingCreate(BaseModel):
-    connection_id: str
-    user_id: int
-
-
-class DirectIMInboundMessage(BaseModel):
-    connection_id: str
-    event_id: str = Field(min_length=1, max_length=255)
-    sender_id: str = Field(min_length=1, max_length=255)
-    conversation_id: str = Field(min_length=1, max_length=255)
-    sender_name: str | None = Field(default=None, max_length=255)
-    context_token: str | None = Field(default=None, max_length=4096)
-    text: str = Field(min_length=1, max_length=4000)
 
 
 class RiskReviewDecision(BaseModel):
@@ -574,7 +555,7 @@ class ApprovalRequestCreate(BaseModel):
     capability_id: str | None = None
     risk_level: Literal["R1", "R2"]
     channel_id: str
-    approval_group: str
+    approval_group: str = "admins"
     params: dict[str, Any] = Field(default_factory=dict)
     action_snapshot: dict[str, Any] | None = None
 
@@ -599,10 +580,6 @@ class ExecutionTaskMessage(BaseModel):
 class ActionRunReconcile(BaseModel):
     outcome: Literal["confirmed_success", "confirmed_failed"]
     note: str = Field(min_length=1, max_length=500)
-
-
-class PublicApprovalDecision(BaseModel):
-    action: Literal["approve", "reject"]
 
 
 class AIAnalyzeRequest(BaseModel):

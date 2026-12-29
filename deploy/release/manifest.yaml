@@ -31,7 +31,7 @@ include:
   - playbooks/host/host_disk_usage.yaml
   - deploy/release/README.md
   - deploy/release/manifest.yaml
-  - deploy/release/license_public_key.pem
+  - aiops_common/catalog_public.pem
   - docs/zh-CN/quick-start.md
   - docs/en-US/quick-start.md
   - docs/deployment_guide.md

@@ -99,7 +99,8 @@
     <footer>
       <span id="disclosure"></span>
       <nav aria-label="资料 / Documents">
-        <a data-guide="design-review"></a><a data-guide="implementation-plan"></a>
+        <a data-guide="design-review"></a><a data-guide="architecture-review"></a>
+        <a data-guide="implementation-plan"></a>
         <a data-guide="quick-start"></a><a class="mark" href="brand/preview.html"></a>
       </nav>
     </footer>
@@ -147,6 +148,7 @@ function render() {
   document.title = title + ' · ' + $('#home span').textContent;
   const guides = {
     'design-review': en ? 'Design review' : '设计评审',
+    'architecture-review': en ? 'Architecture review' : '架构复核',
     'implementation-plan': en ? 'Implementation plan' : '实施计划',
     'quick-start': en ? 'Quick start' : '快速上手',
   };

@@ -6,13 +6,14 @@ from datetime import datetime, timedelta, timezone
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
-from aiops_common.license import LicenseClaims, sign_license_token
+from aiops_common.license import LicenseClaims
 from center.backend.app import main as center_main
 from center.backend.app.db.session import create_sqlite_memory_session_factory, get_session, initialize_database
 from center.backend.app.main import app
 from center.backend.app.services.licenses import LicenseStatusRepository
 from center.backend.app.services.responses_relay import ResponsesRelayUpstream
-from center.backend.app.state import CLOUD_SIGNING_SECRET, state
+from center.backend.app.state import state
+from cloud.backend.app.license_signer import sign_license_token
 
 
 ENCRYPTION_KEY = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
@@ -48,7 +49,7 @@ def _configured_client(monkeypatch):
         expires_at=datetime.now(timezone.utc) + timedelta(days=30),
         grace_period_days=3,
     )
-    token = sign_license_token(claims, CLOUD_SIGNING_SECRET)
+    token = sign_license_token(claims)
     with session_factory() as session:
         LicenseStatusRepository(session).upsert(
             claims,

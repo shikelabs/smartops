@@ -40,7 +40,7 @@ export type RelatedActionRun = {
   action_run_id: string;
   approval_request_id: string;
   status: string;
-  verification_result?: { status: string; summary: string };
+  verification_result?: { status: string; summary?: string };
 };
 
 type OperationRow = {

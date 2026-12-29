@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import nullcontext
 from collections.abc import Callable
 from dataclasses import dataclass
 import re
@@ -172,6 +173,7 @@ class ToolRegistry:
             output_summary=persisted_summary,
             duration_ms=_duration_ms(started_at),
             error_category=result.error_category,
+            with_dispatch=context.agent_type == "execution_verification" and persisted_status == "succeeded",
         )
         return result
 
@@ -461,8 +463,12 @@ class ToolRegistry:
         output_summary: dict[str, Any],
         duration_ms: int,
         error_category: str | None,
+        with_dispatch: bool = False,
     ) -> None:
-        with self._audit_session_factory() as audit_session:
+        # A successful execution tool must become visible with the ActionRun and
+        # the task's waiting state. Failure audit remains independent of rollback.
+        transaction = nullcontext(self.business_session) if with_dispatch else self._audit_session_factory()
+        with transaction as audit_session:
             call = audit_session.get(AgentToolCall, tool_call_id)
             if call is None:
                 raise RuntimeError(f"agent tool call does not exist: {tool_call_id}")
@@ -480,7 +486,8 @@ class ToolRegistry:
             )
             audit_session.flush()
             call.audit_id = audit.audit_id
-            audit_session.commit()
+            if not with_dispatch:
+                audit_session.commit()
 
     @staticmethod
     def _add_audit(

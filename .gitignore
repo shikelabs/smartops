@@ -7,5 +7,7 @@ target/
 __pycache__/
 *.pyc
 .env
+.wardfinch/
+**/issuer/license-signing.pem
 *.db
 .superpowers/

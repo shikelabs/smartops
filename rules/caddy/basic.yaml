@@ -18,4 +18,4 @@ rules:
     severity: medium
     source_type: caddy_journal
     match: "tls|certificate|acme"
-signature: dev-release-signature
+signature: _5hoTD5WS2bsH92O1SeEPUz58QSgcoePJ9g-6oSyGJ_Gah4F2o_hqqd5NP46AgcSchhCN_LYGRe-UiBAsMg8BQ

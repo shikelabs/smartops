@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -40,14 +41,19 @@ class DatabaseSSHCommandExecutor:
         return self.runner.run(config_or_error, command, timeout)
 
 
+def trusted_host_options() -> dict[str, str]:
+    """Absent a pin file, retain AsyncSSH's normal known_hosts verification."""
+    hosts = os.getenv("SMARTOPS_SSH_KNOWN_HOSTS", "").strip()
+    return {"known_hosts": hosts} if hosts else {}
+
+
 class AsyncSSHRemoteRunner:
     def run(self, config: SSHConnectionConfig, command: str, timeout: int) -> CommandOutput:
         try:
             return asyncio.run(self._run(config, command, timeout))
-        except TimeoutError:
-            return CommandOutput(stdout="", stderr=f"SSH command timed out after {timeout}s", exit_code=124)
-        except Exception as exc:  # pragma: no cover - exercised against real customer SSH targets.
-            return CommandOutput(stdout="", stderr=f"SSH command failed: {exc}", exit_code=1)
+        except Exception:
+            # Before dispatch no remote write was attempted. Never relay third-party exceptions.
+            return CommandOutput("", "SSH connection failed", 1)
 
     async def _run(self, config: SSHConnectionConfig, command: str, timeout: int) -> CommandOutput:
         import asyncssh
@@ -56,8 +62,9 @@ class AsyncSSHRemoteRunner:
             "host": config.host,
             "port": config.port,
             "username": config.username,
-            "known_hosts": None,
+            "connect_timeout": timeout,
         }
+        connection_kwargs.update(trusted_host_options())
         if config.auth_type == "password":
             connection_kwargs["password"] = config.secret
         elif config.auth_type == "private_key":
@@ -78,9 +85,18 @@ class AsyncSSHRemoteRunner:
         else:
             return CommandOutput(stdout="", stderr=f"unsupported SSH auth type: {config.auth_type}", exit_code=1)
 
-        async with asyncssh.connect(**connection_kwargs) as connection:
-            result = await connection.run(command, check=False, timeout=timeout)
-        return CommandOutput(stdout=result.stdout or "", stderr=result.stderr or "", exit_code=int(result.exit_status or 0))
+        sent = False
+        try:
+            async with asyncssh.connect(**connection_kwargs) as connection:
+                sent = True
+                result = await connection.run(command, check=False, timeout=timeout)
+                if type(result.exit_status) is int and result.exit_status >= 0:
+                    return CommandOutput(result.stdout or "", result.stderr or "", result.exit_status)
+        except Exception:
+            if not sent:
+                raise
+        # A timeout, disconnect, signal or missing exit status cannot prove the outcome.
+        return CommandOutput("", "SSH command outcome unknown", 1, outcome_unknown=True)
 
 
 def resolve_ssh_connection_config(session: Session, asset_id: str, binding_id: str | None = None) -> SSHConnectionConfig | CommandOutput:
@@ -119,8 +135,8 @@ def resolve_ssh_connection_config(session: Session, asset_id: str, binding_id: s
         passphrase = secret_fields.get("passphrase")
         if passphrase is not None and not isinstance(passphrase, str):
             raise ValueError("credential passphrase is invalid")
-    except ValueError as exc:
-        return CommandOutput(stdout="", stderr=f"SSH credential cannot be opened: {exc}", exit_code=1)
+    except ValueError:
+        return CommandOutput(stdout="", stderr="SSH credential cannot be opened", exit_code=1)
 
     return SSHConnectionConfig(
         asset_id=asset.asset_id,

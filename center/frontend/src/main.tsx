@@ -6,7 +6,6 @@ import {
   Badge,
   Button,
   Card,
-  Checkbox,
   ConfigProvider,
   Descriptions,
   Drawer,
@@ -29,7 +28,7 @@ import {
   theme as antdTheme,
 } from 'antd';
 import { WeeklyReports, type WeeklyReportRow } from './reports/WeeklyReports';
-import { LanguageSwitch, signedIn, useLanguage, languageOptions, type Locale, translate } from './i18n';
+import { LanguageSwitch, signedIn, useLanguage, translate } from './i18n';
 import type { FormInstance } from 'antd';
 import {
   Bell,
@@ -60,10 +59,11 @@ import { SystemSettings } from './settings/SystemSettings';
 import type { AIConfigStatus } from './settings/SystemSettings';
 import { InspectionManagement, inspectionTemplateLabel } from './inspections/InspectionManagement';
 import type { CollectionJobRow, CollectionRunRow, CollectionTemplate } from './inspections/InspectionManagement';
+import { playbookText } from './events/ApprovalReview';
 import { ApprovalCenter, EventCenter } from './events/EventApprovalManagement';
 import type { ActionRunRow, ApprovalRow, IncidentRow } from './events/EventApprovalManagement';
 import { UserManagement } from './users/UserManagement';
-import { MessageIntegration } from './im/MessageIntegration';
+import { MessageIntegration, type IMChannelRow } from './im/MessageIntegration';
 import { ExecutionCenter } from './execution/ExecutionCenter';
 import { severityColor, statusColor } from './overview/tagColors';
 import { RuleInventory } from './security/RuleInventory';
@@ -76,7 +76,7 @@ import './styles.css';
 
 type CountMap = Record<string, number>;
 type CenterSection = 'brief' | 'security' | 'baselines' | 'listeners' | 'rules' | 'overview' | 'assets' | 'credentials' | 'collection' | 'execution' | 'incidents' | 'approvals' | 'audit' | 'reports' | 'im' | 'notifications' | 'license' | 'users' | 'settings';
-type ModalKey = 'asset' | 'collection' | 'approval' | 'im' | 'directIm' | 'directBinding' | 'license' | null;
+type ModalKey = 'asset' | 'collection' | 'approval' | 'license' | null;
 type AuthUser = { username: string; role: 'system_admin' | 'operations_user'; role_label: string };
 
 const INITIAL_LOAD_RETRY_DELAYS_MS = [400, 1200];
@@ -140,18 +140,6 @@ type PlaybookOptionRow = {
   default_params: Record<string, string | null>;
 };
 
-type IMChannelRow = {
-  locale?: Locale;
-  channel_id: string;
-  channel_type: 'feishu' | 'dingtalk' | 'wecom';
-  enabled: boolean;
-  has_signing_secret: boolean;
-};
-
-type DirectIMConnectionRow = { connection_id: string; platform: 'qq' | 'wechat'; name: string; enabled: boolean; status: string; has_credentials: boolean; last_error?: string | null };
-type DirectIMBindingRow = { binding_id: string; connection_id: string; user_id: number; username?: string | null; role?: string | null; external_user_id?: string | null; status: string; last_seen_at?: string | null };
-type UserRow = { id: number; username: string; role: 'system_admin' | 'operations_user'; is_active: boolean };
-
 type CenterPayload = {
   overview: OverviewData | null;
   assets: AssetRow[];
@@ -165,9 +153,6 @@ type CenterPayload = {
   actionRuns: ActionRunRow[];
   weeklyReports: WeeklyReportRow[];
   imChannels: IMChannelRow[];
-  directIMConnections: DirectIMConnectionRow[];
-  directIMBindings: DirectIMBindingRow[];
-  users: UserRow[];
   aiConfig: AIConfigStatus | null;
 };
 
@@ -186,9 +171,6 @@ const emptyPayload: CenterPayload = {
   actionRuns: [],
   weeklyReports: [],
   imChannels: [],
-  directIMConnections: [],
-  directIMBindings: [],
-  users: [],
   aiConfig: null,
 };
 
@@ -256,14 +238,8 @@ const channelTypeText = (): Record<string, string> => ({
   feishu: translate('feishu'),
   dingtalk: translate('dingtalk'),
   wecom: translate('wecom'),
+  telegram: translate('telegram'),
   console: translate('consoleApproval'),
-});
-
-const playbookText = (): Record<string, string> => ({
-  nginx_reload: translate('reloadNginx'),
-  nginx_config_test: translate('validateNginxConfiguration'),
-  caddy_reload: translate('reloadCaddy'),
-  caddy_config_test: translate('validateCaddyConfiguration'),
 });
 
 const auditCategoryText = (): Record<string, string> => ({
@@ -313,9 +289,6 @@ function App() {
     });
     setModal('collection');
   }
-  const [imForm] = Form.useForm();
-  const [directImForm] = Form.useForm();
-  const [directBindingForm] = Form.useForm();
   const [licenseForm] = Form.useForm();
   const [loginForm] = Form.useForm<LoginValues>();
 
@@ -323,6 +296,20 @@ function App() {
     setNotice(null);
     if (activeSection !== 'incidents' || !currentUser) setBriefIncident(undefined);
   }, [activeSection, locale, currentUser?.username]);
+
+  useEffect(() => {
+    if (!currentUser) return;
+    const followReminder = () => {
+      const hash = window.location.hash;
+      if (hash !== '#approvals' && hash !== '#incidents') return;
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      setActiveSection(hash === '#approvals' ? 'approvals' : 'incidents');
+      void refreshData().catch((err) => setError(errorMessage(err)));
+    };
+    followReminder();
+    window.addEventListener('hashchange', followReminder);
+    return () => window.removeEventListener('hashchange', followReminder);
+  }, [currentUser]);
 
   async function refreshData() {
     setLoading(true);
@@ -340,9 +327,6 @@ function App() {
       actionRuns,
       weeklyReports,
       imChannels,
-      directIMConnections,
-      directIMBindings,
-      users,
       aiConfig,
     ] = await Promise.all([
       loadInitialData<OverviewData | null>(translate('overviewData'), '/api/dashboard', () => apiJson<OverviewData>('/api/dashboard'), null, failures),
@@ -357,18 +341,9 @@ function App() {
       loadInitialData(translate('executionHistory'), '/api/action-runs', () => fetchItems<ActionRunRow>('/api/action-runs'), [], failures),
       loadInitialData(translate('weeklyReport'), '/api/reports/weekly', () => fetchItems<WeeklyReportRow>('/api/reports/weekly'), [], failures),
       loadInitialData(translate('messaging'), '/api/im/channels', () => fetchItems<IMChannelRow>('/api/im/channels'), [], failures),
-      currentUser?.role === 'system_admin'
-        ? loadInitialData(translate('chatConnections'), '/api/im/direct-connections', () => fetchItems<DirectIMConnectionRow>('/api/im/direct-connections'), [], failures)
-        : Promise.resolve([] as DirectIMConnectionRow[]),
-      currentUser?.role === 'system_admin'
-        ? loadInitialData(translate('chatBindings'), '/api/im/direct-bindings', () => fetchItems<DirectIMBindingRow>('/api/im/direct-bindings'), [], failures)
-        : Promise.resolve([] as DirectIMBindingRow[]),
-      currentUser?.role === 'system_admin'
-        ? loadInitialData(translate('users'), '/api/users', () => fetchItems<UserRow>('/api/users'), [], failures)
-        : Promise.resolve([] as UserRow[]),
       loadInitialData<AIConfigStatus | null>(translate('aiServiceStatus'), '/api/ai/config', () => apiJson<AIConfigStatus>('/api/ai/config'), null, failures),
     ]);
-    setPayload({ overview, assets, credentials, collectionJobs, collectionRuns, collectionTemplates, playbooks, incidents, approvals, actionRuns, weeklyReports, imChannels, directIMConnections, directIMBindings, users, aiConfig });
+    setPayload({ overview, assets, credentials, collectionJobs, collectionRuns, collectionTemplates, playbooks, incidents, approvals, actionRuns, weeklyReports, imChannels, aiConfig });
     setError(failures.length ? translate('unableToLoad', { v0: failures.join('；') }) : null);
     setLoading(false);
   }
@@ -474,7 +449,6 @@ function App() {
       playbook_id: incident.latest_analysis?.recommended_playbooks.find((item) => item.playbook_id)?.playbook_id,
       risk_level: 'R1',
       channel_id: 'console',
-      approval_group: translate('approvalGroupDefault'),
       asset_id: targetsForIncident(incident)[0]?.asset_id,
     });
     setModal('approval');
@@ -711,69 +685,9 @@ function App() {
         </Form>
       </Modal>
 
-      <Modal title={translate('addMessagingChannel')} open={modal === 'im'} confirmLoading={working} onCancel={() => setModal(null)} onOk={() => imForm.submit()} okText={translate('save')} cancelText={translate('cancel')}>
-        <Form form={imForm} layout="vertical" initialValues={{ channel_type: 'feishu', enabled: true, locale: 'zh-CN' }} onFinish={async (values) => {
-          const result = await runAction(translate('messagingChannelCreated'), () => apiJson('/api/im/channels', postBody(values)));
-          if (!result) return;
-          imForm.resetFields();
-          setModal(null);
-        }}>
-          <Form.Item name="channel_type" label={translate('connectionType')} rules={[{ required: true, message: translate('selectAConnectionType') }]}>
-            <Select options={[
-              { value: 'feishu', label: translate('feishu') },
-              { value: 'dingtalk', label: translate('dingtalk') },
-              { value: 'wecom', label: translate('wecom') },
-            ]} />
-          </Form.Item>
-          <Form.Item name="locale" label={translate('deliveryLanguage')}>
-            <Select options={languageOptions} />
-          </Form.Item>
-          <Form.Item name="webhook_url" label={translate('webhookUrl')} rules={[{ required: true, message: translate('enterAWebhookUrl') }]}>
-            <Input.Password placeholder={translate('pasteTheGroupBotWebhookUrlCenter')} />
-          </Form.Item>
-          <Form.Item name="signing_secret" label={translate('signingSecret')}>
-            <Input.Password placeholder={translate('requiredForSignedFeishuOrDingtalkRequests')} />
-          </Form.Item>
-          <Form.Item name="enabled" valuePropName="checked"><Checkbox>{translate('enableChannel')}</Checkbox></Form.Item>
-        </Form>
-      </Modal>
-
-      <Modal title={translate('addChatConnection')} open={modal === 'directIm'} confirmLoading={working} onCancel={() => setModal(null)} onOk={() => directImForm.submit()} okText={translate('save')} cancelText={translate('cancel')}>
-        <Form form={directImForm} layout="vertical" initialValues={{ platform: 'qq', enabled: true }} onFinish={async (values) => {
-          const config = values.platform === 'qq' ? { app_id: values.app_id, app_secret: values.app_secret } : {};
-          const result = await runAction(translate('chatConnectionCreated'), () => apiJson('/api/im/direct-connections', postBody({ platform: values.platform, name: values.name, config, enabled: values.enabled })));
-          if (!result) return;
-          directImForm.resetFields();
-          setModal(null);
-        }}>
-          <Form.Item name="platform" label={translate('platform')} rules={[{ required: true }]}><Select options={[{ value: 'qq', label: translate('officialQqBot') }, { value: 'wechat', label: translate('wechatIlinkBeta') }]} /></Form.Item>
-          <Form.Item name="name" label={translate('connectionName')} rules={[{ required: true, message: translate('enterAConnectionName') }]}><Input placeholder={translate('exampleProductionOnCallQq')} /></Form.Item>
-          <Form.Item noStyle shouldUpdate={(previous, current) => previous.platform !== current.platform}>
-            {({ getFieldValue }) => getFieldValue('platform') === 'qq' ? <>
-              <Form.Item name="app_id" label="QQ AppID" rules={[{ required: true }]}><Input.Password /></Form.Item>
-              <Form.Item name="app_secret" label="QQ AppSecret" rules={[{ required: true }]}><Input.Password /></Form.Item>
-            </> : <Alert showIcon type="info" message={translate('afterCreatingTheConnectionSelectStartPairing')} />}
-          </Form.Item>
-          <Form.Item name="enabled" valuePropName="checked"><Checkbox>{translate('enableConnection')}</Checkbox></Form.Item>
-        </Form>
-      </Modal>
-
-      <Modal title={translate('generateUserPairingCode')} open={modal === 'directBinding'} confirmLoading={working} onCancel={() => setModal(null)} onOk={() => directBindingForm.submit()} okText={translate('generate')} cancelText={translate('cancel')}>
-        <Form form={directBindingForm} layout="vertical" onFinish={async (values) => {
-          const result = await runAction(translate('pairingCodeGeneratedAskTheUserTo'), () => apiJson('/api/im/direct-bindings', postBody(values)));
-          if (!result) return;
-          directBindingForm.resetFields();
-          setModal(null);
-          setDetail({ title: translate('oneTimePairingCode'), content: <Typography.Paragraph copyable={{ text: String((result as { bind_code?: string }).bind_code ?? '') }}>{translate('askTheUserToSendThisIn')} {(result as { bind_code?: string }).bind_code}</Typography.Paragraph> });
-        }}>
-          <Form.Item name="connection_id" label={translate('chatConnections')} rules={[{ required: true }]}><Select options={payload.directIMConnections.map((item) => ({ value: item.connection_id, label: `${item.name}（${item.platform === 'qq' ? 'QQ' : translate('wechat')}）` }))} /></Form.Item>
-          <Form.Item name="user_id" label={translate('wardfinchUser')} rules={[{ required: true }]}><Select options={payload.users.filter((item) => item.is_active).map((item) => ({ value: item.id, label: `${item.username}（${item.role === 'system_admin' ? translate('administrator') : translate('operator')}）` }))} /></Form.Item>
-        </Form>
-      </Modal>
-
       <Modal title={translate('requestApproval')} open={modal === 'approval'} confirmLoading={working} onCancel={() => setModal(null)} onOk={() => approvalForm.submit()} okText={translate('submit')} cancelText={translate('cancel')}>
         <Form form={approvalForm} layout="vertical" onFinish={(values) => {
-          const body = { playbook_id: values.playbook_id, risk_level: 'R1', channel_id: values.channel_id, approval_group: values.approval_group, params: { asset_id: values.asset_id } };
+          const body = { playbook_id: values.playbook_id, risk_level: 'R1', channel_id: values.channel_id || 'console', params: { asset_id: values.asset_id } };
           return runAction(translate('approvalRequested'), () => apiJson(`/api/incidents/${selectedIncident?.incident_id}/approval-requests`, postBody(body))).then((result) => {
             if (!result) return;
             approvalForm.resetFields();
@@ -788,8 +702,8 @@ function App() {
             {({ getFieldValue }) => renderPlaybookSafetyNote(payload.playbooks.find((item) => item.playbook_id === getFieldValue('playbook_id')))}
           </Form.Item>
           <Form.Item name="asset_id" label={translate('targetAssetsLabel')} rules={[{ required: true, message: translate('selectAssets') }]}><Select options={approvalTargets.map((item) => ({ value: item.asset_id, label: `${item.hostname} (${item.ip})` }))} /></Form.Item>
-          <Form.Item name="channel_id" label={translate('approvalChannel')} rules={[{ required: true, message: translate('selectAnApprovalChannel') }]}><Select options={buildChannelOptions(payload.imChannels)} /></Form.Item>
-          <Form.Item name="approval_group" label={translate('approvalGroup')} rules={[{ required: true }]}><Input /></Form.Item>
+          <Form.Item name="channel_id" hidden={!payload.imChannels.some((item) => item.enabled)} label={translate('approvalChannel')} rules={[{ required: true, message: translate('selectAnApprovalChannel') }]}><Select options={buildChannelOptions(payload.imChannels)} /></Form.Item>
+          <Alert type="info" showIcon message={translate('oneApprovalNotice')} />
         </Form>
       </Modal>
 
@@ -1065,7 +979,8 @@ function renderApprovalSection(ctx: RenderContext) {
 }
 
 function renderIMChannels(ctx: RenderContext) {
-  return <MessageIntegration connections={ctx.payload.directIMConnections} bindings={ctx.payload.directIMBindings} channels={ctx.payload.imChannels} loading={ctx.loading} working={ctx.working} canManage={ctx.role === 'system_admin'} request={apiJson} runAction={ctx.runAction} setModal={ctx.setModal} setDetail={ctx.setDetail} formatTime={formatTime} />;
+  return <MessageIntegration channels={ctx.payload.imChannels} loading={ctx.loading} working={ctx.working}
+    canManage={ctx.role === 'system_admin'} request={apiJson} runAction={ctx.runAction} />;
 }
 
 function renderLicense(ctx: RenderContext) {
@@ -1201,7 +1116,13 @@ async function apiJson<T>(url: string, options?: RequestInit): Promise<T> {
     let detail = translate('requestFailed', { v0: response.status });
     try {
       const body = await response.json();
-      detail = String(body.detail || detail);
+      // Read only the known validation category, never user input echoed by a proxy.
+      if (url === '/api/im/channels' && Array.isArray(body.detail)) {
+        const kind = body.detail[0]?.type;
+        if (['telegram_target', 'webhook_target', 'webhook_signing'].includes(kind)) detail = kind;
+      } else {
+        detail = String(body.detail || detail);
+      }
     } catch {
       // Keep status-based detail.
     }
@@ -1406,6 +1327,15 @@ function CenterLogin({ form, loading, error, onIdentityChange, onFinish }: {
 }
 
 function toCustomerError(detail: string, status: number) {
+  if (detail.includes('通知发送失败')) return translate('notificationFailed');
+  if (detail.includes('请先启用通知通道')) return translate('notificationPaused');
+  if (detail === 'telegram_target') return translate('telegramTargetInvalid');
+  if (detail === 'webhook_target' || detail === 'webhook_signing') return translate('notificationTargetInvalid');
+  if (detail.includes('远程变更已禁用')) return translate('writesDisabled');
+  if (detail.includes('申请人不能审批')) return translate('independentReview');
+  if (detail.includes('审批已过期')) return translate('approvalExpired');
+  if (/审批已处理|重新核对审批|重新申请|不需要人工确认|未关联当前待复核计划/.test(detail)) return translate('reviewChanged');
+  if (detail.includes('复核说明不得包含')) return translate('verificationNote');
   if (/当前证据正在|当前证据已有|本轮诊断|诊断暂不可用|分析依据已变化|分析任务已失效|事件已关闭，无法继续分析|刷新后重新分析/.test(detail)) return translate('analysisChanged');
   if (/AI 未提供有效摘要|分析数据未通过安全检查/.test(detail)) return translate('analysisInvalid');
   if (detail.includes('复核状态或证据已变化')) return translate('riskChanged');

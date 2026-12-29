@@ -306,7 +306,9 @@ def test_policy_events_enqueue_business_email_once_in_the_business_transaction(m
         )
         session.add(action)
         session.commit()
-        approvals.complete_action_run("act_email", {"status": "success", "steps": []})
+        from center.backend.app.worker.actions import _finish_action
+        _finish_action(session, action, None, "success", [{"stdout": "private-output", "exit_code": 0}])
+        assert action.stdout is None and action.stderr is None and action.output_redacted
         WeeklyReportRepository(session).generate(target_date=datetime(2026, 7, 15).date())
 
         deliveries = list(session.scalars(select(EmailOutboxDelivery).order_by(EmailOutboxDelivery.event_type)))

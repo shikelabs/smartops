@@ -11,10 +11,8 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
-from aiops_common.approvals import InMemoryApprovalTokenStore
-from aiops_common.license import LicenseClaims, sign_license_token
+from aiops_common.license import LicenseClaims
 from center.backend.app import main as center_main
-from center.backend.app.action.playbook_executor import CommandResult
 from center.backend.app.collector.templates import NGINX_BASIC_COLLECT
 from center.backend.app.collector.runner import CommandOutput, FileRawLogStore, _safe_path_segment
 from center.backend.app.db.session import create_sqlite_memory_session_factory, get_session, initialize_database
@@ -40,6 +38,8 @@ from center.backend.app.services.cloud_heartbeat import CloudHeartbeatResult
 from center.backend.app.services.incidents import ApprovalRepository
 from center.backend.app.services.licenses import CloudLicenseActivationError, LicenseStatusRepository
 from center.backend.app.state import state
+from cloud.backend.app.license_signer import sign_license_token
+from license_support import install_signed_license
 
 
 def test_center_asset_and_collection_job_api_write_to_database(tmp_path) -> None:
@@ -247,11 +247,11 @@ def test_center_restores_license_state_from_local_database_after_restart() -> No
             yield session
 
     with session_factory() as session:
-        center_main.LicenseStatusRepository(session).upsert(
+        install_signed_license(
+            session,
             _active_claims(),
             "active",
             datetime.now(timezone.utc),
-            signed_license_token=_active_token(),
         )
 
     app.dependency_overrides[get_session] = override_session
@@ -289,11 +289,11 @@ def test_center_refreshes_heartbeat_state_written_by_scheduler() -> None:
             yield session
 
     with session_factory() as session:
-        center_main.LicenseStatusRepository(session).upsert(
+        install_signed_license(
+            session,
             _active_claims(),
             "active",
             current_heartbeat,
-            signed_license_token=_active_token(),
         )
 
     app.dependency_overrides[get_session] = override_session
@@ -1208,12 +1208,17 @@ def test_im_channel_api_persists_three_channel_types_without_leaking_secrets() -
     try:
         client = TestClient(app)
         created = []
-        for channel_type in ("feishu", "dingtalk", "wecom"):
+        urls = {
+            "feishu": "https://open.feishu.cn/open-apis/bot/v2/hook/demo",
+            "dingtalk": "https://oapi.dingtalk.com/robot/send?access_token=demo",
+            "wecom": "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=demo",
+        }
+        for channel_type in urls:
             response = client.post(
                 "/api/im/channels",
                 json={
                     "channel_type": channel_type,
-                    "webhook_url": f"https://im.example.test/{channel_type}/token",
+                    "webhook_url": urls[channel_type],
                     "signing_secret": "im-signing-secret" if channel_type != "wecom" else None,
                     "enabled": True,
                 },
@@ -1233,8 +1238,8 @@ def test_im_channel_api_persists_three_channel_types_without_leaking_secrets() -
             for body in created:
                 channel = session.get(IMChannel, body["channel_id"])
                 assert channel is not None
-                assert channel.webhook_url_encrypted != f"https://im.example.test/{body['channel_type']}/token"
-                assert "https://im.example.test" not in channel.webhook_url_encrypted
+                assert channel.webhook_url_encrypted != urls[body["channel_type"]]
+                assert "https://" not in channel.webhook_url_encrypted
                 assert "im-signing-secret" not in (channel.signing_secret_encrypted or "")
 
         listed = client.get("/api/im/channels").json()["items"]
@@ -1260,6 +1265,7 @@ def test_im_channel_test_endpoint_delivers_safe_test_message(monkeypatch) -> Non
     ) -> None:
         sent.append({"channel_type": channel_type, "webhook_url": webhook_url, "message": message, "signing_secret": signing_secret})
 
+    monkeypatch.setenv("SMARTOPS_PUBLIC_BASE_URL", "https://center.example.test")
     monkeypatch.setattr(center_main, "send_webhook", fake_send_webhook, raising=False)
     app.dependency_overrides[get_session] = override_session
     _install_active_license(session_factory)
@@ -1270,7 +1276,7 @@ def test_im_channel_test_endpoint_delivers_safe_test_message(monkeypatch) -> Non
             "/api/im/channels",
             json={
                 "channel_type": "feishu",
-                "webhook_url": "https://im.example.test/feishu/token",
+                "webhook_url": "https://open.feishu.cn/open-apis/bot/v2/hook/demo",
                 "signing_secret": "feishu-secret",
             },
         )
@@ -1284,11 +1290,12 @@ def test_im_channel_test_endpoint_delivers_safe_test_message(monkeypatch) -> Non
         assert sent == [
             {
                 "channel_type": "feishu",
-                "webhook_url": "https://im.example.test/feishu/token",
+                "webhook_url": "https://open.feishu.cn/open-apis/bot/v2/hook/demo",
                 "message": {
                     "title": "玄雀 WardFinch 通知接入测试",
-                    "risk_level": "测试",
-                    "approval_url": "本消息用于验证 IM 通道可用性，无需审批。",
+                    "risk_level": "",
+                    "locale": "zh-CN",
+                    "console_url": "https://center.example.test/#incidents",
                 },
                 "signing_secret": "feishu-secret",
             }
@@ -1302,187 +1309,36 @@ def test_im_webhook_delivery_builds_payloads_for_three_customer_channels(monkeyp
     message = {
         "title": "需要审批：nginx_reload",
         "risk_level": "R1",
-        "approval_url": "https://center.example.test/api/public/approvals/token",
+        "console_url": "https://center.example.test/#approvals",
     }
 
-    feishu_url, feishu_payload = build_webhook_delivery("feishu", "https://open.feishu.test/hook", message, "feishu-secret")
-    dingtalk_url, dingtalk_payload = build_webhook_delivery("dingtalk", "https://oapi.dingtalk.test/robot/send?access_token=abc", message, "ding-secret")
-    wecom_url, wecom_payload = build_webhook_delivery("wecom", "https://qyapi.weixin.test/webhook/send?key=abc", message)
+    feishu_url, feishu_payload = build_webhook_delivery("feishu", "https://open.feishu.cn/open-apis/bot/v2/hook/demo", message, "feishu-secret")
+    dingtalk_url, dingtalk_payload = build_webhook_delivery("dingtalk", "https://oapi.dingtalk.com/robot/send?access_token=abc", message, "ding-secret")
+    wecom_url, wecom_payload = build_webhook_delivery("wecom", "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=abc", message)
 
-    assert feishu_url == "https://open.feishu.test/hook"
+    assert feishu_url == "https://open.feishu.cn/open-apis/bot/v2/hook/demo"
     assert feishu_payload["msg_type"] == "text"
     assert feishu_payload["timestamp"] == "1720000000"
     assert feishu_payload["sign"]
     assert "feishu-secret" not in str(feishu_payload)
-    assert dingtalk_url.startswith("https://oapi.dingtalk.test/robot/send?access_token=abc&timestamp=1720000000000&sign=")
+    assert dingtalk_url.startswith("https://oapi.dingtalk.com/robot/send?access_token=abc&timestamp=1720000000000&sign=")
     assert dingtalk_payload["msgtype"] == "text"
     assert "ding-secret" not in dingtalk_url
-    assert wecom_url == "https://qyapi.weixin.test/webhook/send?key=abc"
+    assert wecom_url == "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=abc"
     assert wecom_payload["msgtype"] == "text"
 
 
-def test_im_command_endpoint_lists_analyzes_and_creates_safe_approval(monkeypatch) -> None:
-    engine, session_factory = create_sqlite_memory_session_factory()
-    initialize_database(engine)
-    fake_ai = _RecordingAIProvider()
-
-    def override_session() -> Iterator[Session]:
-        with session_factory() as session:
-            yield session
-
-    app.dependency_overrides[get_session] = override_session
-    app.dependency_overrides[center_main.get_ai_provider] = lambda: fake_ai
-    state.approval_store = InMemoryApprovalTokenStore()
-    _install_active_license(session_factory)
-
-    with session_factory() as session:
-        session.add(
-            Incident(
-                incident_id="inc_im_nginx",
-                title="Nginx 上游超时",
-                severity="high",
-                status="open",
-                asset_ids=["asset_im_nginx"],
-                evidence={"items": []},
-            )
-        )
-        session.commit()
-
-    try:
-        client = TestClient(app)
-        listed = client.post(
-            "/api/im/commands",
-            json={
-                "channel_type": "feishu",
-                "channel_id": "im_000001",
-                "conversation_id": "oc_demo",
-                "sender_id": "user_demo",
-                "text": "@WardFinch 查看异常",
-            },
-        )
-        assert listed.status_code == 200
-        assert listed.json()["intent"] == "list_incidents"
-        assert "Nginx 上游超时" in listed.json()["reply_text"]
-
-        analyzed = client.post(
-            "/api/im/commands",
-            json={
-                "channel_type": "feishu",
-                "channel_id": "im_000001",
-                "conversation_id": "oc_demo",
-                "sender_id": "user_demo",
-                "text": "@玄雀 分析 inc_im_nginx",
-            },
-        )
-        assert analyzed.status_code == 200
-        assert analyzed.json()["intent"] == "analyze_incident"
-        assert "Nginx upstream timeout" in analyzed.json()["reply_text"]
-        assert "推荐 Playbook" in analyzed.json()["reply_text"]
-
-        suggested = client.post(
-            "/api/im/commands",
-            json={
-                "channel_type": "feishu",
-                "channel_id": "im_000001",
-                "conversation_id": "oc_demo",
-                "sender_id": "user_demo",
-                "text": "@SmartOps 执行 nginx_reload inc_im_nginx",
-            },
-        )
-        assert suggested.status_code == 200
-        assert suggested.json()["intent"] == "request_playbook_approval"
-        assert "已创建审批" in suggested.json()["reply_text"]
-        assert "需要人工审批" in suggested.json()["reply_text"]
-
-        approvals = client.get("/api/approvals").json()["items"]
-        assert approvals[0]["incident_id"] == "inc_im_nginx"
-        assert approvals[0]["playbook_id"] == "nginx_reload"
-        assert approvals[0]["channel_id"] == "im_000001"
-        assert approvals[0]["params"]["asset_id"] == "asset_im_nginx"
-
-        with session_factory() as session:
-            audit_events = [row.event_type for row in session.scalars(select(SystemAuditLog).order_by(SystemAuditLog.audit_id))]
-            assert "im_command_received" in audit_events
-            assert "im_command_replied" in audit_events
-    finally:
-        app.dependency_overrides.clear()
+def test_retired_chat_cannot_request_or_decide_an_approval() -> None:
+    client = TestClient(app)
+    for command in ("查看异常", "执行 nginx_reload inc_test", "批准 apr_test", "拒绝 apr_test"):
+        response = client.post("/api/im/commands", json={
+            "channel_type": "wecom", "channel_id": "im_1", "conversation_id": "chat",
+            "sender_id": "admin", "text": command,
+        })
+        assert response.status_code == 404
 
 
-def test_im_command_endpoint_approves_and_rejects_pending_approval() -> None:
-    engine, session_factory = create_sqlite_memory_session_factory()
-    initialize_database(engine)
-
-    def override_session() -> Iterator[Session]:
-        with session_factory() as session:
-            yield session
-
-    app.dependency_overrides[get_session] = override_session
-    app.dependency_overrides[center_main.get_playbook_command_executor] = lambda: _fake_playbook_executor
-    _install_active_license(session_factory)
-
-    with session_factory() as session:
-        from center.backend.app.schemas import ApprovalRequestCreate
-
-        _seed_actionable_analysis(session, "inc_im_nginx", "nginx_config_test")
-        ApprovalRepository(session).create(
-            "apr_im_approve", "inc_im_nginx",
-            ApprovalRequestCreate(playbook_id="nginx_config_test", risk_level="R1",
-                                  channel_id="im_000001", approval_group="运维审批组"),
-        )
-        # History is still viewable and rejectable without a snapshot.
-        session.add(ApprovalRequest(
-            approval_request_id="apr_im_reject", incident_id="inc_im_caddy",
-            playbook_id="caddy_config_test", risk_level="R1", status="pending",
-            channel_id="im_000002", approval_group="运维审批组", params={},
-        ))
-        session.commit()
-
-    try:
-        client = TestClient(app)
-        approved = client.post(
-            "/api/im/commands",
-            json={
-                "channel_type": "dingtalk",
-                "channel_id": "im_000001",
-                "conversation_id": "ding_demo",
-                "sender_id": "user_demo",
-                "text": "批准 apr_im_approve",
-            },
-        )
-        rejected = client.post(
-            "/api/im/commands",
-            json={
-                "channel_type": "wecom",
-                "channel_id": "im_000002",
-                "conversation_id": "wecom_demo",
-                "sender_id": "user_demo",
-                "text": "拒绝 apr_im_reject",
-            },
-        )
-
-        assert approved.status_code == 200
-        assert approved.json()["intent"] == "approve_request"
-        assert "已批准" in approved.json()["reply_text"]
-        assert rejected.status_code == 200
-        assert rejected.json()["intent"] == "reject_request"
-        assert "已拒绝" in rejected.json()["reply_text"]
-
-        with session_factory() as session:
-            assert session.get(ApprovalRequest, "apr_im_approve").status == "approved"
-            assert session.get(ApprovalRequest, "apr_im_reject").status == "rejected"
-            action_run = session.scalar(select(ActionRun).where(ActionRun.approval_request_id == "apr_im_approve"))
-            assert action_run is not None
-            assert action_run.status == "success"
-            assert action_run.exit_code == 0
-            assert "nginx -t" in action_run.stdout
-            assert action_run.verification_result["status"] == "success"
-            audit_payloads = [row.payload for row in session.scalars(select(SystemAuditLog).where(SystemAuditLog.event_type == "im_command_replied"))]
-            assert audit_payloads[-1]["channel_type"] == "wecom"
-    finally:
-        app.dependency_overrides.clear()
-
-
-def test_approval_request_sends_im_notification_with_public_token_link(monkeypatch) -> None:
+def test_approval_request_sends_im_notification_with_console_link(monkeypatch, login_center, active_agent_stage) -> None:
     engine, session_factory = create_sqlite_memory_session_factory()
     initialize_database(engine)
     notifications: list[dict[str, Any]] = []
@@ -1497,22 +1353,25 @@ def test_approval_request_sends_im_notification_with_public_token_link(monkeypat
     monkeypatch.setenv("SMARTOPS_PUBLIC_BASE_URL", "https://center.example.test")
     monkeypatch.setattr(center_main, "deliver_im_notification", fake_deliver_im_notification, raising=False)
     app.dependency_overrides[get_session] = override_session
-    state.approval_store = InMemoryApprovalTokenStore()
     _install_active_license(session_factory)
 
     try:
         client = TestClient(app)
+        login_center(client)
         channel_response = client.post(
             "/api/im/channels",
             json={
                 "channel_type": "dingtalk",
-                "webhook_url": "https://im.example.test/dingtalk/token",
+                "webhook_url": "https://oapi.dingtalk.com/robot/send?access_token=demo",
             },
         )
         assert channel_response.status_code == 201
         channel_id = channel_response.json()["channel_id"]
         with session_factory() as session:
-            _seed_actionable_analysis(session, "inc_notify", "nginx_reload")
+            _seed_actionable_analysis(session, "inc_notify", "nginx_reload", revision=1)
+            session.add(Asset(asset_id="web", hostname="web", ip="192.0.2.9", asset_type="nginx"))
+            session.get(Incident, "inc_notify").asset_ids = ["web"]
+            session.commit()
 
         approval_response = client.post(
             "/api/incidents/inc_notify/approval-requests",
@@ -1521,18 +1380,20 @@ def test_approval_request_sends_im_notification_with_public_token_link(monkeypat
                 "risk_level": "R1",
                 "channel_id": channel_id,
                 "approval_group": "ops-oncall",
+                "params": {"asset_id": "web"},
             },
         )
 
         assert approval_response.status_code == 201
-        token = approval_response.json()["public_approval_token"]
+        assert "public_approval_token" not in approval_response.json()
         assert notifications == [
             {
                 "channel_id": channel_id,
                 "message": {
-                    "title": "需要审批：nginx_reload",
+                    "title": "玄雀 WardFinch 待审批提醒",
                     "risk_level": "R1",
-                    "approval_url": f"https://center.example.test/api/public/approvals/{token}",
+                    "locale": "zh-CN",
+                    "console_url": "https://center.example.test/#approvals",
                 },
             }
         ]
@@ -1540,199 +1401,23 @@ def test_approval_request_sends_im_notification_with_public_token_link(monkeypat
         app.dependency_overrides.clear()
 
 
-def test_public_approval_get_previews_token_without_consuming_it() -> None:
-    engine, session_factory = create_sqlite_memory_session_factory()
+@pytest.mark.parametrize("method", ["get", "post"])
+def test_retired_public_approval_endpoints_never_expose_records_or_execute(method, login_center):
+    engine, factory = create_sqlite_memory_session_factory()
     initialize_database(engine)
 
-    def override_session() -> Iterator[Session]:
-        with session_factory() as session:
+    def override_session():
+        with factory() as session:
             yield session
 
     app.dependency_overrides[get_session] = override_session
-    app.dependency_overrides[center_main.get_playbook_command_executor] = lambda: _fake_playbook_executor
-    state.approval_store = InMemoryApprovalTokenStore()
-    _install_active_license(session_factory)
-
     try:
         client = TestClient(app)
-        with session_factory() as session:
-            _seed_actionable_analysis(session, "inc_public_preview", "nginx_config_test")
-        approval_response = client.post(
-            "/api/incidents/inc_public_preview/approval-requests",
-            json={
-                "playbook_id": "nginx_config_test",
-                "risk_level": "R1",
-                "channel_id": "console",
-                "approval_group": "ops-oncall",
-            },
-        )
-        assert approval_response.status_code == 201
-        approval_id = approval_response.json()["approval_request_id"]
-        token = approval_response.json()["public_approval_token"]
-
-        preview = client.get(f"/api/public/approvals/{token}")
-
-        assert preview.status_code == 200
-        assert preview.json() == {
-            "approval_request_id": approval_id,
-            "playbook_id": "nginx_config_test",
-            "risk_level": "R1",
-            "status": "pending",
-            "approval_group": "ops-oncall",
-            "action": "approve",
-        }
-
-        decided = client.post(f"/api/public/approvals/{token}", json={"action": "approve"})
-        assert decided.status_code == 200
-
-        reused_preview = client.get(f"/api/public/approvals/{token}")
-        assert reused_preview.status_code == 400
-        assert "used" in reused_preview.json()["detail"]
-    finally:
-        app.dependency_overrides.clear()
-
-
-def test_public_approval_executes_playbook_through_asset_ssh_runner() -> None:
-    engine, session_factory = create_sqlite_memory_session_factory()
-    initialize_database(engine)
-    ssh_runner = _RecordingSSHRunner()
-
-    def override_session() -> Iterator[Session]:
-        with session_factory() as session:
-            yield session
-
-    app.dependency_overrides[get_session] = override_session
-    app.dependency_overrides[center_main.get_ssh_runner] = lambda: ssh_runner
-    state.approval_store = InMemoryApprovalTokenStore()
-    _install_active_license(session_factory)
-
-    try:
-        client = TestClient(app)
-        credential_response = client.post(
-            "/api/credentials",
-            json={
-                "name": "playbook ssh",
-                "username": "ops",
-                "auth_type": "password",
-                "secret_ref": "playbook-password-1",
-            },
-        )
-        assert credential_response.status_code == 201
-        credential_id = credential_response.json()["credential_id"]
-
-        asset_response = client.post(
-            "/api/assets",
-            json={
-                "hostname": "playbook-web-01",
-                "ip": "10.0.0.91",
-                "asset_type": "nginx",
-                "os_type": "linux",
-                "credential_id": credential_id,
-            },
-        )
-        assert asset_response.status_code == 201
-        asset_id = asset_response.json()["asset_id"]
-        with session_factory() as session:
-            _seed_actionable_analysis(session, "inc_playbook_ssh", "nginx_reload")
-
-        approval_response = client.post(
-            "/api/incidents/inc_playbook_ssh/approval-requests",
-            json={
-                "playbook_id": "nginx_reload",
-                "risk_level": "R1",
-                "channel_id": "console",
-                "approval_group": "ops-oncall",
-                "params": {"asset_id": asset_id, "service_name": "nginx"},
-            },
-        )
-        assert approval_response.status_code == 201
-        approval_id = approval_response.json()["approval_request_id"]
-        token = approval_response.json()["public_approval_token"]
-
-        decided = client.post(f"/api/public/approvals/{token}", json={"action": "approve"})
-
-        assert decided.status_code == 200
-        with session_factory() as session:
-            action_run = session.scalar(select(ActionRun).where(ActionRun.approval_request_id == approval_id))
-            assert action_run is not None
-            assert action_run.status == "success"
-            assert action_run.exit_code == 0
-            assert "systemctl reload nginx" in action_run.stdout
-        assert {call["host"] for call in ssh_runner.calls} == {"10.0.0.91"}
-        assert {call["username"] for call in ssh_runner.calls} == {"ops"}
-        assert {call["secret"] for call in ssh_runner.calls} == {"playbook-password-1"}
-        assert [call["command"] for call in ssh_runner.calls] == [
-            "command -v nginx",
-            "nginx -t",
-            "systemctl reload nginx",
-            "systemctl is-active nginx",
-        ]
-    finally:
-        app.dependency_overrides.clear()
-
-
-def test_incident_analysis_and_public_approval_flow_write_to_database() -> None:
-    engine, session_factory = create_sqlite_memory_session_factory()
-    initialize_database(engine)
-
-    def override_session() -> Iterator[Session]:
-        with session_factory() as session:
-            yield session
-
-    app.dependency_overrides[get_session] = override_session
-    state.incidents.clear()
-    state.approval_requests.clear()
-    state.action_runs.clear()
-    state.approval_store = InMemoryApprovalTokenStore()
-    _install_active_license(session_factory)
-    app.dependency_overrides[center_main.get_ai_provider] = lambda: _RecordingAIProvider()
-    app.dependency_overrides[center_main.get_playbook_command_executor] = lambda: _fake_playbook_executor
-
-    try:
-        client = TestClient(app)
-        analysis_response = client.post("/api/incidents/inc_db/analyze", json={"data_policy": "controlled_raw"})
-        assert analysis_response.status_code == 200
-        assert analysis_response.json()["summary"] == "Nginx upstream timeout likely caused recent 5xx responses."
-
-        approval_response = client.post(
-            "/api/incidents/inc_db/approval-requests",
-            json={
-                "playbook_id": "nginx_reload",
-                "risk_level": "R1",
-                "channel_id": "feishu_ops",
-                "approval_group": "ops-oncall",
-                "params": {"target": "web-gateway-db"},
-            },
-        )
-        assert approval_response.status_code == 201
-        approval_id = approval_response.json()["approval_request_id"]
-        token = approval_response.json()["public_approval_token"]
-
-        decided = client.post(
-            f"/api/public/approvals/{token}",
-            json={"action": "approve"},
-            headers={"user-agent": "FeishuBot"},
-        )
-        assert decided.status_code == 200
-
-        with session_factory() as session:
-            assert session.scalar(select(Incident.status).where(Incident.incident_id == "inc_db")) == "open"
-            assert session.scalar(select(AIAnalysisRecord.data_policy).where(AIAnalysisRecord.incident_id == "inc_db")) == "controlled_raw"
-            assert session.scalar(select(ApprovalRequest.status).where(ApprovalRequest.approval_request_id == approval_id)) == "approved"
-            assert session.scalar(select(ActionRun.status).where(ActionRun.approval_request_id == approval_id)) == "success"
-            assert session.scalar(select(ActionRun.exit_code).where(ActionRun.approval_request_id == approval_id)) == 0
-            stdout = session.scalar(select(ActionRun.stdout).where(ActionRun.approval_request_id == approval_id))
-            assert "nginx -t" in stdout
-            assert "systemctl reload nginx" in stdout
-            public_audit = session.scalar(
-                select(SystemAuditLog.payload).where(SystemAuditLog.event_type == "public_approval_decided")
-            )
-            assert public_audit["channel_id"] == "feishu_ops"
-            assert public_audit["approval_group"] == "ops-oncall"
-            assert public_audit["user_agent"] == "FeishuBot"
-
-        assert client.get("/api/approvals").json()["items"][0]["approval_request_id"] == approval_id
-        assert client.get("/api/action-runs").json()["items"][0]["status"] == "success"
+        login_center(client)
+        response = client.request(method, "/api/public/approvals/retired", json={"action": "approve"})
+        assert response.status_code in (404, 410)
+        with factory() as session:
+            assert session.scalar(select(ActionRun)) is None
     finally:
         app.dependency_overrides.clear()
 
@@ -1812,7 +1497,7 @@ def test_incident_analysis_uses_provider_context_and_persists_outbound_audit() -
         app.dependency_overrides.clear()
 
 
-def test_event_center_exposes_ai_result_and_only_allows_actionable_approval() -> None:
+def test_event_center_exposes_ai_result_and_only_allows_actionable_approval(monkeypatch, login_center, active_agent_stage) -> None:
     engine, session_factory = create_sqlite_memory_session_factory()
     initialize_database(engine)
 
@@ -1826,6 +1511,12 @@ def test_event_center_exposes_ai_result_and_only_allows_actionable_approval() ->
 
     try:
         client = TestClient(app)
+        login_center(client)
+        with session_factory() as session:
+            session.add(Asset(asset_id="web", hostname="web", ip="192.0.2.9", asset_type="nginx"))
+            session.add(Incident(incident_id="inc_actionable", title="nginx", severity="high", status="open", asset_ids=["web"]))
+            session.commit()
+        monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_MODE", "off")
         analysis_response = client.post("/api/incidents/inc_no_action/analyze", json={"data_policy": "controlled_raw"})
         assert analysis_response.status_code == 200
         assert analysis_response.json()["approval_required"] is False
@@ -1835,6 +1526,7 @@ def test_event_center_exposes_ai_result_and_only_allows_actionable_approval() ->
         assert incident["latest_analysis"]["summary"] == "未发现需要执行处理的异常。"
         assert incident["latest_analysis"]["approval_required"] is False
 
+        monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_MODE", "active")
         rejected = client.post(
             "/api/incidents/inc_no_action/approval-requests",
             json={
@@ -1842,16 +1534,19 @@ def test_event_center_exposes_ai_result_and_only_allows_actionable_approval() ->
                 "risk_level": "R1",
                 "channel_id": "console",
                 "approval_group": "运维审批组",
+                "params": {"asset_id": "web"},
             },
         )
         assert rejected.status_code == 409
         assert "无需审批" in rejected.json()["detail"]
 
         app.dependency_overrides[center_main.get_ai_provider] = lambda: _RecordingAIProvider()
+        monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_MODE", "off")
         actionable = client.post("/api/incidents/inc_actionable/analyze", json={"data_policy": "controlled_raw"})
         assert actionable.status_code == 200
         assert actionable.json()["approval_required"] is True
 
+        monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_MODE", "active")
         wrong_playbook = client.post(
             "/api/incidents/inc_actionable/approval-requests",
             json={
@@ -1859,6 +1554,7 @@ def test_event_center_exposes_ai_result_and_only_allows_actionable_approval() ->
                 "risk_level": "R1",
                 "channel_id": "console",
                 "approval_group": "运维审批组",
+                "params": {"asset_id": "web"},
             },
         )
         assert wrong_playbook.status_code == 409
@@ -1871,6 +1567,7 @@ def test_event_center_exposes_ai_result_and_only_allows_actionable_approval() ->
                 "risk_level": "R1",
                 "channel_id": "console",
                 "approval_group": "运维审批组",
+                "params": {"asset_id": "web"},
             },
         )
         assert approval.status_code == 201
@@ -1878,7 +1575,7 @@ def test_event_center_exposes_ai_result_and_only_allows_actionable_approval() ->
         app.dependency_overrides.clear()
 
 
-def test_stale_or_intermediate_diagnosis_cannot_be_approved() -> None:
+def test_stale_or_intermediate_diagnosis_cannot_be_approved(login_center, active_agent_stage) -> None:
     engine, session_factory = create_sqlite_memory_session_factory()
     initialize_database(engine)
 
@@ -1890,13 +1587,14 @@ def test_stale_or_intermediate_diagnosis_cannot_be_approved() -> None:
     _install_active_license(session_factory)
     try:
         with session_factory() as session:
+            session.add(Asset(asset_id="web", hostname="web", ip="192.0.2.9", asset_type="nginx"))
             session.add(
                 Incident(
                     incident_id="inc_prov",
                     title="Nginx 故障",
                     severity="high",
                     status="open",
-                    asset_ids=[],
+                    asset_ids=["web"],
                     evidence={"items": []},
                     evidence_revision=2,
                 )
@@ -1929,11 +1627,13 @@ def test_stale_or_intermediate_diagnosis_cannot_be_approved() -> None:
             )
             session.commit()
         client = TestClient(app)
+        login_center(client)
         payload = {
             "playbook_id": "nginx_reload",
             "risk_level": "R1",
             "channel_id": "console",
             "approval_group": "运维审批组",
+            "params": {"asset_id": "web"},
         }
         intermediate = client.post("/api/incidents/inc_prov/approval-requests", json=payload)
         assert intermediate.status_code == 409
@@ -1983,7 +1683,8 @@ def test_analyze_in_diagnosis_mode_keeps_latest_analysis_contract(monkeypatch) -
     try:
         with session_factory() as session:
             now = datetime.now(timezone.utc)
-            LicenseStatusRepository(session).upsert(
+            install_signed_license(
+                session,
                 LicenseClaims(
                     license_id="lic_queued",
                     customer_id="cust_test",
@@ -1998,7 +1699,6 @@ def test_analyze_in_diagnosis_mode_keeps_latest_analysis_contract(monkeypatch) -
                 ),
                 "active",
                 now,
-                signed_license_token="queued-installation-token",
             )
             session.add(
                 Incident(
@@ -2054,7 +1754,8 @@ def test_analyze_wake_carries_operator_data_policy(monkeypatch) -> None:
     try:
         with session_factory() as session:
             now = datetime.now(timezone.utc)
-            LicenseStatusRepository(session).upsert(
+            install_signed_license(
+                session,
                 LicenseClaims(
                     license_id="lic_policy",
                     customer_id="cust_test",
@@ -2069,7 +1770,6 @@ def test_analyze_wake_carries_operator_data_policy(monkeypatch) -> None:
                 ),
                 "active",
                 now,
-                signed_license_token="policy-installation-token",
             )
             session.add(
                 Incident(
@@ -2095,7 +1795,7 @@ def test_analyze_wake_carries_operator_data_policy(monkeypatch) -> None:
         app.dependency_overrides.clear()
 
 
-def test_set_status_if_pending_is_compare_and_set() -> None:
+def test_cancel_if_pending_is_compare_and_set() -> None:
     engine, session_factory = create_sqlite_memory_session_factory()
     initialize_database(engine)
     with session_factory() as session:
@@ -2123,70 +1823,17 @@ def test_set_status_if_pending_is_compare_and_set() -> None:
         )
         session.commit()
         repository = ApprovalRepository(session)
-        approval, applied = repository.set_status_if_pending("apr_cas", "approved")
+        approval, applied = repository.cancel_if_pending("apr_cas")
         assert applied is True
-        assert approval is not None and approval.status == "approved"
-        approval_again, applied_again = repository.set_status_if_pending("apr_cas", "rejected")
+        assert approval is not None and approval.status == "cancelled"
+        approval_again, applied_again = repository.cancel_if_pending("apr_cas")
         assert applied_again is False
-        assert approval_again is not None and approval_again.status == "approved"
+        assert approval_again is not None and approval_again.status == "cancelled"
         assert session.scalar(select(ActionRun).where(ActionRun.approval_request_id == "apr_cas")) is None
 
 
-def test_console_approval_executes_playbook_and_writes_action_run() -> None:
-    engine, session_factory = create_sqlite_memory_session_factory()
-    initialize_database(engine)
-
-    def override_session() -> Iterator[Session]:
-        with session_factory() as session:
-            yield session
-
-    app.dependency_overrides[get_session] = override_session
-    app.dependency_overrides[center_main.get_playbook_command_executor] = lambda: _fake_playbook_executor
-    state.approval_store = InMemoryApprovalTokenStore()
-    _install_active_license(session_factory)
-
-    try:
-        client = TestClient(app)
-        with session_factory() as session:
-            _seed_actionable_analysis(session, "inc_console", "nginx_reload")
-        approval_response = client.post(
-            "/api/incidents/inc_console/approval-requests",
-            json={
-                "playbook_id": "nginx_reload",
-                "risk_level": "R1",
-                "channel_id": "console",
-                "approval_group": "ops-admin",
-            },
-        )
-        assert approval_response.status_code == 201
-        approval_id = approval_response.json()["approval_request_id"]
-
-        approved = client.post(f"/api/approvals/{approval_id}/approve")
-        assert approved.status_code == 200
-        assert approved.json()["status"] == "approved"
-
-        with session_factory() as session:
-            action_run = session.scalar(select(ActionRun).where(ActionRun.approval_request_id == approval_id))
-            assert action_run is not None
-            assert action_run.status == "success"
-            assert action_run.exit_code == 0
-            assert "systemctl reload nginx" in action_run.stdout
-
-        listed_run = client.get("/api/action-runs").json()["items"][0]
-        assert listed_run["verification_result"]["status"] == "success"
-        assert listed_run["verification_result"]["summary"] == "4 项检查通过"
-        assert [check["name"] for check in listed_run["verification_result"]["checks"]] == [
-            "命令可用性",
-            "配置检测",
-            "服务重载",
-            "服务状态",
-        ]
-    finally:
-        app.dependency_overrides.clear()
-
-
-def test_p0_operational_closed_loop_surfaces_recent_chain_on_dashboard(tmp_path, monkeypatch) -> None:
-    # Exercise the deployed default all the way through synchronous analysis and approval.
+def test_p0_operational_closed_loop_surfaces_recent_chain_on_dashboard(tmp_path, monkeypatch, active_agent_stage, login_center) -> None:
+    # Start with manual analysis, then enable the isolated change pilot for independent approval.
     monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_MODE", "off")
     engine, session_factory = create_sqlite_memory_session_factory()
     initialize_database(engine)
@@ -2206,7 +1853,6 @@ def test_p0_operational_closed_loop_surfaces_recent_chain_on_dashboard(tmp_path,
         raw_log_root=tmp_path,
         ssh_runner=ssh_runner,
     )._run_collection
-    state.approval_store = InMemoryApprovalTokenStore()
     _install_active_license(session_factory)
 
     try:
@@ -2266,6 +1912,11 @@ def test_p0_operational_closed_loop_surfaces_recent_chain_on_dashboard(tmp_path,
         assert analysis_response.status_code == 200
         assert analysis_response.json()["recommended_playbooks"] == [{"playbook_id": "nginx_reload", "risk_level": "R1"}]
 
+        from center.backend.app.agents import worker
+        from center.backend.app.worker import actions
+
+        monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_MODE", "active")
+        login_center(client, "operator")
         approval_response = client.post(
             f"/api/incidents/{incident_id}/approval-requests",
             json={
@@ -2279,8 +1930,18 @@ def test_p0_operational_closed_loop_surfaces_recent_chain_on_dashboard(tmp_path,
         assert approval_response.status_code == 201
         approval_id = approval_response.json()["approval_request_id"]
 
-        approved = client.post(f"/api/approvals/{approval_id}/approve")
-        assert approved.status_code == 200
+        client.post("/api/auth/logout")
+        login_center(client)
+        queued, writes = [], []
+        monkeypatch.setattr(worker, "enqueue_agent_task", queued.append)
+        monkeypatch.setattr(actions.run_action_task_message, "send", writes.append)
+        approved = client.post(f"/api/approvals/{approval_id}/approve",
+                               headers={"If-Match": approval_response.json()["review_hash"]})
+        assert approved.status_code == 200 and approved.json()["status"] == "queued"
+        with session_factory() as session:
+            worker.run_agent_task_worker(session, queued[0], worker.get_agent_dispatcher(session))
+        assert len(writes) == 1
+        actions.run_action_task_worker(writes[0], session_factory=session_factory, ssh_runner=ssh_runner)
 
         action_runs = client.get("/api/action-runs").json()["items"]
         action_run = next(item for item in action_runs if item["approval_request_id"] == approval_id)
@@ -2288,7 +1949,8 @@ def test_p0_operational_closed_loop_surfaces_recent_chain_on_dashboard(tmp_path,
         assert action_run["verification_result"]["status"] == "success"
         assert action_run["verification_result"]["checks"][-1]["name"] == "服务状态"
         assert action_run["verification_result"]["checks"][-1]["status"] == "success"
-        assert "active" in action_run["verification_result"]["checks"][-1]["message"]
+        assert action_run["stdout"] is None and action_run["stderr"] is None
+        assert any("systemctl reload nginx" in call["command"] for call in ssh_runner.calls)
 
         report_response = client.post("/api/reports/weekly/run")
         assert report_response.status_code == 201
@@ -2641,7 +2303,7 @@ def test_collection_run_list_and_detail_api_reads_database_state() -> None:
 
 def _install_active_license(session_factory, claims: LicenseClaims | None = None) -> None:
     with session_factory() as session:
-        LicenseStatusRepository(session).upsert(claims or _active_claims(), "active", datetime.now(timezone.utc))
+        install_signed_license(session, claims or _active_claims(), "active", datetime.now(timezone.utc))
 
 
 def _active_claims() -> LicenseClaims:
@@ -2649,7 +2311,7 @@ def _active_claims() -> LicenseClaims:
     token = _active_token(now)
     from aiops_common.license import verify_license_token
 
-    return verify_license_token(token, secret="dev-cloud-signing-secret", now=now)
+    return verify_license_token(token, now=now)
 
 
 def _active_token(now: datetime | None = None) -> str:
@@ -2667,7 +2329,6 @@ def _active_token(now: datetime | None = None) -> str:
             expires_at=issued_at + timedelta(days=30),
             grace_period_days=7,
         ),
-        secret="dev-cloud-signing-secret",
     )
 
 
@@ -2677,10 +2338,6 @@ def _fake_nginx_executor(asset_id: str, command: str, timeout: int) -> CommandOu
     if "access.log" in command:
         return CommandOutput(stdout='10.0.0.1 - - "GET /api" 502\n', stderr="", exit_code=0)
     return CommandOutput(stdout="active\nnginx: configuration file test is successful\n", stderr="", exit_code=0)
-
-
-def _fake_playbook_executor(command: str, timeout: int) -> CommandResult:
-    return CommandResult(command=command, stdout=f"ok: {command}", stderr="", exit_code=0)
 
 
 class _RecordingAIProvider:
@@ -2721,7 +2378,7 @@ class _NoActionAIProvider:
         return {"provider": "fake_ai", "model": "no_action_fixture"}
 
 
-def _seed_actionable_analysis(session: Session, incident_id: str, playbook_id: str) -> None:
+def _seed_actionable_analysis(session: Session, incident_id: str, playbook_id: str, *, revision: int | None = None) -> None:
     if session.get(Incident, incident_id) is None:
         session.add(
             Incident(
@@ -2737,6 +2394,7 @@ def _seed_actionable_analysis(session: Session, incident_id: str, playbook_id: s
         AIAnalysisRecord(
             analysis_id=f"analysis_{incident_id}",
             incident_id=incident_id,
+            evidence_revision=revision,
             data_policy="controlled_raw",
             request_audit={"provider": "fixture"},
             response_payload={
@@ -2840,6 +2498,8 @@ class _RecordingSSHRunner:
             return CommandOutput(stdout="2026/07/02 upstream timed out while connecting to upstream\n", stderr="", exit_code=0)
         if "access.log" in command:
             return CommandOutput(stdout='10.0.0.1 - - "GET /api" 502\n', stderr="", exit_code=0)
+        if "is-active" in command:
+            return CommandOutput(stdout="active\n", stderr="", exit_code=0)
         return CommandOutput(stdout="active\nnginx: configuration file test is successful\n", stderr="", exit_code=0)
 
 
@@ -2876,7 +2536,7 @@ class _InlineCollectionRunEnqueuer:
 
 @pytest.mark.parametrize("route", ["console", "public"])
 @pytest.mark.parametrize("invalid", ["missing", "changed", "revoked", "disabled", "secret", "scope"])
-def test_approval_decisions_recheck_live_authority_and_never_trust_client_snapshots(route, invalid, monkeypatch):
+def test_approval_decisions_recheck_live_authority_and_never_trust_client_snapshots(route, invalid, monkeypatch, login_center, active_agent_stage):
     engine, factory = create_sqlite_memory_session_factory()
     initialize_database(engine)
 
@@ -2888,14 +2548,15 @@ def test_approval_decisions_recheck_live_authority_and_never_trust_client_snapsh
         pytest.fail("Refused approval must not dispatch an action")
 
     monkeypatch.setitem(app.dependency_overrides, get_session, override_session)
-    monkeypatch.setitem(app.dependency_overrides, center_main.get_playbook_command_executor, lambda: unexpected_command)
-    monkeypatch.setattr(state, "approval_store", InMemoryApprovalTokenStore())
     monkeypatch.setattr(state, "license_claims", _active_claims())
     monkeypatch.setattr(state, "last_heartbeat_at", datetime.now(timezone.utc))
+    monkeypatch.setattr("center.backend.app.agents.worker.enqueue_agent_task", unexpected_command)
     client = TestClient(app)
+    login_center(client, "operator")
     with factory() as session:
-        LicenseStatusRepository(session).upsert(state.license_claims, "active", state.last_heartbeat_at)
-        _seed_actionable_analysis(session, "inc_bound", "nginx_config_test")
+        install_signed_license(session, state.license_claims, "active", state.last_heartbeat_at)
+        _seed_actionable_analysis(session, "inc_bound", "nginx_config_test", revision=1)
+        session.add(Asset(asset_id="asset_allowed", hostname="web", ip="192.0.2.9", asset_type="nginx"))
         session.get(Incident, "inc_bound").asset_ids = ["asset_allowed"]
         session.commit()
     params = {"asset_id": "other_asset" if invalid == "scope" else "asset_allowed"}
@@ -2914,7 +2575,9 @@ def test_approval_decisions_recheck_live_authority_and_never_trust_client_snapsh
         return
     assert created.status_code == 201
     approval_id = created.json()["approval_request_id"]
-    token = created.json()["public_approval_token"]
+    assert "public_approval_token" not in created.json()
+    client.post("/api/auth/logout")
+    login_center(client)
     with factory() as session:
         saved = session.get(ApprovalRequest, approval_id)
         assert saved.action_snapshot["incident_id"] == "inc_bound"
@@ -2929,10 +2592,14 @@ def test_approval_decisions_recheck_live_authority_and_never_trust_client_snapsh
         if invalid == "disabled":
             LicenseStatusRepository(session).upsert(_active_claims(), "disabled", datetime.now(timezone.utc))
         session.commit()
-    url = f"/api/public/approvals/{token}" if route == "public" else f"/api/approvals/{approval_id}/approve"
-    refused = client.post(url, json={"action": "approve"})
-    assert refused.status_code == (403 if invalid in {"revoked", "disabled"} else 409)
-    assert client.get(f"/api/public/approvals/{token}").status_code == 200
+    url = "/api/public/approvals/retired" if route == "public" else f"/api/approvals/{approval_id}/approve"
+    refused = client.post(url, json={"action": "approve"}, headers={"If-Match": created.json()["review_hash"]})
+    if route == "public":
+        assert refused.status_code in (404, 410)
+    elif invalid in {"revoked", "disabled"}:
+        assert refused.status_code == 403
+    else:
+        assert refused.status_code in (409, 412)
     with factory() as session:
         assert session.get(ApprovalRequest, approval_id).status == "pending"
         assert not session.scalar(select(ActionRun))
@@ -2953,7 +2620,7 @@ def test_console_and_managed_ai_use_live_installation_not_stale_memory(invalid, 
     client = TestClient(app)
     with factory() as session:
         repository = LicenseStatusRepository(session)
-        installation = repository.upsert(state.license_claims, "active", state.last_heartbeat_at, _active_token())
+        installation = install_signed_license(session, state.license_claims, "active", state.last_heartbeat_at)
         assert client.get("/api/license/status").json()["status"] == "active"
         assert client.get("/api/ai/config").json()["configured"]
         if invalid == "disabled":

@@ -1,77 +1,134 @@
-import { languageOptions, type Locale, translate } from '../i18n';
-import React from 'react';
-import { Alert, Button, Card, Select, Space, Table, Tag, Typography } from 'antd';
-import { Plus } from 'lucide-react';
+import { useState } from 'react';
+import { Button, Card, Checkbox, Form, Input, Modal, Select, Space, Switch, Tag, Typography } from 'antd';
+import { Bell, Plus, Send } from 'lucide-react';
+import { languageOptions, type Locale, translate, useLanguage } from '../i18n';
 
-type Connection = { connection_id: string; platform: 'qq' | 'wechat'; name: string; enabled: boolean; status: string; has_credentials: boolean; last_error?: string | null };
-type Binding = { binding_id: string; username?: string | null; role?: string | null; external_user_id?: string | null; status: string; last_seen_at?: string | null };
-type Channel = { locale?: Locale; channel_id: string; channel_type: string; enabled: boolean; has_signing_secret: boolean };
+const providers = ['dingtalk', 'wecom', 'feishu', 'telegram'] as const;
+type Provider = typeof providers[number];
+
+export type IMChannelRow = {
+  channel_id: string;
+  channel_type: Provider;
+  locale?: Locale;
+  enabled: boolean;
+  has_signing_secret: boolean;
+};
 
 type Props = {
-  connections: Connection[];
-  bindings: Binding[];
-  channels: Channel[];
+  channels: IMChannelRow[];
   loading: boolean;
   working: boolean;
   canManage: boolean;
   request: (url: string, init?: RequestInit) => Promise<unknown>;
-  runAction: (message: string, action: () => Promise<unknown>) => Promise<unknown>;
-  setModal: (key: 'im' | 'directIm' | 'directBinding') => void;
-  setDetail: (detail: { title: string; content: React.ReactNode }) => void;
-  formatTime: (value?: string | null) => string;
+  runAction: (message: string, action: () => Promise<unknown>, refresh?: boolean) => Promise<unknown>;
 };
 
-const postBody = (body: unknown): RequestInit => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+function body(values: unknown, method = 'POST'): RequestInit {
+  return { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(values) };
+}
 
-export function MessageIntegration({ connections, bindings, channels, loading, working, canManage, request, runAction, setModal, setDetail, formatTime }: Props) {
-  const examples = ['查看异常', '分析 inc_xxx', '给出修改建议 inc_xxx', '执行 nginx_config_test inc_xxx', '批准 apr_xxx', '拒绝 apr_xxx'];
-  return <>
-    <div className="page-actions"><Space wrap>
-      <Alert type="info" showIcon message={translate('qqAndWechatUseIndividualChatBindings')} />
-      {canManage ? <Button type="primary" icon={<Plus size={16} />} onClick={() => setModal('directIm')}>{translate('addAQqOrWechatChat')}</Button> : null}
-      {canManage ? <Button onClick={() => setModal('directBinding')}>{translate('generatePairingCode')}</Button> : null}
-      {canManage ? <Button onClick={() => setModal('im')}>{translate('addNotificationChannel')}</Button> : null}
-    </Space></div>
-    <section className="single-panel"><Card title={translate('qqAndWechatChats')} size="small" loading={loading}>
-      <Table rowKey="connection_id" size="small" pagination={false} dataSource={connections} columns={[
-        { title: translate('connectionName'), dataIndex: 'name' },
-        { title: translate('platform'), dataIndex: 'platform', render: (value: string) => value === 'qq' ? 'QQ' : translate('wechatIlinkBeta') },
-        { title: translate('credential'), dataIndex: 'has_credentials', render: (value: boolean) => <Tag color={value ? 'green' : 'default'}>{value ? translate('configured') : translate('setupPending')}</Tag> },
-        { title: translate('status'), dataIndex: 'status', render: (value: string) => <Tag color={value === 'connected' ? 'green' : value === 'error' ? 'red' : 'gold'}>{value === 'awaiting_qr_scan' ? translate('awaitingScan') : value}</Tag> },
-        { title: translate('error'), dataIndex: 'last_error', render: (value: string | null) => value || '-' },
-        { title: translate('actions'), render: (_: unknown, row: Connection) => canManage ? <Space size={6}>
-          {row.platform === 'wechat' ? <Button size="small" loading={working} onClick={() => runAction(translate('wechatQrCodeGenerated'), () => request(`/api/im/direct-connections/${row.connection_id}/wechat/qr`, postBody({}))).then((result) => setDetail({ title: translate('connectWechatByQrCode'), content: <Typography.Paragraph copyable>{translate('scanThisQrCodeInWechat')}{String((result as { qrcode_url?: string; qrcode?: string }).qrcode_url || (result as { qrcode?: string }).qrcode || '')}</Typography.Paragraph> }))}>{translate('startPairing')}</Button> : null}
-          {row.platform === 'wechat' ? <Button size="small" loading={working} onClick={() => runAction(translate('wechatConnectionRefreshed'), () => request(`/api/im/direct-connections/${row.connection_id}/wechat/qr/poll`, postBody({})))}>{translate('checkScan')}</Button> : null}
-          <Button size="small" danger loading={working} onClick={() => runAction(translate('chatConnectionDisabled'), () => request(`/api/im/direct-connections/${row.connection_id}`, { method: 'DELETE' }))}>{translate('delete')}</Button>
-        </Space> : '-'},
-      ]} />
-    </Card></section>
-    <section className="single-panel"><Card title={translate('linkedUsers')} size="small" loading={loading}>
-      <Table rowKey="binding_id" size="small" pagination={false} dataSource={bindings} columns={[
-        { title: translate('user'), dataIndex: 'username' }, { title: translate('role'), dataIndex: 'role', render: (value: string) => value === 'system_admin' ? translate('administrator') : translate('operator') },
-        { title: translate('externalAccount'), dataIndex: 'external_user_id', render: (value: string | null) => value || translate('waitingForPairing') },
-        { title: translate('status'), dataIndex: 'status', render: (value: string) => <Tag color={value === 'active' ? 'green' : 'gold'}>{value === 'active' ? translate('linked') : translate('pending')}</Tag> }, { title: translate('lastMessage'), dataIndex: 'last_seen_at', render: formatTime },
-      ]} />
-    </Card></section>
-    <section className="im-guide-grid"><Card title={translate('availableCommands')} size="small" loading={loading}><Space direction="vertical" size={10} className="full-width"><Typography.Text>{translate('directChatsAcceptOnlyControlledWardfinchCommands')} <Typography.Text code>/api/im/commands</Typography.Text>。</Typography.Text><Alert type="warning" showIcon message={translate('executionCommandsRequireApprovalOperatorsCannotApprove')} /></Space></Card><Card title={translate('commonCommands')} size="small" loading={loading}><div className="command-list">{examples.map((item) => <Tag key={item}>{item}</Tag>)}</div></Card></section>
-    <section className="single-panel"><Card title={translate('notificationChannels')} size="small" loading={loading}><Table rowKey="channel_id" size="small" pagination={false} dataSource={channels} scroll={{ x: 720 }} columns={[
-      { title: translate('channelId'), dataIndex: 'channel_id' }, { title: translate('connectionType'), dataIndex: 'channel_type' }, { title: translate('signingSecret'), dataIndex: 'has_signing_secret', render: (value: boolean) => <Tag color={value ? 'green' : 'default'}>{value ? translate('configured') : translate('notConfigured')}</Tag> }, { title: translate('status'), dataIndex: 'enabled', render: (value: boolean) => <Tag color={value ? 'green' : 'default'}>{value ? translate('enabledLabel') : translate('disabled')}</Tag> },
-      {
-        title: translate('deliveryLanguage'),
-        render: (_: unknown, row: Channel) => (
-          <Select
-            size="small"
-            style={{ width: 120 }}
-            aria-label={translate('eventLanguage', { v0: row.channel_id })}
-            disabled={!canManage || working}
-            value={row.locale ?? 'zh-CN'}
-            options={languageOptions}
-            onChange={(locale: Locale) => runAction(translate('channelLanguageUpdated'), () =>
-              request(`/api/im/channels/${row.channel_id}/locale`, { ...postBody({ locale }), method: 'PUT' }))}
-          />
-        ),
-      },
-      { title: translate('actions'), render: (_: unknown, row: Channel) => canManage ? <Button size="small" loading={working} onClick={() => runAction(translate('testMessageSent'), () => request(`/api/im/channels/${row.channel_id}/test`, postBody({})))}>{translate('sendTest')}</Button> : '-' },
-    ]} /></Card></section>
-  </>;
+function ChannelForm({ working, request, runAction, onClose }: Pick<Props, 'working' | 'request' | 'runAction'> & {
+  onClose: () => void;
+}) {
+  const { language } = useLanguage();
+  const [form] = Form.useForm();
+  const provider: Provider = Form.useWatch('channel_type', form) ?? 'dingtalk';
+  const help = {
+    dingtalk: translate('dingBotHelp'), wecom: translate('wecomBotHelp'),
+    feishu: translate('larkBotHelp'), telegram: translate('telegramBotHelp'),
+  };
+  return (
+    <Modal title={translate('addNotificationChannel')} open confirmLoading={working}
+      onCancel={onClose} onOk={() => form.submit()} okText={translate('save')} cancelText={translate('cancel')}>
+      <Form form={form} layout="vertical" preserve={false} autoComplete="off"
+        initialValues={{ channel_type: 'dingtalk', enabled: true, locale: language }}
+        onValuesChange={(change) => {
+          if ('channel_type' in change) form.resetFields(['webhook_url', 'signing_secret', 'telegram_bot_token', 'telegram_chat_id']);
+        }}
+        onFinish={async (values) => {
+          const saved = await runAction(translate('messagingChannelCreated'), () => request('/api/im/channels', body(values)));
+          if (saved) onClose();
+        }}>
+        <Form.Item name="channel_type" label={translate('connectionType')} extra={help[provider]}>
+          <Select options={providers.map(value => ({ value, label: translate(value) }))} />
+        </Form.Item>
+        {provider === 'telegram' ? <>
+          <Form.Item name="telegram_bot_token" label={translate('telegramBotToken')} rules={[{ required: true }]}>
+            <Input.Password autoComplete="new-password" spellCheck={false} />
+          </Form.Item>
+          <Form.Item name="telegram_chat_id" label={translate('telegramChatId')} rules={[{ required: true }]}>
+            <Input autoComplete="off" spellCheck={false} placeholder={translate('telegramDestination')} />
+          </Form.Item>
+        </> : <>
+          <Form.Item name="webhook_url" label={translate('webhookUrl')}
+            rules={[{ required: true, message: translate('enterAWebhookUrl') }]}>
+            <Input.Password autoComplete="new-password" spellCheck={false} placeholder={translate('pasteTheGroupBotWebhookUrlCenter')} />
+          </Form.Item>
+          {provider !== 'wecom' && (
+            <Form.Item name="signing_secret" label={translate('signingSecret')}>
+              <Input.Password autoComplete="new-password" placeholder={translate('requiredForSignedFeishuOrDingtalkRequests')} />
+            </Form.Item>
+          )}
+        </>}
+        <Form.Item name="locale" label={translate('deliveryLanguage')}><Select options={languageOptions} /></Form.Item>
+        <Form.Item name="enabled" valuePropName="checked"><Checkbox>{translate('enableChannel')}</Checkbox></Form.Item>
+      </Form>
+    </Modal>
+  );
+}
+
+export function MessageIntegration({ channels, loading, working, canManage, request, runAction }: Props) {
+  const [adding, setAdding] = useState(false);
+  return (
+    <section className="single-panel group-reminders">
+      <Card size="small">
+        <header className="reminder-head">
+          <div>
+            <Typography.Title level={5}>{translate('notificationChannels')}</Typography.Title>
+            <Typography.Text type="secondary">{translate('groupReminderIntro')}</Typography.Text>
+          </div>
+          {canManage && <Button type="primary" icon={<Plus size={16} />} onClick={() => setAdding(true)}>
+            {translate('addNotificationChannel')}
+          </Button>}
+        </header>
+        {!channels.length && !loading && (
+          <div className="reminder-empty">
+            <Bell size={24} />
+            <strong>{translate('noGroupNotifications')}</strong>
+            <span>{providers.map(provider => translate(provider)).join(' · ')}</span>
+          </div>
+        )}
+        {channels.map(row => (
+          <div className="reminder-row" key={row.channel_id}>
+            <div>
+              <Space wrap>
+                <strong>{translate(row.channel_type)}</strong>
+                <Tag color={row.enabled ? 'green' : 'default'}>{row.enabled ? translate('enabledLabel') : translate('disabled')}</Tag>
+              </Space>
+              <div className="reminder-id">{row.channel_id}{row.has_signing_secret ? ' · ' + translate('signedNotifications') : ''}</div>
+            </div>
+            <Space wrap>
+              <Select aria-label={translate('eventLanguage', { v0: row.channel_id })} style={{ width: 116 }}
+                disabled={!canManage || working} value={row.locale ?? 'zh-CN'} options={languageOptions}
+                onChange={(locale: Locale) => runAction(translate('channelLanguageUpdated'), () =>
+                  request(`/api/im/channels/${row.channel_id}/locale`, body({ locale }, 'PUT')))} />
+              {canManage && <>
+                <Button icon={<Send size={14} />} disabled={working || !row.enabled}
+                  onClick={() => runAction(translate('testMessageSent'), () =>
+                    request(`/api/im/channels/${row.channel_id}/test`, body({})), false)}>
+                  {translate('sendTest')}
+                </Button>
+                <Switch checked={row.enabled} disabled={working} aria-label={translate('toggleChannel', { v0: row.channel_id })}
+                  onChange={(enabled) => runAction(enabled ? translate('channelResumed') : translate('channelPaused'), () =>
+                    request(`/api/im/channels/${row.channel_id}/enabled`, body({ enabled }, 'PUT')))} />
+              </>}
+            </Space>
+          </div>
+        ))}
+      </Card>
+      {canManage && adding && (
+        <ChannelForm working={working} request={request} runAction={runAction} onClose={() => setAdding(false)} />
+      )}
+    </section>
+  );
 }

@@ -23,6 +23,17 @@ chmod +x "$bundle"
 
 ## 2. Install Center
 
+### Prepare trust before activation
+
+1. On first installation, a separate Cloud creates `license-signing.pem` and `license-public.pem` in `/etc/smartops/issuer/`. Keep the issuer key at `0600` with a separate encrypted provider backup. Verify the public key fingerprint through a trusted channel. Place only the public key at `/etc/smartops/trust/license-public.pem` on Center before automatic activation. A combined checkout install uses `deploy/docker-compose/.wardfinch/` and copies the public key automatically.
+2. Confirm SSH host keys independently. Register each pilot IP and public key in `trust/known_hosts` using OpenSSH format. Use `[192.0.2.17]:2222` for a nonstandard port. Investigate missing or changed identities before reconnecting. Keep verification enabled.
+3. Back up the database, encryption keys and configuration. Upgrade Cloud and distribute its public key. Replace legacy activation codes and shared-key tokens. In a private interactive Cloud backend terminal run `python -m scripts.rotate_activation LICENSE_ID --lang en-US`. An enrolled administrator enters the password and a fresh authenticator code. Deliver the new activation code through a protected channel. It appears once. Keep it out of command lines and support tickets.
+4. Before upgrading Center, clear the old `SMARTOPS_LICENSE_KEY` in the private configuration or replace it with the new code. If blank, a local administrator activates after sign-in. Retain the customer, license and machine fingerprint. Reactivation allocates a new installation ID and requires fresh approvals and grants. Changing the activation code affects future activations. Revoke existing access separately through licensing or issuer trust.
+5. For planned issuer rotation, trust both public keys on both services before changing the issuer. Retire the old public key after all installations renew. Remove a compromised issuer from trust immediately and reissue affected licenses.
+6. Before rollback, disable changes and stop the relevant consumers. Preserve isolation for unknown outcomes. Restore matching service versions, configuration, database and keys. Never replay outstanding actions without field verification.
+
+### New installation
+
 **New installation**　You can generate these commands under **Releases** in Cloud. Replace the example domain with the HTTPS API origin confirmed by your provider. Start with local access and activate after signing in. For an existing deployment go to step 4.
 
 ```sh
@@ -100,6 +111,41 @@ In **Security Center → Network listeners**, choose **Add inspection** next to 
 ### Track a risk
 
 Open an incident and expand **Risk tracking**. An administrator checks the evidence, selects the next state and confirms the reason. After remediation, select **Awaiting verification** and rerun the same inspection. Resolve Nginx and Caddy service or configuration issues only with a successful check. Set an expiry for accepted risks, false positives and temporary exceptions. Recording a review runs no remote commands.
+
+### Group alerts
+
+As an administrator, open **Settings → Group alerts → Add notification channel**. Choose a delivery language for each destination.
+
+| Provider | Configuration |
+|---|---|
+| DingTalk | Paste the custom bot webhook. Enter the signing secret if enabled. Use `WardFinch` for keyword matching. |
+| WeCom | Paste the complete group bot webhook URL. |
+| Lark / Feishu | Select this shared option and paste the custom bot webhook from either platform. Enter the signing secret if enabled. |
+| Telegram | Give the bot posting permission. Enter its token and the numeric chat ID or `@channel_username` separately. WardFinch uses [sendMessage](https://core.telegram.org/bots/api#sendmessage) only. |
+
+Enable the channel, save and choose **Send test**. Verify the destination and language. Enabled channels receive incident reminders. Each approval request can optionally notify one group. Pause a destination using its switch. Configure SMTP separately under **Email**.
+
+Set `SMARTOPS_PUBLIC_BASE_URL` to the HTTPS origin of the console, such as `https://ops.example.org`. With no valid origin, only a text reminder is sent. Sign in to see incidents or pending approvals. Group messages cannot expose raw evidence, accept commands or decide approvals. Keep URLs, signing secrets and bot tokens out of support tickets.
+
+Upgrades stop the old direct messaging service in this Compose project and preserve historical settings. Stop any independently deployed gateway and retire its credentials. Replace custom relay URLs with official provider endpoints.
+
+![Group alerts with sample destinations](../images/wardfinch-notifications-en-US.png)
+
+[View the Telegram form on mobile](../images/wardfinch-notification-form-en-US.png)
+
+### Check pilot readiness
+
+Configure a trusted HTTPS proxy, set `SMARTOPS_SECURE_COOKIES=1`, keep `SMARTOPS_AUTH_DISABLED=0` and enroll every administrator in MFA. After registering the pilot asset, replace `ASSET_ID` and run the read-only check on the installation host.
+
+```sh
+export SMARTOPS_CONFIG_DIR=/etc/smartops
+docker compose --env-file /etc/smartops/center.env -f /opt/smartops/center/current/compose.yaml \
+  exec -T center-backend python -m scripts.check_release_readiness center --asset-id ASSET_ID --lang en-US
+```
+
+Providers run `python -m scripts.check_release_readiness cloud --public-url https://cloud.example.org --lang en-US` inside the Cloud backend. This tool checks only local settings and records. Verify live TLS certificates, sign-in, cookie attributes, issuer key and host identity separately.
+
+Keep `SMARTOPS_REMOTE_WRITES_ENABLED=0` by default. After read-only acceptance, set both `SMARTOPS_AGENT_RUNTIME_MODE` and `SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE` to `active` and `SMARTOPS_REMOTE_WRITES_ENABLED=1` only for an isolated pilot. Apply the settings to all affected services. Append `--writes` to the command above and use separate accounts for one controlled action. Restore read-only operation and rerun the check.
 
 ## 4. Upgrade and recovery
 

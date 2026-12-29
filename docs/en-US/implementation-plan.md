@@ -1,8 +1,8 @@
 # WardFinch Product Strategy and Implementation Plan V2.0
 
-[简体中文](../zh-CN/implementation-plan.md) · English · Development branch `wardfinch` · 2026-12-29
+[简体中文](../zh-CN/implementation-plan.md) · English · Development branch `wardfinch` · 2026-12-30
 
-[Architecture, UI, installation and logo review](design-review.md) · [Offline UI tour](../wardfinch-preview.html#en-US/brief) · [Quick start](quick-start.md) · [Brand preview](../brand/preview.html)
+[Architecture, UI, installation and logo review](design-review.md) · [Architecture and performance review](architecture-review.md) · [Offline UI tour](../wardfinch-preview.html#en-US/brief) · [Quick start](quick-start.md) · [Brand preview](../brand/preview.html)
 
 > An AI-powered operations and security assistant for small and medium-sized businesses and systems integrators.
 
@@ -14,7 +14,7 @@ The brand is **玄雀 WardFinch** in Chinese and **WardFinch** in English. Sugge
 
 We considered a pre-launch rename, a gradual change for installed customers and separate commercial and internal names. Use the third approach and test upgrades from existing installations. SmartOps overlaps with [UST SmartOps](https://www.ust.com/en/smartops), emphasizes operations over security and would cost more to replace later. Sentriq and OpsWarden overlap with related projects. 云雀 and 灵雀 resemble established technology names. 玄雀 evokes insight and WardFinch conveys protection. Verify trademarks, domains and organization handles in target markets before launch. Ownership of the preferred domain `wardfinch.com` is unconfirmed.
 
-Use the left-facing dark finch with an amber eye, swept crest and curved tail. Check 16px icons, contrast, both themes and long English labels. Roll out the brand to the website, README, consoles, notifications, reports, installer and channel materials. Retain the responsibilities of Center, Cloud and Guard. Preserve repository identifiers, `SMARTOPS_*`, databases, services, signatures, licensing protocols and `/etc/smartops`. Upgrades must not require reinstallation or relicensing.
+Use the left-facing dark finch with a raised crest, amber eye, gold throat feathers and curved tail. Check 16px icons, contrast, both themes and long English labels. Roll out the brand to the website, README, consoles, notifications, reports, installer and channel materials. Retain the responsibilities of Center, Cloud and Guard. Preserve repository identifiers, `SMARTOPS_*`, databases, services and `/etc/smartops`. Keep customers and existing entitlements. Cloud replaces legacy activation codes and reissues signed tokens. A new installation ID requires fresh approvals. See [Quick start](quick-start.md) for migration.
 
 ## 2. Product experience and detection scope
 
@@ -24,7 +24,7 @@ The brief answers four questions. Is the business running normally? Are there se
 
 Use Operations Brief, Assets, Scheduled Inspections, Security Center, Incidents & Investigations, Approvals & Execution, Reports and Settings as navigation. Show only delivered features. Notify material changes promptly, then summarize others in daily briefs and weekly operations and security reports. Add Customers for service providers.
 
-The V2.0 starting point is 11 rules. Linux has two (authentication failure and disk usage), Nginx four (5xx, upstream timeouts, service status and configuration), and Caddy five (including TLS). The [architecture](../agent_architecture.md) describes proposed domains. Map software to patch management and log security to log analysis. Governance spans domains and performance analysis remains in scope. Move containers behind the first login investigation.
+The V2.0 starting point is 11 rules. Linux has two (authentication failure and disk usage), Nginx four (5xx, upstream timeouts, service status and configuration), and Caddy five (including TLS). The [architecture](agent-architecture.md) describes proposed domains. Map software to patch management and log security to log analysis. Governance spans domains and performance analysis remains in scope. Move containers behind the first login investigation.
 
 | Domain | Checks and verification | Priority |
 |---|---|---|
@@ -56,7 +56,7 @@ Onboard Linux → parse and deduplicate authentication logs → correlate failur
 
 Omit unsupported claims about source familiarity, order or privilege changes and identify gaps. A shared source does not establish identity. Separate facts, hypotheses, evidence references, confidence, impact, next actions, approvals and verification. Recheck authorization after revocation. Never infer ordering from missing timestamps or close a risk because evidence is missing.
 
-Observation collects, Detection applies versioned rules, Supervisor coordinates durable tasks, Diagnosis interprets with at most two supplementary rounds, Approval waits for a human, Execution Verification rechecks and verifies actions, and Interaction handles bound identities. Reuse the registry and dispatcher. Declare versions, applicable assets, checks, evidence lifetime, frequency, timeout and concurrency limits. Isolate individual failures.
+Observation collects, Detection applies versioned rules, Supervisor coordinates durable tasks, Diagnosis interprets with at most two supplementary rounds, Approval waits for a human, Execution Verification rechecks and verifies actions, and Interaction formats one-way group reminders. Reuse the registry and dispatcher. Declare versions, applicable assets, checks, evidence lifetime, frequency, timeout and concurrency limits. Isolate individual failures.
 
 Cap requested mode at the accepted stage. Preserve existing behavior in `off`. Compare existing redacted evidence without duplicate notifications in `shadow`. Keep `diagnosis` read-only with no approval or execution creation. Only `active` permits approval and execution Agent takeover. Domains remain R0. Reuse default / center-worker, agent-runtime / center-agent-runtime and agent-actions / center-agent-actions. Preserve session, task, step, event, approval, action, lease and idempotency links. Reject commits after lease loss and isolate uncertain remote results without automatic write retries.
 
@@ -84,7 +84,7 @@ Use planned, partial and verified for pending work, partial delivery and accepte
 These changes are under validation on `wardfinch` and have not been released. Existing SmartOps deployment identifiers and data remain intact. Collection and Detection share one incident projection. Workers and approval entry points use the same snapshot validation. The legacy unconditional status update was removed.
 
 - **WF-01 / 02**　Center migration `c14e5f9a827d` separates occurrence, source offset and collection time. Per-line fingerprints deduplicate records and preserve immutable references. The SSH failure, success and administrator group change sequence can continue across successful runs of the same job, using at most two cited precursors from the same asset and open incident. Cross-host counts include only authorized assets from the initial batch. Migration `d31b60a574ef` adds local authentication log checkpoints. The brief and Security Center distinguish freshness from continuity, surfacing missing anchors, duplicates, ordering problems and interrupted batches. Checks bind the host generation, address, port and job assignment. The host read scope stays fixed. Rotation, truncation, high volume and host-side incremental reads still need field validation.
-- **WF-03 / 04**　Console, public links, messages, execution and managed models check the live installation record. Workers honor the deployment ceiling. Old sessions lose execution rights after a downgrade. Only queued actions can be claimed, and redelivery preserves the original result. Administrators can inspect stages, roles and task counts. Cloud checks entitlements and ownership at heartbeat time. Center becomes read-only on explicit denial and discards stale responses. New analyses and approvals bind the customer and installation. Delegated calls recheck the plan, license and task lease. Consumed grants allow only result checks. Unconfirmed remote outcomes keep the asset isolated. Server-side approval snapshots bind the evidence revision, risk, capability, target and parameters. Historical requests without valid snapshots require a new request. AI defaults to strict summaries. Production concurrency, historical policies and retention need validation.
+- **WF-03 / 04**　Public decision links are retired. The console, messaging, execution and managed models check the current installation record. Workers honor the deployment ceiling. Old sessions lose execution rights after a downgrade. Only queued actions can be claimed, and redelivery preserves the original result. Administrators can inspect stages, roles and task counts. Cloud checks entitlements and ownership at heartbeat time. Center becomes read-only on explicit denial and discards stale responses. New analyses and approvals bind the customer and installation. Delegated calls recheck the plan, license and task lease. Consumed grants allow only result checks. Unconfirmed remote outcomes keep the asset isolated. Server-side approval snapshots bind the evidence revision, risk, capability, target and parameters. Historical requests without valid snapshots require a new request. AI defaults to strict summaries. Production concurrency, historical policies and retention need validation.
 - **WF-05 / 07**　Both consoles offer account-specific Chinese and English preferences and a shared SVG. Center has eight destinations and guided onboarding. The brief separates operations and identity risks. Security Center shows per-host evidence freshness, gaps, next steps and investigations. Weekly reports reuse one set of facts. The brief opens the matching incident revision. Sign-in investigations can export a bilingual report after checking its citations again. Migration `a4c9f71d258b` preserves language for IM channels, deliveries and email events. Old records default to Chinese. Migration `a15d79ef238c` records Cloud support for localized diagnoses. New diagnoses use `SMARTOPS_DIAGNOSIS_LOCALE` only after heartbeat negotiation. Older installations retain their original protocol. Wider coverage, real model language quality and mixed-version drills remain open.
 - **WF-06**　Center migration `e3d8c51b9f62` adds opt-in Linux file checks and versioned per-asset baselines. Existing jobs keep their scope. An administrator reviews the initial observation. The brief flags changes, pending decisions and evidence gaps. Restoring the previous reference appends a version. Vendor and organization baselines and bulk review remain open.
 - **WF-07**　The opt-in `linux_tcp_listeners` template returns three TCP listener counts. Security Center compares adjacent runs of one job within 24 hours. The brief flags changes and evidence gaps. Autonomous follow-ups cannot select it. Validate Linux distribution compatibility, firewall drift and unusual connections in later work.
@@ -93,6 +93,50 @@ These changes are under validation on `wardfinch` and have not been released. Ex
 - **WF-11**　Console and messaging requests share a diagnosis task per evidence revision. Replays validate the data policy, prompt version and safe context before returning a stored result. The compatibility path uses a non-final reservation to prevent concurrent duplicate calls. The UI distinguishes waiting, follow-up, failure, lost entitlement and exhausted budgets. Sessions atomically reserve up to 4 calls and investigations permit up to 2 follow-up rounds. Customer and asset cost and concurrency limits and reconnection tests remain open.
 - **WF-12**　Cloud generates the Center install command and can check an independently supplied whole-file SHA-256 before execution. Fresh installs accept `--cloud-url` and `verify --require-signed` rejects unsigned packages. Manual results appear separately in the brief. Checkout and standalone installers provide read-only preflight, bilingual sign-in guidance, writer shutdown and archive readback. Both executables include both guides. Restored synthetic Center and Cloud records on disposable PostgreSQL 16 and verified schema versions and matching keys. Linux upgrades, customer backup and key custody drills and rollback remain outstanding.
 - **WF-12 · Sign-in**　Center `f30ec254d80a` and Cloud `6cb08a2b417e` support optional per-account authenticator codes. Enrollment, rotation and removal require the deployment terminal. A change invalidates sessions by revision. Only one of two concurrent submissions of the same code succeeded on each restored PostgreSQL database. Migrations refuse to remove live bindings. Rollback blocks releases without the authorization compatibility marker. Lost-device recovery, key rotation and field terminal tests remain open.
+
+### Release review and remediation order · baseline `c04b002`
+
+Continue on `wardfinch`. Four failures were reproduced during review. Human approval raised an exception, the approved business task never entered the queue state, lost SSH replies released isolation, and Linux rejected a one-time follow-up. All items remain `partial` pending deployment acceptance. Remote changes default to disabled.
+
+| Review | Tasks | Delivery and acceptance |
+|---|---|---|
+| P0-5 | WF-03 / 12 | Enforce one write policy across Center, Agents and pending work. Group alerts are outbound only. Require effective `active` mode and a separate server switch. Recheck authority and leases before each dispatch. Distinguish confirmed failure, unknown outcome and interrupted verification. Quarantine both uncertain cases until audited manual review. Never retry a write. |
+| P0-1 | WF-03 / 04 | Retire public decisions. Direct recipients to sign in. Require separate active requester and administrator accounts. Review the operation, target, parameters, policy and evidence revision. Only one competing decision may commit. |
+| P0-2 | WF-04 / 12 | Only Cloud signs production licenses. Center holds verification material. Rehearse issuance, rotation, mismatch rejection, revocation, offline expiry and migration. |
+| P0-4 | WF-03 | Allow only registered mutations. Bind asset, credential reference, parameters, commands, privilege, count, expiry and verification rules. Keep generic tools read-only. Scope changes require new approval. |
+| P0-3 | WF-03 / 11 | Share the queue transition for manual and policy grants. Commit the decision, grant, task state and pending delivery together. Recover publication failures. Test the actual entry point through MCP and action processing, including rollback, replay and stage downgrade. |
+| P0-6 | WF-12 | Pre-register SSH host identities. Verify publisher signatures, administrator MFA, HTTPS and secure cookies. Online authorization runs in Python. A running Rust Guard process alone provides no evidence of enforcement. |
+| P1-1 | WF-01 / 02 / 07 / 11 | Bind one-time collection to its session, task, run, assets, checks and time window. Leave scheduling disabled. Carry results and gaps into the next round within that investigation. |
+| P1-2 | WF-03 / 12 | Test competing decisions, duplicate delivery, restart recovery, lease ownership and restore on SQLite and PostgreSQL. Republish only work that has never run. |
+| P1-3 | WF-01 / 02 / 07 / 11 | Compare manual review, rules plus one AI pass and multi-round investigation on identical samples. Measure citation support, elapsed time, false positives, misses and cost. Verify Linux identity, file and listener evidence before evaluating ARTEX-inspired defensive supply-chain checks, outbound changes and impact tracing. |
+
+**Pilot sequence**　Verify read-only operation with independent network and asset restrictions. Then rehearse one registered change in isolation, tracing incident, evidence, both identities, grant, execution, verification and manual review. Evaluate a wider rollout only after every P0 condition passes.
+
+### First remediation and verification pass
+
+- **P0-1, P0-3, P0-4 and P0-5**　An operator requests a change. A different active administrator reviews the original target, parameters, risk, policy and evidence revision. The 30-minute review uses `If-Match`. Reject replays, expired decisions, changed credential bindings, policy changes, excess budgets and stage downgrades. The `off` planner only previews tasks. Plans prefer registered operations. The generic channel accepts restricted reads only.
+- **P0-2 and P0-6**　Cloud holds the Ed25519 issuer key. Center verifies the signature and recorded claims before using a license or sending a heartbeat. Both services check administrator MFA. Six playbooks and three rule files are signed. The repository contains only public keys. This development baseline used a disposable signer. The publisher must replace the pin and sign again with a managed key before release.
+- **P1-1**　Linux follow-ups bind the incident, evidence revision, run, session, asset and checks for up to 15 minutes. Temporary jobs stay unscheduled. The next round receives summaries and gaps. Integrity and listener checks still require explicit assignments.
+- **P1-2**　SQLite and restored PostgreSQL exercises cover concurrent decisions, duplicate delivery and lease release. The decision, grant, business state and pending delivery commit together. Republish only actions that never started. A missing SSH receipt or interrupted postcheck leaves the asset isolated. An administrator must record field evidence to reconcile it. Never retry automatically.
+- **Limits**　The isolated `nginx.reload.v1` workflow used a substitute command receiver. An AsyncSSH loopback test exercised host keys, explicit exit codes, timeouts and disconnects. Verify the proxy, real host enrollment, key custody, upgrade and rollback, broker restart and the P1-3 comparison in the field.
+
+From the checkout, run `python -m scripts.sign_catalog`, `python tests/verify_ssh_receipts.py` and `python tests/verify_postgres_restore.py`. The last two require Center dependencies and local PostgreSQL tools respectively. Follow [Quick start](quick-start.md) to configure trust and complete field checks.
+
+### December 30 architecture review and next steps
+
+The [second review](architecture-review.md) retains one independent reviewer, seven logical agents and three queues. Evidence checks now run in batches with duplicate and conflicting identity tests. Cloud uses independently generated activation codes and requires administrator authentication for local replacement. Center activation requires an administrator or the installer's local container input.
+
+| Order | Task | Acceptance |
+|---|---|---|
+| 1 | Approval and read-only pilot | R0 has no approval prompt. R1 shows the information needed for one decision. Test expiry, changes, duplicate decisions and unknown receipts. Assess a solo exception separately and leave it disabled. |
+| 2 | Collection capacity | The serial baseline covers 10, 50 and 200 simulated hosts. Measure end-to-end p95, queue time, connection count, memory and backlog. Test bounded read-only connection reuse before considering a Go or Rust prototype. |
+| 3 | Component inventory and detection | Generate an image SBOM at build time. Match it to a versioned local advisory database. Test expiry, invalid signatures, withdrawal and offline installation. Add related low-risk observations to the P1-3 comparison. |
+
+### Group alert scope and acceptance
+
+- **Implemented.** Support DingTalk, WeCom, Lark / Feishu and Telegram. Configure email separately. Groups receive incident and approval reminders. Sign in to review evidence, request changes, decide or execute. QQ and personal WeChat, chat commands and the gateway are retired. Retain historical tables and encrypted settings. Check for legacy containers on upgrade.
+- **Acceptance.** Use separate test groups to verify delivery, pausing, retries and both languages. Check denied access, rejected signatures, rate limits, invalid addresses, expired tokens and duplicate delivery. Exclude raw evidence, hostnames, commands and credentials. Live provider acceptance remains pending.
+- **Future evaluation.** Prioritize grouping repeated reminders, recovery notices and visibility into delivery failures. Consider signed outbound webhooks for ticketing, then Slack, Teams or on-call escalation when customers need them. Keep approvals in the console.
 
 ### Design acceptance
 
@@ -113,7 +157,7 @@ Preserve API fields, enums, original logs, commands, addresses, technical identi
 
 ## 6. Release, acceptance and rollback
 
-0. Establish this plan, the brand and bilingual index. Preserve [V1.0](../../aiops_execution_plan_v1.0.md) as history.
+0. Establish this plan, the brand and bilingual index. Preserve `aiops_execution_plan_v1.0.md` as a historical record.
 1. Verify approval refusal, timing, deduplication, data boundaries and localization infrastructure.
 2. Deliver Linux identity, host baselines and login investigations. Replay in shadow before read-only trials.
 3. Add network, logs, correlation, risk register and bilingual consoles. Cover existing Linux, Nginx, Caddy, inspections, messaging and local rules.

@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import json
+
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from aiops_common.secret_envelope import open_secret, seal_secret
 
+from center.backend.app.im.webhook import PROVIDERS
 from center.backend.app.models import IMChannel
 from center.backend.app.schemas import IMChannelCreate
 from center.backend.app.services.audit import record_audit
@@ -15,18 +18,26 @@ class IMChannelRepository:
         self.session = session
 
     def list(self) -> list[IMChannel]:
-        return list(self.session.scalars(select(IMChannel).order_by(IMChannel.channel_id)))
+        return list(self.session.scalars(select(IMChannel).where(IMChannel.channel_type.in_(PROVIDERS)).order_by(IMChannel.channel_id)))
 
     def get(self, channel_id: str) -> IMChannel | None:
-        return self.session.get(IMChannel, channel_id)
+        channel = self.session.get(IMChannel, channel_id)
+        return channel if channel and channel.channel_type in PROVIDERS else None
 
     def create(self, payload: IMChannelCreate) -> IMChannel:
+        if payload.channel_type == "telegram":
+            destination = json.dumps({
+                "bot_token": payload.telegram_bot_token.get_secret_value(),
+                "chat_id": payload.telegram_chat_id.get_secret_value(),
+            })
+        else:
+            destination = payload.webhook_url.get_secret_value()
         channel = IMChannel(
             channel_id=self._next_channel_id(),
             channel_type=payload.channel_type,
             locale=payload.locale,
-            webhook_url_encrypted=seal_webhook_url(payload.webhook_url),
-            signing_secret_encrypted=seal_webhook_url(payload.signing_secret) if payload.signing_secret else None,
+            webhook_url_encrypted=seal_webhook_url(destination),
+            signing_secret_encrypted=seal_webhook_url(payload.signing_secret.get_secret_value()) if payload.signing_secret else None,
             enabled=payload.enabled,
         )
         self.session.add(channel)

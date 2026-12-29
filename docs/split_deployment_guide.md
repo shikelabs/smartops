@@ -28,7 +28,7 @@ ops-cs.jswangsu.com:443 -> Caddy -> 公司云前端:3001
   -> /v1/responses -> 云 API:8001（SSE 不缓冲）
 ```
 
-不要向公网直接转发 PostgreSQL、Redis、中心 API `8000` 或云 API `8001`。客户侧 `SMARTOPS_PUBLIC_BASE_URL` 应填写最终可被审批人访问的地址；它只影响审批链接，不影响中心到云端的授权通信。
+不要向公网直接转发 PostgreSQL、Redis、中心 API `8000` 或云 API `8001`。客户侧 `SMARTOPS_PUBLIC_BASE_URL` 应填写审批人能访问的本地控制台地址。提醒链接需要登录后使用。该设置不影响中心到云端的授权通信。
 
 ## 公司侧启动
 

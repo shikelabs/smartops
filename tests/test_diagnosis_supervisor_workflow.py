@@ -15,7 +15,8 @@ from aiops_common.agent_contracts import (
     SuggestedAction,
 )
 from aiops_common.license import LicenseClaims
-from center.backend.app.agents.observation import publish_observation_event
+from center.backend.app.collector.runner import CommandOutput, FileRawLogStore
+from center.backend.app.worker.collection import run_collection_job_worker
 from center.backend.app.agents.repository import AgentRuntimeRepository
 from center.backend.app.agents.supervisor_reconciler import reconcile_supervisor_events
 from center.backend.app.agents.worker import get_agent_dispatcher, run_agent_task_worker
@@ -34,7 +35,7 @@ from center.backend.app.models import (
 )
 from center.backend.app.schemas import CollectionJobCreate
 from center.backend.app.services.collection_jobs import CollectionJobRepository
-from center.backend.app.services.licenses import LicenseStatusRepository
+from license_support import install_signed_license
 
 
 class RoundAwareModel:
@@ -67,11 +68,11 @@ def _seed_license(session: Any) -> None:
         expires_at=now + timedelta(days=30),
         grace_period_days=7,
     )
-    LicenseStatusRepository(session).upsert(
+    install_signed_license(
+        session,
         claims,
         "active",
         now,
-        signed_license_token="e2e-installation-token",
     )
 
 
@@ -147,30 +148,7 @@ def _run_pending_agent(session: Any, dispatcher: Any, agent_type: str) -> None:
         run_agent_task_worker(session, task.task_id, dispatcher)
 
 
-def _complete_collection_run(session: Any, run_id: str) -> None:
-    run = session.get(CollectionRun, run_id)
-    assert run is not None
-    run.status = "success"
-    run.total_assets = 1
-    run.success_assets = 1
-    run.failed_assets = 0
-    run.asset_results = [
-        {
-            "asset_id": "asset_web",
-            "status": "success",
-            "event_count": 1,
-            "command_count": 1,
-            "failed_command_count": 0,
-        }
-    ]
-    run.evidence_refs = ["collection_run:e2e_collection"]
-    run.ended_at = datetime.now(timezone.utc)
-    session.commit()
-    published = publish_observation_event(session, run_id)
-    assert published is True
-
-
-def test_end_to_end_detection_to_awaiting_operator(monkeypatch) -> None:
+def test_end_to_end_detection_to_awaiting_operator(monkeypatch, tmp_path) -> None:
     monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_MODE", "diagnosis")
     monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE", "active")
     engine, session_factory = create_sqlite_memory_session_factory()
@@ -275,7 +253,17 @@ def test_end_to_end_detection_to_awaiting_operator(monkeypatch) -> None:
             select(CollectionRun).where(CollectionRun.agent_task_id == observation_task.task_id)
         )
         assert queued_run is not None
-        _complete_collection_run(session, queued_run.run_id)
+        calls = []
+
+        def read(_asset_id, command, _timeout):
+            calls.append(command)
+            return CommandOutput("sensitive-canary", "", 0)
+
+        monkeypatch.setattr("center.backend.app.agents.worker.enqueue_agent_task", lambda _: None)
+        result = run_collection_job_worker(
+            session, queued_run.run_id, FileRawLogStore(tmp_path), read, notification_publisher=lambda _: None,
+        )
+        assert result["status"] == "success" and calls
         assert session.scalar(
             select(func.count()).select_from(AgentEvent).where(AgentEvent.event_type == "observation.completed")
         ) == 1
@@ -292,6 +280,13 @@ def test_end_to_end_detection_to_awaiting_operator(monkeypatch) -> None:
             select(AIAnalysisRecord).where(AIAnalysisRecord.is_final.is_(True))
         ).all()
         assert len(final_analyses) == 1
+        second_context = model.calls[-1]["context"]["dynamic_evidence"]
+        followup = second_context["prior_observation"]
+        assert followup["run_id"] == queued_run.run_id
+        assert followup["completeness"] == "complete"
+        assert followup["assets"][0]["command_count"] == len(calls)
+        assert followup["assets"][0]["asset_id"] == "asset_web"
+        assert "sensitive-canary" not in str(second_context)
 
         # ---- Supervisor reaches awaiting_operator ----
         _run_pending_agent(session, dispatcher, "supervisor")

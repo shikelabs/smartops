@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from aiops_common.agent_contracts import AgentModelResponse
 from aiops_common.diagnosis_instructions import DIAGNOSIS_LOCALE_CAPABILITY
-from aiops_common.license import LicenseClaims, LicenseTokenError, sign_license_token, verify_license_token
+from aiops_common.license import LicenseClaims, LicenseTokenError, trusted_license_keys, verify_license_token
 
 from cloud.backend.app.auth.service import (
     CLOUD_SESSION_COOKIE,
@@ -71,7 +71,7 @@ from cloud.backend.app.services.responses_proxy import (
     response_usage,
     responses_url,
 )
-from cloud.backend.app.state import CLOUD_SIGNING_SECRET
+from cloud.backend.app.license_signer import load_issuer, sign_license_token
 
 
 @asynccontextmanager
@@ -360,6 +360,12 @@ def activate_installation(payload: InstallationActivate, session: Session = Depe
     if payload.asset_count > int(license_record.max_assets):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="asset count exceeds license limit")
 
+    try:
+        issuer = load_issuer()
+        if issuer.public_key() not in trusted_license_keys():
+            raise LicenseTokenError("license issuer mismatch")
+    except LicenseTokenError:
+        raise HTTPException(status_code=503, detail="许可签发服务未配置或密钥不匹配。") from None
     installation = InstallationRepository(session).activate(license_record, payload)
     claims = LicenseClaims(
         license_id=license_record.license_id,
@@ -373,7 +379,7 @@ def activate_installation(payload: InstallationActivate, session: Session = Depe
         expires_at=_as_utc(license_record.expires_at),
         grace_period_days=int(license_record.grace_period_days),
     )
-    token = sign_license_token(claims, secret=CLOUD_SIGNING_SECRET)
+    token = sign_license_token(claims, signing_key=issuer)
     return {**installation_to_dict(installation), "signed_license_token": token, "max_assets": claims.max_assets}
 
 
@@ -696,6 +702,6 @@ def _claims_from_authorization(authorization: str | None) -> LicenseClaims:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="managed AI authorization missing")
     token = authorization.removeprefix(prefix).strip()
     try:
-        return verify_license_token(token, secret=CLOUD_SIGNING_SECRET)
+        return verify_license_token(token)
     except LicenseTokenError as exc:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="managed AI authorization invalid") from exc

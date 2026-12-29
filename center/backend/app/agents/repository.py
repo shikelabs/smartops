@@ -64,6 +64,7 @@ class AgentRuntimeRepository:
         evidence_revision: int | None = None,
         runtime_mode: str,
         actor_user_id: int | None = None,
+        commit: bool = True,
     ) -> AgentSession:
         del actor_user_id  # Identity is audit-owned in the next API phase, never embedded in prompt state.
         if runtime_mode not in RUNTIME_MODES:
@@ -80,6 +81,9 @@ class AgentRuntimeRepository:
             status="created",
         )
         self.session.add(record)
+        if not commit:
+            self.session.flush()
+            return record
         self.session.commit()
         self.session.refresh(record)
         return record
@@ -125,6 +129,8 @@ class AgentRuntimeRepository:
         idempotency_key: str,
         priority: int = 100,
         max_attempts: int = 3,
+        *,
+        commit: bool = True,
     ) -> AgentTask:
         existing = self.session.scalar(select(AgentTask).where(AgentTask.idempotency_key == idempotency_key))
         if existing is not None:
@@ -142,6 +148,9 @@ class AgentRuntimeRepository:
             next_attempt_at=self._now(),
         )
         self.session.add(record)
+        if not commit:
+            self.session.flush()
+            return record
         try:
             self.session.commit()
         except IntegrityError:
@@ -502,6 +511,7 @@ class AgentRuntimeRepository:
         output_summary: dict[str, Any],
         error_category: str | None = None,
         finalize_session: bool = False,
+        commit: bool = True,
     ) -> bool:
         now = self._now()
         target_status = "succeeded" if succeeded else "failed"
@@ -520,6 +530,8 @@ class AgentRuntimeRepository:
             .returning(AgentTask.task_id)
         )
         if result.scalar_one_or_none() is None:
+            if not commit:
+                return False
             existing = self.session.get(AgentTask, task_id)
             self.session.rollback()
             return existing is not None and existing.status == target_status
@@ -550,8 +562,11 @@ class AgentRuntimeRepository:
                 runtime_session,
                 now=now,
             )
-        self.session.commit()
-        self.session.expire_all()
+        if commit:
+            self.session.commit()
+            self.session.expire_all()
+        else:
+            self.session.flush()
         return True
 
     def fail_task(

@@ -20,7 +20,7 @@ Before changing Agent Runtime architecture, review `docs/research/dsh/decision-m
 | `diagnosis` | Produce structured AI analysis | Registered when persisted license grants `ai_analysis` in `diagnosis`/`active` mode; read-only R0, validated locally and at the Cloud |
 | `approval` | Apply risk policy and wait for human decision | Registered; takeover only in `active` |
 | `execution_verification` | Revalidate approval and dispatch verified actions | Registered; takeover only in `active` |
-| `interaction` | Normalize direct-message commands and replies | Runtime handler registered (license-gated) for the bound IM path; legacy synchronous commands remain in `off`/`shadow` |
+| `interaction` | Render one-way group reminders | No model or inbound commands. Retire historical chat tasks without side effects. |
 
 Agent availability is defined by dispatcher registration, not by the presence of a source file or schema.
 
@@ -33,11 +33,12 @@ revision is eligible for manual approval. The Scheduler reconciles unconsumed
 `detection`/`diagnosis`/`observation` events into idempotent Supervisor tasks
 before dispatch.
 
-Interaction routes bound channel messages into a per-conversation AgentSession
-via `AgentConversationLink`. A deterministic command gate runs before any model
-call; identity and approval decisions come only from `local_user_id`. Approval
-decisions use a `pending` compare-and-set; replies go through the outbox with a
-`(agent_event, connection, external_user)` send idempotency key.
+Interaction formats fixed incident, approval and test reminders for DingTalk, WeCom, Lark / Feishu
+and Telegram. Keep the provider endpoints constrained and encrypted. Use the existing notification
+outbox for incident deliveries. Group messages include no raw evidence, credentials, action
+parameters or approval tokens. The authenticated console owns all decisions. Old chat tasks
+finish without replies, analysis, approval or execution. Preserve historical bindings on upgrade
+and stop the retired gateway within the Compose project.
 
 ## Durable Identity
 
@@ -57,7 +58,7 @@ Approval reuse requires matching incident, Playbook, risk, evidence revision, an
 
 | Queue | Producer | Consumer | Retry policy |
 |---|---|---|---|
-| `default` | collection API/scheduler | `center-worker` | collection policy |
+| `default` | collection API, scheduler and incident outbox | `center-worker` | collection policy and bounded notification retries |
 | `agent-runtime` | scheduler/runtime enqueue | `center-agent-runtime` | task lease recovery |
 | `agent-actions` | execution Agent | `center-agent-actions` | no automatic write retry |
 
@@ -67,7 +68,12 @@ Adding a queue requires both Compose variants, release manifest, health check, i
 
 Before action dispatch, require persisted active license capability, approved immutable snapshot, current lease token, bounded timeout, and auditable safe summaries. Transport loss after command send is `uncertain`, never an automatic retry. Keep uncertain asset leases isolated until reconciled.
 
-Operator-created execution tasks use a strict three-phase boundary: requirement analysis creates an immutable Codex Agent plan; risk assessment applies the deterministic R0-R3 floor and any required human approval; only phase three receives the SmartOps MCP execution tool set. The general remote Shell tool never receives asset credentials, is bound to one ExecutionGrant and asset scope, and enforces a read-only command gate for R0. R1/R2 require their corresponding approval and R3 is never granted.
+Operator-created tasks progress from an immutable plan to risk assessment and then controlled execution. The off-mode planner only previews the request. Prefer registered operations and freeze rendered commands, parameters, privilege, asset and credential references, policy, budget, review and expiry. Revalidate these before dispatch. The general remote shell is restricted to R0 observation. R1 and R2 require independent review. R3 and R4 never receive a grant.
+
+- Require effective `active` mode and `SMARTOPS_REMOTE_WRITES_ENABLED=1` for changes. Default to disabled. IM, mail and historical public links cannot authorize a decision. Use a signed-in, enabled administrator distinct from the enabled requester and the exact `If-Match` value from a review under 30 minutes old.
+- Claim each decision once. Commit the decision, grant, business status, audit and queued task together before publishing. Recover only unstarted work. Do not replay a running or uncertain action. Reconcile an uncertain action, with or without a plan, using an administrator, a safe note and the matching asset lease. Distinguish lost command receipts from interrupted postchecks.
+- Verify the encrypted signed installation record against the current public key set on each authorization and heartbeat. Only Cloud has the license signing key. Keep the independent catalog publisher key offline. Check published playbooks in Center. Use registered SSH host keys on discovery, collection and execution. Run `python -m scripts.sign_catalog` to verify the catalogs.
+- Bind one-time follow-up observations to a server-defined Linux check set, the incident and evidence revision, session, task, lease, run, target, permission and 15-minute deadline. Keep the temporary job unscheduled. Only the same investigation receives safe summaries and gaps. Explicit integrity and TCP assignments remain separate.
 
 The R0 remote command gate is asset-platform aware. POSIX targets use the fixed observation-command allowlist; RouterOS targets accept only bounded `print` queries on approved read-only menus such as container status, logs, system clock, and system resources. RouterOS mutation verbs, script expressions, streaming log modes, sensitive output, and file output remain rejected before an ActionRun is created.
 
@@ -85,6 +91,9 @@ The phase-three HTTP MCP adapter exposes only grant-scoped tools. Initialization
 - Usage and cache records contain metadata and safe hashes, never prompts with credentials.
 
 ## Data And Secret Rules
+
+- Center license activation requires a signed-in administrator or a trusted local installer reading standard input in the backend container. Cloud codes are random. Replace retired codes from a private Cloud terminal using an active administrator and fresh MFA. Only future activations change. Recheck signed tokens and current installation scope independently.
+- Preserve the initial timestamp and raw location of every log citation. Batch identity reads, reject conflicts and verify replay on SQLite and PostgreSQL with `tests/test_collection_batches.py`.
 
 - PostgreSQL is production; SQLite tests remain supported.
 - Center and Cloud each have one linear Alembic head.

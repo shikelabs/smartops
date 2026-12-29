@@ -3,9 +3,10 @@ from datetime import datetime, timedelta
 import pytest
 from sqlalchemy import func, select
 
+from aiops_common.license import LicenseClaims
+from license_support import install_signed_license
 from center.backend.app.analyzer.provider import AIProviderError
 from center.backend.app.models import AIAnalysisRecord, AgentTask, Incident, LicenseStatus
-from center.backend.app.services.im_commands import _reply_analyze_incident
 from center.backend.app.services.incidents import IncidentRepository
 
 
@@ -38,7 +39,6 @@ def test_same_analysis_reuses_only_the_latest_matching_result(session):
     repository = IncidentRepository(session)
     first = repository.create_analysis("inc_one", "strict", model)
     assert repository.create_analysis("inc_one", "strict", model) == first
-    assert _reply_analyze_incident(session, "分析 inc_one", model)["data"]["summary"] == first["summary"]
     assert model.calls == 1
     record = session.scalar(select(AIAnalysisRecord))
     assert len(record.request_audit["context_hash"]) == 64
@@ -136,16 +136,16 @@ def test_expired_request_cannot_replace_its_successor(session, wardfinch_session
     assert session.scalar(select(AIAnalysisRecord)).response_payload["summary"] == "Review 1"
 
 
-def test_im_and_console_share_durable_diagnosis_session(session, monkeypatch):
+def test_repeated_console_requests_share_durable_diagnosis_session(session, monkeypatch):
     from center.backend.app.main import analyze_incident
     from center.backend.app.schemas import AIAnalyzeRequest
 
     monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_MODE", "diagnosis")
     model = Model()
-    via_im = _reply_analyze_incident(session, "分析 inc_one", model)
+    first = analyze_incident("inc_one", AIAnalyzeRequest(data_policy="strict"), session, model)
     via_console = analyze_incident("inc_one", AIAnalyzeRequest(data_policy="strict"), session, model)
     assert model.calls == 0
-    assert via_im["data"]["diagnosis_task_id"] == via_console["diagnosis_task_id"]
+    assert first["diagnosis_task_id"] == via_console["diagnosis_task_id"]
     assert session.scalar(select(func.count()).select_from(AgentTask)) == 1
 
 
@@ -265,8 +265,8 @@ def test_changed_customer_cannot_approve_a_previous_installation_result(session)
     repository.create_analysis("inc_one", "strict", provider)
     repository.ensure_approval_is_actionable("inc_one", "nginx_config_test")
     license_row = session.scalar(select(LicenseStatus))
-    license_row.token_payload = {**license_row.token_payload, "customer_id": "second_org"}
-    session.commit()
+    replacement = LicenseClaims.from_payload({**license_row.token_payload, "customer_id": "second_org"})
+    install_signed_license(session, replacement, "active", license_row.last_heartbeat_at)
     with pytest.raises(ApprovalEligibilityError):
         repository.ensure_approval_is_actionable("inc_one", "nginx_config_test")
     repository.create_analysis("inc_one", "strict", provider)
@@ -334,7 +334,6 @@ def test_diagnosis_language_is_negotiated_once_for_the_installation(session, mon
 def test_delayed_heartbeat_cannot_overwrite_current_license(session, entry, change):
     from datetime import timezone
     from fastapi import HTTPException
-    from aiops_common.license import LicenseClaims
     from center.backend.app.license.guard_client import GuardClient
     from center.backend.app.main import heartbeat
     from center.backend.app.scheduler.service import run_heartbeat_cycle
@@ -351,8 +350,7 @@ def test_delayed_heartbeat_cannot_overwrite_current_license(session, entry, chan
                 session.commit()
             else:
                 payload = dict(latest.token_payload, customer_id="new_customer", installation_id="new_installation")
-                repository.upsert(LicenseClaims.from_payload(payload), "active", datetime.now(timezone.utc),
-                                  signed_license_token="replacement")
+                install_signed_license(session, LicenseClaims.from_payload(payload), "active", datetime.now(timezone.utc))
             return CloudHeartbeatResult("active", datetime.now(timezone.utc).isoformat(), True)
 
     if entry == "scheduler":

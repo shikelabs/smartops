@@ -81,8 +81,8 @@
   height: auto;
   aspect-ratio: 1;
   background:
-    url('./wardfinch.svg') center / contain no-repeat,
-    radial-gradient(circle closest-side at 36% 39%, #fff3d7c2, #e3e2dc52 91%, transparent 92%);
+    url('./wardfinch-art.png') center / contain no-repeat,
+    radial-gradient(circle closest-side at 40% 37%, #fff3d7c2, #e3e2dc52 91%, transparent 92%);
 }
 .auth-brand strong {
   font: 500 clamp(29px, 3vw, 35px)/1.18 Baskerville, Georgia, "Songti SC", SimSun, serif;

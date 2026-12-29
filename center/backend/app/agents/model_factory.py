@@ -70,7 +70,7 @@ def ai_runtime_registration_enabled(session: Any) -> bool:
 def eligible_agent_types(session: Any) -> tuple[str, ...]:
     """Reflect registration policy without starting a worker or connecting to a model."""
     ai_enabled = ai_runtime_registration_enabled(session)
-    return tuple(role for role in AGENT_TYPES if ai_enabled or role not in {"diagnosis", "interaction"})
+    return tuple(role for role in AGENT_TYPES if ai_enabled or role != "diagnosis")
 
 
 def _build_model_client(
@@ -96,14 +96,6 @@ def _build_model_client(
 
 
 def build_diagnosis_model_client(
-    session_id: str,
-    *,
-    session_factory: Callable[[], Any] = SessionLocal,
-) -> ManagedAgentModelClient | None:
-    return _build_model_client(session_id, session_factory=session_factory)
-
-
-def build_interaction_model_client(
     session_id: str,
     *,
     session_factory: Callable[[], Any] = SessionLocal,
@@ -142,7 +134,6 @@ __all__ = [
     "build_diagnosis_model_client",
     "build_execution_task_planner",
     "build_execution_risk_model_client",
-    "build_interaction_model_client",
     "codex_execution_enabled",
     "configured_agent_model_transport",
 ]

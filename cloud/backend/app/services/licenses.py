@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from datetime import datetime, timedelta, timezone
+import re
+import secrets
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -14,13 +16,17 @@ from cloud.backend.app.schemas import InstallationActivate, InstallationHeartbea
 from cloud.backend.app.schemas import LicenseCreate
 
 
+def new_activation_code() -> str:
+    return "wf2_" + secrets.token_urlsafe(32)
+
+
 class LicenseRepository:
     def __init__(self, session: Session) -> None:
         self.session = session
 
     def create(self, payload: LicenseCreate) -> tuple[License, str]:
         license_id = self._next_license_id()
-        license_key = f"sk_{license_id}"
+        license_key = new_activation_code()
         now = datetime.now(timezone.utc)
         license_record = License(
             license_id=license_id,
@@ -45,6 +51,9 @@ class LicenseRepository:
         return list(self.session.scalars(select(License).order_by(License.issued_at, License.license_id)))
 
     def get_by_key(self, license_key: str) -> License | None:
+        # Retired activation codes must never bootstrap a freshly signed installation.
+        if not re.fullmatch(r"wf2_[A-Za-z0-9_-]{43}", license_key):
+            return None
         return self.session.scalar(select(License).where(License.license_key_hash == sha256_hex(license_key)))
 
     def count(self) -> int:

@@ -18,4 +18,4 @@ rules:
     severity: medium
     source_type: host_status
     match: "inactive"
-signature: dev-release-signature
+signature: ZL_wD1tL7CWwUOFfrxkrccp9DylwfrQ355VwtGYXHuqTH8FTYAolBxDmlgLtq4btOsUmJzSlCEwPaJvvz6TuCQ

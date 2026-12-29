@@ -9,8 +9,9 @@ from center.backend.app.collector.runner import CollectionResult, FileRawLogStor
 from center.backend.app.collector.templates import default_collection_templates
 from center.backend.app.license.guard_client import GuardClient
 from center.backend.app.services.baseline_scope import EXPLICIT_TEMPLATES, authorized_target, target_id
-from center.backend.app.models import Asset, CollectionJob, CollectionRun
+from center.backend.app.models import AgentTask, Asset, CollectionJob, CollectionRun
 from center.backend.app.services.collection_results import persist_collection_result
+from center.backend.app.services.followup_scope import verify_followup
 
 
 class CollectionExecutionError(ValueError):
@@ -77,7 +78,7 @@ def execute_claimed_collection_run(
             )
             continue
         _require_inspection_scope(session, job, asset)
-        collector = StaticTemplateCollector(raw_log_store, _bound_reader(session, job, asset, executor))
+        collector = StaticTemplateCollector(raw_log_store, _bound_reader(session, job, asset, executor, run))
         result = collector.run_template(
             collection_run_id=run.run_id,
             asset_id=asset.asset_id,
@@ -91,10 +92,17 @@ def execute_claimed_collection_run(
 
 def _bound_reader(
     session: Session, job: CollectionJob, asset: Asset, executor: SSHCommandExecutor,
+    run: CollectionRun | None = None,
 ) -> SSHCommandExecutor:
     """Check the original endpoint before dispatch and before accepting a response."""
     template_id, job_id, asset_id = job.template_id, job.job_id, asset.asset_id
-    if template_id != "linux_basic_collect" and template_id not in EXPLICIT_TEMPLATES:
+    task = session.get(AgentTask, run.agent_task_id, populate_existing=True) if run and run.agent_task_id else None
+    followup = run is not None and (
+        run.trigger_source == "agent" or (task is not None and task.input_refs.get("purpose") == "diagnosis_followup")
+    )
+    if followup:
+        run_id, lease = run.run_id, run.lease_token
+    elif template_id != "linux_basic_collect" and template_id not in EXPLICIT_TEMPLATES:
         return executor
     original = target_id(asset)
 
@@ -102,9 +110,14 @@ def _bound_reader(
         current = session.get(Asset, asset_id, populate_existing=True)
         assigned = session.get(CollectionJob, job_id, populate_existing=True)
         if (current is None or target_id(current) != original or assigned is None
-                or not assigned.enabled or assigned.template_id != template_id
+                or (not followup and not assigned.enabled) or assigned.template_id != template_id
                 or asset_id not in (assigned.asset_ids or [])):
             raise CollectionExecutionError("巡检对象已变更，请核对目标后重新巡检")
+        if followup:
+            try:
+                verify_followup(session, run_id, lease, assigned)
+            except ValueError as exc:
+                raise CollectionExecutionError("诊断补采已过期或范围已变化") from exc
         _require_inspection_scope(session, assigned, current)
 
     def read(key: str, command: str, timeout: int):

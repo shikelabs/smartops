@@ -16,22 +16,16 @@ from aiops_common.safe_text import assert_no_secret_material
 from center.backend.app.action.execution_capabilities import (
     CODEX_AGENT_TOOL_NAME,
     ExecutionCapabilityError,
+    codex_agent_baseline,
     get_execution_capability,
     list_planning_capability_metadata,
 )
 from center.backend.app.action.playbook_executor import list_playbook_metadata, load_registered_playbook
-from center.backend.app.agents.approval import (
-    ApprovalAgent,
-    ApprovalAgentRequest,
-    build_approval_snapshot,
-)
-from center.backend.app.agents.modes import action_agents_take_over
 from center.backend.app.agents.repository import AgentRuntimeRepository
 from center.backend.app.analyzer.provider import AIProviderError, AITransport, default_ai_transport
 from center.backend.app.models import Asset, ExecutionTask, User
-from center.backend.app.schemas import ApprovalRequestCreate, ExecutionTaskCreate
+from center.backend.app.schemas import ExecutionTaskCreate
 from center.backend.app.services.audit import record_audit
-from center.backend.app.services.incidents import ApprovalRepository
 
 
 class ExecutionTaskError(RuntimeError):
@@ -191,6 +185,16 @@ class ExecutionTaskService:
             raise
         self.session.refresh(record)
 
+        if asynchronous and not capabilities:
+            self._record_unsupported(
+                record,
+                ExecutionTaskPlan(
+                    outcome="unsupported", objective="当前没有匹配的受控操作",
+                    details=["未创建审批或执行任务。"], reason="尚无匹配的已注册操作，请选择受支持的变更。",
+                ),
+                assets, resolved_asset,
+            )
+            return record, True
         if asynchronous:
             self._queue_async_planning(record)
             self.session.refresh(record)
@@ -247,17 +251,16 @@ class ExecutionTaskService:
                 load_registered_playbook(record.playbook_id).render_commands(params)
             except (PlaybookError, ValueError) as exc:
                 raise ExecutionTaskError("任务参数未通过受控 Playbook 校验", 422) from exc
-            approval_id, agent_session_id = self._create_pending_approval(record, params)
-            record.approval_request_id = approval_id
-            record.agent_session_id = agent_session_id
-            record.status = "pending_approval"
+            # The legacy off-mode planner may provide a preview, never a transferable write request.
+            record.status = "blocked"
+            record.failure_category = "preview_only"
             record_audit(
                 self.session,
                 "execution_task_created",
                 {
                     "execution_task_id": record.execution_task_id,
                     "asset_id": record.asset_id,
-                    "approval_request_id": approval_id,
+                    "failure_category": record.failure_category,
                     "risk_level": record.risk_level,
                     "status": record.status,
                 },
@@ -266,7 +269,7 @@ class ExecutionTaskService:
                 object_id=record.execution_task_id,
                 result="success",
                 risk_level=record.risk_level,
-                summary="执行任务已生成并进入审批",
+                summary="已生成只读预览，未发起审批或执行。",
             )
             self.session.commit()
             self.session.refresh(record)
@@ -419,65 +422,6 @@ class ExecutionTaskService:
         self.session.commit()
         self.session.refresh(record)
 
-    def _create_pending_approval(
-        self,
-        record: ExecutionTask,
-        playbook_params: dict[str, str],
-    ) -> tuple[str, str | None]:
-        assert record.asset_id and record.playbook_id and record.risk_level
-        request = ApprovalAgentRequest(
-            incident_id=record.execution_task_id,
-            playbook_id=record.playbook_id,
-            risk_level=record.risk_level,
-            params={"asset_id": record.asset_id, **playbook_params},
-            channel_id="console",
-            approval_group="运维审批组",
-            evidence_revision=1,
-        )
-        if action_agents_take_over(self.runtime_mode):
-            repository = AgentRuntimeRepository(self.session)
-            runtime_session = repository.create_session(
-                kind="operator_execution_task",
-                goal="为用户创建的受控任务发起审批",
-                trigger_source="console",
-                asset_ids=[record.asset_id],
-                runtime_mode="active",
-            )
-            task = repository.enqueue_task(
-                runtime_session.session_id,
-                "approval",
-                "为用户创建的受控任务发起审批",
-                request.model_dump(mode="json"),
-                f"execution-task-approval:{record.execution_task_id}",
-                max_attempts=1,
-            )
-            claimed = repository.claim_task(task.task_id)
-            if claimed is None:
-                raise ExecutionTaskError("审批任务创建失败", 502)
-            result = ApprovalAgent(self.session).run(claimed)
-            approval_id = result.output_summary.get("approval_request_id")
-            if result.state != "waiting_external" or not approval_id:
-                raise ExecutionTaskError("审批任务未进入等待状态", 502)
-            if not repository.defer_task(claimed.task_id, claimed.lease_token, result.output_summary):
-                raise ExecutionTaskError("审批任务状态保存失败", 502)
-            return str(approval_id), runtime_session.session_id
-
-        snapshot = build_approval_snapshot(request)
-        approval_repository = ApprovalRepository(self.session)
-        approval = approval_repository.create(
-            approval_repository.next_approval_id(),
-            record.execution_task_id,
-            ApprovalRequestCreate(
-                playbook_id=record.playbook_id,
-                risk_level=record.risk_level,
-                channel_id=request.channel_id,
-                approval_group=request.approval_group,
-                params=request.params,
-                action_snapshot=snapshot.model_dump(mode="json"),
-            ),
-        )
-        return approval.approval_request_id, None
-
     def _get_by_idempotency_key(self, idempotency_key: str) -> ExecutionTask | None:
         return self.session.scalar(
             select(ExecutionTask).where(ExecutionTask.idempotency_key == idempotency_key)
@@ -602,15 +546,9 @@ def _eligible_capabilities(
             action = "reload" if any(token in normalized for token in ("reload", "重载", "重新加载")) else "config_test"
             expected = f"{service}.{action}.v1"
             break
-    generic = [item for item in capabilities if item.get("tool_name") == CODEX_AGENT_TOOL_NAME]
-    # The three-phase workflow always hands new tasks to the general Codex Agent.
-    # Specialized capabilities remain registered for historical approvals only.
-    if generic:
-        return generic
-    if expected is None:
-        return capabilities
-    specialized = [item for item in capabilities if item.get("tool_name") == expected]
-    return specialized
+    if expected is None and codex_agent_baseline(description) == ("R0", "read"):
+        expected = CODEX_AGENT_TOOL_NAME
+    return [item for item in capabilities if item.get("tool_name") == expected]
 
 
 def _derive_capability_params(description: str, tool_name: str) -> dict[str, str]:

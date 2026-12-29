@@ -21,6 +21,8 @@ class CommandOutput:
     stdout: str
     stderr: str
     exit_code: int
+    # Distinguish a lost reply from a confirmed nonzero program exit.
+    outcome_unknown: bool = False
 
 
 @dataclass(frozen=True)

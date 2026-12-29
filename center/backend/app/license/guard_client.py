@@ -61,13 +61,14 @@ class GuardClient:
             return InstallationLicense(LicenseState("unlicensed", "license_missing", read))
         invalid = InstallationLicense(LicenseState("read_only", "license_invalid", read))
         try:
-            claims = LicenseClaims.from_payload(record.token_payload)
+            claims, _ = LicenseStatusRepository.verify_installation(record)
+            now = datetime.now(timezone.utc)
             heartbeat_at = _as_utc(record.last_heartbeat_at)
-            policy = LicensePolicy(now=datetime.now(timezone.utc), heartbeat_timeout=timedelta(hours=24))
+            if heartbeat_at and heartbeat_at > now + timedelta(minutes=5):
+                return invalid
+            policy = LicensePolicy(now=now, heartbeat_timeout=timedelta(hours=24))
             evaluated = policy.evaluate(claims, heartbeat_at)
         except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
-            return invalid
-        if claims.installation_id != record.installation_id or claims.license_id != record.license_id:
             return invalid
         # An explicit Cloud restriction is an upper bound, even with a fresh local heartbeat.
         if record.status not in {"active", "grace"}:

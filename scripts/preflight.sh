@@ -5,6 +5,75 @@ wardfinch_message() {
   if [ "$SMARTOPS_LANG" = en-US ]; then printf '%s\n' "$2"; else printf '%s\n' "$1"; fi
 }
 
+# The previous Compose service used restart: unless-stopped. It can outlive its manifest.
+# Only stop matching containers in this project. Retain the encrypted records and volumes.
+wardfinch_stop_legacy_gateway() (
+  SMARTOPS_LANG="${SMARTOPS_LANG:-zh-CN}"
+  rows="$(docker compose --env-file "$1" -f "$2" ps --all --orphans --no-trunc \
+    --format '{{.Service}} {{.ID}}' 2>/dev/null)" || {
+    wardfinch_message "无法检查旧消息网关，请检查 Docker 状态。" "Cannot check the previous messaging gateway. Check Docker." >&2
+    return 1
+  }
+  while read -r service container; do
+    [ "$service" = center-im-gateway ] || continue
+    case "$container" in ''|*[!a-f0-9]*) return 1 ;; esac
+    if ! docker stop "$container" >/dev/null 2>&1; then
+      wardfinch_message "无法停止旧消息网关，升级已暂停。" "Cannot stop the previous messaging gateway. Upgrade paused." >&2
+      return 1
+    fi
+  done <<EOF
+$rows
+EOF
+)
+
+# Only the issuer receives a private key. A split Center must pin a separately verified public key.
+wardfinch_prepare_trust() (
+  set -eu
+  umask 077
+  issuer="$2/issuer"
+  trust="$2/trust"
+  case "$1" in cloud|center|combined) ;; *) return 1 ;; esac
+  if [ "$1" != center ]; then
+    private="$issuer/license-signing.pem"
+    public="$issuer/license-public.pem"
+    mkdir -p "$2"
+    if [ ! -d "$issuer" ]; then
+      mkdir "$issuer"
+      if ! openssl genpkey -algorithm ED25519 -out "$private" 2>/dev/null; then
+        wardfinch_message "无法生成许可签发密钥，请检查 OpenSSL 的 Ed25519 支持。" \
+          "Cannot create an issuer key. Check OpenSSL Ed25519 support." >&2
+        return 1
+      fi
+      chmod 600 "$private"
+      openssl pkey -in "$private" -pubout -out "$public"
+    fi
+    if [ ! -s "$private" ] || [ ! -s "$public" ] || [ -L "$private" ] || [ -L "$issuer" ]; then
+      wardfinch_message "签发密钥不完整，请恢复原密钥，安装程序不会自动轮换。" \
+        "Restore the original issuer key pair. The installer will not rotate it." >&2
+      return 1
+    fi
+    chmod 700 "$issuer"
+    chmod 600 "$private"
+    # An Ed25519 SPKI PEM has one base64 line. A rotation bundle can contain several such keys.
+    current="$(openssl pkey -in "$private" -passin pass: -pubout 2>/dev/null | sed -n '2p')"
+    if [ -z "$current" ] || ! grep -Fxq "$current" "$public"; then
+      wardfinch_message "许可签发密钥和公钥不匹配。" "The issuer key is missing from the verification set." >&2
+      return 1
+    fi
+  fi
+  if [ "$1" != cloud ]; then
+    mkdir -p "$trust"
+    if [ ! -e "$trust/known_hosts" ]; then touch "$trust/known_hosts"; fi
+    if [ "$1" = combined ] && [ ! -e "$trust/license-public.pem" ]; then
+      cp "$public" "$trust/license-public.pem"
+    fi
+    if [ ! -s "$trust/license-public.pem" ]; then
+      wardfinch_message "激活前请独立核对云端公钥并保存到 $trust/license-public.pem。" \
+        "Verify the Cloud public key independently and save it to $trust/license-public.pem before activation." >&2
+    fi
+  fi
+)
+
 wardfinch_config_value() {
   awk -v key="$2" '
     {
@@ -141,11 +210,10 @@ wardfinch_next_steps() {
   fi
 }
 
-wardfinch_activate() {
+wardfinch_activation_payload() {
   # Keep the activation key out of process arguments, logs, and error output.
   case "$1$2$3" in
     *[!A-Za-z0-9._:+/=-]*) wardfinch_message "请检查授权配置格式。" "Check the activation settings." >&2; return 1 ;;
   esac
-  printf '{"license_key":"%s","machine_fingerprint_hash":"%s","center_version":"%s","asset_count":0}' "$1" "$2" "$3" |
-    curl -fsS -H 'Content-Type: application/json' --data-binary @- "$4" >/dev/null
+  printf '{"license_key":"%s","machine_fingerprint_hash":"%s","center_version":"%s","asset_count":0}' "$1" "$2" "$3"
 }

@@ -8,7 +8,7 @@
 
 ![玄雀管家简报分开展示运维状态和身份安全](docs/images/wardfinch-brief-zh-CN.png)
 
-*截图来自 `wardfinch` 开发分支，使用模拟数据。本地中心和云授权后台可切换简体中文和英文。已有 SmartOps 服务名、安装路径、授权绑定和 `SMARTOPS_*` 配置保持兼容。*
+*截图来自 `wardfinch` 开发分支，使用模拟数据。本地中心和云授权后台可切换简体中文和英文。已有 SmartOps 服务名、安装路径和 `SMARTOPS_*` 变量名保留。旧激活码和许可令牌的迁移见[快速上手](docs/zh-CN/quick-start.md)。*
 
 ## 从风险提示到处置决策
 
@@ -18,7 +18,7 @@
 
 在 `diagnosis` 或 `active` 阶段，本地规则可以关联同一账号、同一来源的 SSH 认证失败和成功登录，以及之后的管理员组变更。只有采集前 30 分钟内时间可信的记录才能用于判断先后。同一主机上的调查可跨同一任务的成功批次延续。关联主机数只统计首次失败批次中仍在授权范围内的资产。现有证据不足以确认入侵，应先核实账号归属及变更记录。
 
-如果确认需要变更，运维人员可以针对受支持的 Playbook 发起审批，由系统管理员在控制台作出决定。执行后可查看验证结果和审计记录。如果远端执行结果不确定，系统不会自动重试写操作，需先核实远端状态。
+如果确认需要变更，运维人员可以针对受支持的 Playbook 发起审批，由另一位系统管理员在 30 分钟内到控制台作出一次决定，无需会签。执行后可查看验证结果和审计记录。如果远端执行结果不确定，系统不会自动重试写操作，需先核实远端状态。
 
 ## 自动巡检与安全检测
 
@@ -33,7 +33,7 @@
 - **主机基线。** 可单独启用 Linux 文件巡检。管理员核对首次结果后，后续巡检会标出关键文件变化。简报可直达复核页。恢复上一版仅更新比对标准。
 - **网络监听。** 单独启用 Linux TCP 监听巡检，对比同一任务最近两次的分类数量。全地址监听增加时核对服务变更和防火墙策略。地址和端口清单留在主机上。
 - **定时巡检。** 将资产加入已启用的定时计划。简报按计划统计最近一次自动运行的结果，手动运行不会覆盖它。日志源不可用、计划逾期和采集不完整都会提示。
-- **主动汇报。** 分别为 IM 渠道和 SMTP 事件设置中文或英文，重试沿用原语言。本地中心支持用中文或英文查看周报，也可导出双语 HTML。
+- **主动汇报。** [群通知](docs/zh-CN/quick-start.md#群通知)支持钉钉、企业微信、飞书 / Lark 和 Telegram。群里只发提醒，登录控制台后查看与处理。SMTP 邮件单独配置。本地中心支持用中文或英文查看周报，也可导出双语 HTML。
 - **AI 诊断。** 本地规则无需调用模型即可发现异常。启用托管 AI 后，简报只展示与当前证据版本匹配的最终分析。
 
 ## 架构与数据边界
@@ -60,10 +60,12 @@ flowchart TB
 ```
 
 - **本地与云端。** 原始日志和 SSH 凭据保存在本地中心。托管 AI 根据数据策略将选取的诊断上下文发送至云端网关。供应商 API Key 仅保存在云端。详见 [AI 凭据安全说明](docs/ai_credential_security.md)。
-- **受控执行。** 系统使用签名的 R1 Playbook 和独立动作队列。执行中心按版本化风险策略评估请求。变更获批后，Agent 只能通过 MCP 调用本次获准的注册工具。模型没有直接访问服务器 Shell 的权限。Rust Guard 负责许可证、能力、额度和签名校验。
-- **七个 Agent。** 总控、观测、检测、诊断、审批、执行验证和交互各有分工。总控使用确定性状态机安排任务，交互 Agent 处理已绑定的单聊消息。
+- **受控执行。** 系统使用签名的 R1 Playbook 和独立动作队列。执行中心按版本化风险策略评估请求。变更获批后，Agent 只能通过 MCP 调用本次获准的注册工具。模型没有直接访问服务器 Shell 的权限。Center 由 Python 代码在线校验许可、策略、授权和操作模板。当前 Rust Guard 仅报告进程状态。详见[架构与性能复核](docs/zh-CN/architecture-review.md)。
+- **七个 Agent。** 总控、观测、检测、诊断、审批、执行验证和交互各有分工。总控使用确定性状态机安排任务，交互 Agent 按固定模板生成单向提醒。
 
-首次安装时 Agent 接管模式为 `off`。实际阶段取 `SMARTOPS_AGENT_RUNTIME_MODE` 和 `SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE` 中较低的一项，按 `off → shadow → diagnosis → active` 逐级验收。诊断和交互 Agent 要求阶段达到 `diagnosis` 或 `active`，且许可证授予 `ai_analysis`。审批和执行验证 Agent 仅在 `active` 模式下接管。管理员可在「系统设置 → 运行配置 → 多 Agent 运行状态」核对阶段和角色。
+远程变更默认关闭。`SMARTOPS_REMOTE_WRITES_ENABLED=1` 和有效 `active` 阶段是试点变更的必要条件。旧版升级需由 Cloud 管理员更换激活码并换签令牌。请先按[快速上手](docs/zh-CN/quick-start.md)核对许可公钥和 SSH 主机身份。
+
+首次安装时 Agent 接管模式为 `off`。实际阶段取 `SMARTOPS_AGENT_RUNTIME_MODE` 和 `SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE` 中较低的一项，按 `off → shadow → diagnosis → active` 逐级验收。诊断 Agent 要求阶段达到 `diagnosis` 或 `active`，且许可证授予 `ai_analysis`。审批和执行验证 Agent 仅在 `active` 模式下接管。管理员可在「系统设置 → 运行配置 → 多 Agent 运行状态」核对阶段和角色。
 
 ## 安装与首次巡检
 
@@ -87,7 +89,7 @@ flowchart TB
 
 ## 开发与发布
 
-安装 Pandoc 后，在仓库根目录执行 `python scripts/build_design_kit.py` 可生成 `dist/WardFinch-Design-Kit.zip`。解压后打开 `WardFinch/index.html`，即可离线查看双语界面、标志、设计评审、实施计划和快速上手指南。阅读时无需安装 Pandoc。
+安装 Pandoc 后，在仓库根目录执行 `python scripts/build_design_kit.py` 可生成 `dist/WardFinch-Design-Kit.zip`。解压后打开 `WardFinch/index.html`，即可离线查看双语界面、标志、设计与架构评审、实施计划和快速上手指南。阅读时无需安装 Pandoc。
 
 准备 Python 3.11 或更高版本、[本地中心依赖](center/backend/pyproject.toml)、[云端依赖](cloud/backend/pyproject.toml)、pytest、Rust/Cargo、Node.js 和 pnpm。在仓库根目录运行以下检查。
 

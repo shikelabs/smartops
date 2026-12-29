@@ -1139,6 +1139,7 @@ def test_notification_actor_loads_database_records_and_uses_configured_webhook_a
     engine, session_factory = create_sqlite_memory_session_factory()
     initialize_database(engine)
     deliveries: list[dict[str, object]] = []
+    monkeypatch.delenv("SMARTOPS_PUBLIC_BASE_URL", raising=False)
     delivery_id = "nod_real"
 
     with session_factory() as session:
@@ -1199,10 +1200,10 @@ def test_notification_actor_loads_database_records_and_uses_configured_webhook_a
             "channel_type": "feishu",
             "webhook_url": "https://im.example.test/hook/actor-secret",
             "message": {
-                "title": "玄雀 WardFinch 事件告警：Nginx service inactive",
+                "title": "玄雀 WardFinch 事件提醒",
                 "risk_level": "high",
-                "approval_url": "/incidents/inc_real",
-                "delivery_id": delivery_id,
+                "console_url": "",
+                "locale": "zh-CN",
             },
             "signing_secret": "signing-secret",
         }

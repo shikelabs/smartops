@@ -310,6 +310,8 @@ class SmartOpsMCPGateway:
             executor = self.shell_executor or DatabaseSSHCommandExecutor(self.session, self.ssh_runner)
             dispatched = True
             output = executor(asset_id, command, timeout)
+            if output.outcome_unknown:
+                raise ValueError("SSH command outcome unknown")
             action = _lock_running_action(self.session, action_run_id)
             _renew_leases(self.session, acquired)
             result = self._record_output(action, command, output)
@@ -481,6 +483,8 @@ class SmartOpsMCPGateway:
         grant = self.session.get(ExecutionGrant, self.context.grant_id, populate_existing=True)
         if grant is None:
             raise ValueError("ExecutionGrant does not exist")
+        if CODEX_SHELL_TOOL_NAME in (grant.allowed_tools or []) and grant.max_privilege != "read":
+            raise ValueError("generic shell is read-only")
         expires_at = grant.expires_at
         if expires_at.tzinfo is None:
             expires_at = expires_at.replace(tzinfo=timezone.utc)
@@ -645,13 +649,13 @@ def serve_stdio(stdin: TextIO = sys.stdin, stdout: TextIO = sys.stdout) -> None:
             stdout.flush()
 
 
-_R0_ALLOWED_COMMANDS = {
-    "cat", "command", "date", "df", "du", "find", "free", "getent", "grep",
-    "head", "hostname", "ip", "journalctl", "ls", "lsblk", "netstat", "pgrep", "ping",
-    "ps", "pwd", "readlink", "rg", "ss", "stat", "systemctl", "tail", "test",
-    "top", "uname", "uptime", "wc", "which",
-}
-_R0_FORBIDDEN_SHELL_SYNTAX = re.compile(r"(?:;|&&|\|\||>|<|`|\$\(|\n|\r)")
+# A complete read-only command must match. No generic program options,
+# environment expansion, file names, redirections or unbound pipelines.
+_R0_STATUS_COMMAND = re.compile(
+    r"(?:uptime|uname(?: -[ars])?|df -h|free -[hm]|ss -s|lsblk(?: -o NAME,SIZE,TYPE,MOUNTPOINTS)?"
+    r"|systemctl (?:is-active|is-enabled) [a-zA-Z0-9][a-zA-Z0-9_@.-]{0,127}"
+    r"|ps aux \| grep [a-zA-Z0-9][a-zA-Z0-9_.-]{0,63})"
+)
 _ROUTEROS_R0_FORBIDDEN_SYNTAX = re.compile(r"(?:;|&&|\|\||\||>|<|`|\$|\[|\]|\{|\}|\\|\n|\r)")
 _ROUTEROS_R0_PRINT_PATHS = {
     "/container",
@@ -693,41 +697,14 @@ def validate_codex_shell_command(
     if max_privilege not in {"read", "controlled_write", "privileged"}:
         raise ValueError("Codex Shell 权限范围无效")
     if max_privilege != "read":
-        return command
+        raise ValueError("generic shell is read-only")
     if _is_routeros_target(
         asset_platform_id=asset_platform_id,
         asset_os_type=asset_os_type,
     ):
         return _validate_routeros_r0_command(command)
-    if _R0_FORBIDDEN_SHELL_SYNTAX.search(command):
-        raise ValueError("R0 read-only command contains forbidden shell syntax")
-    segments = [segment.strip() for segment in command.split("|")]
-    for segment in segments:
-        try:
-            parts = shlex.split(segment)
-        except ValueError as exc:
-            raise ValueError("R0 read-only command cannot be parsed") from exc
-        if not parts or parts[0] not in _R0_ALLOWED_COMMANDS:
-            raise ValueError("R0 read-only command is outside the allowed command set")
-        if parts[0] == "command" and (len(parts) != 3 or parts[1] != "-v"):
-            raise ValueError("R0 read-only command may only use command -v")
-        if parts[0] == "systemctl" and (len(parts) < 2 or parts[1] not in {"is-active", "is-enabled", "status", "show", "list-units", "list-unit-files"}):
-            raise ValueError("R0 read-only systemctl action is not allowed")
-        if parts[0] == "find" and any(
-            token in {"-delete", "-exec", "-execdir", "-ok", "-okdir", "-fls", "-fprint", "-fprint0"}
-            for token in parts[1:]
-        ):
-            raise ValueError("R0 read-only find action is not allowed")
-        if parts[0] == "journalctl" and any(
-            token.startswith(("--vacuum", "--rotate", "--flush", "--sync"))
-            for token in parts[1:]
-        ):
-            raise ValueError("R0 read-only journalctl action is not allowed")
-        if parts[0] == "ip" and any(
-            token in {"add", "delete", "del", "replace", "change", "set", "flush"}
-            for token in parts[1:]
-        ):
-            raise ValueError("R0 read-only ip action is not allowed")
+    if not _R0_STATUS_COMMAND.fullmatch(command):
+        raise ValueError("R0 read-only command is outside the registered templates")
     return command
 
 

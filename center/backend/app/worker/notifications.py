@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 from collections.abc import Callable
 from datetime import datetime, timezone
 
@@ -8,7 +7,8 @@ from sqlalchemy import update
 from sqlalchemy.orm import Session, sessionmaker
 
 from center.backend.app.db.session import SessionLocal
-from center.backend.app.im.webhook import send_webhook
+from center.backend.app.agents.interaction import InteractionAgent
+from center.backend.app.im.webhook import PROVIDERS, send_webhook
 from center.backend.app.models import (
     IMChannel,
     Incident,
@@ -64,7 +64,8 @@ def send_incident_notification(
         event = session.get(NotificationOutboxEvent, delivery.event_id) if delivery is not None else None
         channel = session.get(IMChannel, delivery.channel_id) if delivery is not None else None
         incident = session.get(Incident, event.incident_id) if event is not None else None
-        if delivery is None or event is None or channel is None or incident is None or not channel.enabled:
+        if (delivery is None or event is None or channel is None or incident is None
+                or not channel.enabled or channel.channel_type not in PROVIDERS):
             _finish_delivery_failure(
                 session,
                 delivery_id,
@@ -79,7 +80,7 @@ def send_incident_notification(
             adapter(
                 channel.channel_type,
                 open_webhook_url(channel.webhook_url_encrypted),
-                _incident_message(incident, event.severity, delivery_id, delivery.locale),
+                InteractionAgent.reminder("incident", locale=delivery.locale, risk_level=event.severity),
                 open_signing_secret(channel.signing_secret_encrypted),
             )
         except Exception as exc:
@@ -138,17 +139,6 @@ def enqueue_incident_notification(delivery_id: str) -> None:
     if send is None:
         raise RuntimeError("incident notification queue is not configured")
     send(delivery_id)
-
-
-def _incident_message(incident: Incident, severity: str, delivery_id: str, locale: str = "zh-CN") -> dict[str, str]:
-    base_url = os.getenv("SMARTOPS_PUBLIC_BASE_URL", "").rstrip("/")
-    return {
-        **({"locale": locale} if locale == "en-US" else {}),
-        "title": f"WardFinch Incident · {incident.incident_id}" if locale == "en-US" else f"玄雀 WardFinch 事件告警：{incident.title}",
-        "risk_level": severity,
-        "approval_url": f"{base_url}/incidents/{incident.incident_id}",
-        "delivery_id": delivery_id,
-    }
 
 
 def _finish_delivery_failure(

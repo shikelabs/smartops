@@ -1,11 +1,20 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
-from aiops_common.crypto import b64url_decode, b64url_encode, canonical_json, constant_time_equal, hmac_signature
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+from aiops_common.crypto import b64url_decode, b64url_encode, canonical_json
+
+
+LICENSE_HEADER = b64url_encode(canonical_json({"alg": "EdDSA", "typ": "AIopsLicense", "v": 2}).encode())
 
 
 class LicenseTokenError(ValueError):
@@ -80,38 +89,55 @@ class LicensePolicy:
         return LicenseState("read_only", "grace_period_exceeded", frozenset({"read"}))
 
 
-def sign_license_token(claims: LicenseClaims, secret: str) -> str:
-    header = {"alg": "HS256", "typ": "AIopsLicense"}
-    header_segment = b64url_encode(canonical_json(header).encode("utf-8"))
-    payload_segment = b64url_encode(canonical_json(claims.to_payload()).encode("utf-8"))
-    signing_input = f"{header_segment}.{payload_segment}"
-    signature = hmac_signature(signing_input, secret)
-    return f"{signing_input}.{signature}"
-
-
-def verify_license_token(token: str, secret: str, now: datetime | None = None) -> LicenseClaims:
+def trusted_license_keys() -> list[Ed25519PublicKey]:
+    """Read the locally pinned key set on each authorization so removal takes effect immediately."""
     try:
-        header_segment, payload_segment, signature = token.split(".")
-    except ValueError as exc:
-        raise LicenseTokenError("invalid license token format") from exc
+        path = Path(os.environ["SMARTOPS_LICENSE_PUBLIC_KEY_FILE"])
+        with path.open("rb") as handle:
+            data = handle.read(8193).strip()
+        if not data or len(data) > 8192:
+            raise ValueError
+        keys = []
+        while data:
+            pem, end, data = data.partition(b"-----END PUBLIC KEY-----")
+            if not end or not pem.startswith(b"-----BEGIN PUBLIC KEY-----") or len(keys) >= 8:
+                raise ValueError
+            key = serialization.load_pem_public_key(pem + end)
+            if not isinstance(key, Ed25519PublicKey):
+                raise ValueError
+            keys.append(key)
+            data = data.strip()
+        return keys
+    except (KeyError, OSError, ValueError, TypeError, UnsupportedAlgorithm):
+        raise LicenseTokenError("license verification keys unavailable") from None
 
-    expected = hmac_signature(f"{header_segment}.{payload_segment}", secret)
-    if not constant_time_equal(signature, expected):
+
+def verify_license_token(token: str, *, now: datetime | None = None) -> LicenseClaims:
+    if not isinstance(token, str) or len(token) > 32768:
+        raise LicenseTokenError("invalid license token format")
+    try:
+        header, payload, encoded = token.split(".")
+        message = f"{header}.{payload}".encode("ascii")
+        signature = b64url_decode(encoded)
+        if header != LICENSE_HEADER or b64url_encode(signature) != encoded:
+            raise ValueError
+    except (ValueError, UnicodeError):
+        raise LicenseTokenError("invalid license token format") from None
+    for key in trusted_license_keys():
+        try:
+            key.verify(signature, message)
+            break
+        except InvalidSignature:
+            continue
+    else:
         raise LicenseTokenError("invalid license token signature")
-
     try:
-        header = json.loads(b64url_decode(header_segment))
-        payload = json.loads(b64url_decode(payload_segment))
-    except (json.JSONDecodeError, ValueError) as exc:
-        raise LicenseTokenError("invalid license token payload") from exc
-
-    if header.get("typ") != "AIopsLicense":
-        raise LicenseTokenError("invalid license token type")
-
-    claims = LicenseClaims.from_payload(payload)
+        claims = LicenseClaims.from_payload(json.loads(b64url_decode(payload)))
+    except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
+        raise LicenseTokenError("invalid license token payload") from None
     current = now or datetime.now(timezone.utc)
-    if current > claims.expires_at:
-        raise LicenseTokenError("license token expired")
+    if current > claims.expires_at or current + timedelta(minutes=5) < claims.issued_at:
+        raise LicenseTokenError("license token expired or not yet valid")
     return claims
 
 

@@ -7,6 +7,7 @@ from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
 from aiops_common.crypto import sha256_hex
+from center.backend.app.im.webhook import PROVIDERS
 from center.backend.app.models import (
     IMChannel,
     NotificationOutboxDelivery,
@@ -45,7 +46,9 @@ def create_incident_notification_event(
 
     delivery_ids: list[str] = []
     channels = session.execute(
-        select(IMChannel.channel_id, IMChannel.locale).where(IMChannel.enabled.is_(True)).order_by(IMChannel.channel_id)
+        select(IMChannel.channel_id, IMChannel.locale)
+        .where(IMChannel.enabled.is_(True), IMChannel.channel_type.in_(PROVIDERS))
+        .order_by(IMChannel.channel_id)
     )
     for channel_id, locale in channels:
         delivery_id = _stable_id("nod", event_id, channel_id)

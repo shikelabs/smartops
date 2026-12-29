@@ -117,3 +117,21 @@ def test_center_expired_session_is_rejected(monkeypatch) -> None:
         assert client.get("/api/dashboard").status_code == 401
     finally:
         app.dependency_overrides.clear()
+
+
+def test_switching_the_installation_requires_a_local_administrator(monkeypatch):
+    client, _ = _client(monkeypatch)
+    try:
+        routes = ["/api/license/activate", "/api/license/activate-key"]
+        assert [client.post(path, json={}).status_code for path in routes] == [401, 401]
+        assert client.post("/api/auth/login", json={
+            "username": "operator", "password": "Center-Operator-2026!",
+        }).status_code == 200
+        assert [client.post(path, json={}).status_code for path in routes] == [403, 403]
+        client.post("/api/auth/logout")
+        assert client.post("/api/auth/login", json={
+            "username": "admin", "password": "Center-Admin-2026!",
+        }).status_code == 200
+        assert [client.post(path, json={}).status_code for path in routes] == [422, 422]
+    finally:
+        app.dependency_overrides.clear()

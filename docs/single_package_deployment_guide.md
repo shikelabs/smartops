@@ -11,6 +11,8 @@ smartops-center-linux-amd64-<version>.run
 
 云端包安装在公司管理的云授权环境，本地中心包安装在客户环境。两个平台只通过正式云端 API 通信，不共享数据库、配置、数据卷或模型供应商密钥。
 
+[English installation guide](en-US/installation.md) · [信任配置与旧版迁移](zh-CN/quick-start.md)
+
 ## 1. 系统要求
 
 - Linux amd64，建议 Ubuntu 22.04/24.04。
@@ -106,6 +108,8 @@ sudo ./smartops-center-linux-amd64-<version>.run health
 默认访问地址为 `http://服务器IP:3000`。首次安装的 Agent 模式固定为 `off`，必须完成许可证、资产、凭据、巡检和审批链路验收后再逐级调整。
 
 ## 5. 升级
+
+先按[快速上手](zh-CN/quick-start.md)备份密钥、登记主机并核验签发方。先升级 Cloud，由启用验证器的管理员在 Cloud 后端容器私密终端使用 `python -m scripts.rotate_activation 许可编号` 更换旧激活码。升级 Center 前清空旧 `SMARTOPS_LICENSE_KEY` 或填入新码。重新激活生成新安装编号，历史变更需重新申请。
 
 升级命令会保留 `/etc/smartops/<platform>.env` 和 Docker 数据卷，停止中心端任务消费者，启动数据库，执行 `pg_dump`，完成迁移后才启动全服务：
 

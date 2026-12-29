@@ -84,8 +84,6 @@ def build_capability_agent_dispatcher(
     value_provider("collection_enqueuer", lambda _run_id: None)
     value_provider("action_enqueuer", lambda _run_id: None)
     value_provider("diagnosis_model_factory", lambda _session_id: None)
-    value_provider("interaction_model_factory", lambda _session_id: None)
-    value_provider("channel_outbox", object())
 
     def handler_provider(
         agent_type: AgentType,
@@ -149,8 +147,8 @@ def build_capability_agent_dispatcher(
     )
     handler_provider(
         "interaction",
-        ("db_session", "interaction_model_factory", "channel_outbox"),
-        lambda deps: _build_interaction_agent(deps),
+        (),
+        lambda _deps: InteractionAgent(),
     )
     registry.freeze()
 
@@ -183,16 +181,6 @@ def build_capability_agent_dispatcher(
     return (
         CapabilityAgentDispatcher(registry, plans, context_factory=context_factory),
         registry,
-    )
-
-
-def _build_interaction_agent(dependencies: Mapping[str, object]) -> InteractionAgent:
-    # The current Agent persists outbound messages through the DB-backed outbox.
-    # Resolving channel_outbox keeps that boundary explicit in the composition plan.
-    dependencies["channel_outbox"]
-    return InteractionAgent(
-        dependencies["db_session"],
-        model_client_factory=dependencies["interaction_model_factory"],  # type: ignore[arg-type]
     )
 
 

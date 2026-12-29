@@ -126,6 +126,7 @@ class DiagnosisAgent:
             raise DiagnosisPolicyError("diagnosis license unavailable")
         diagnosis_context = self.context_builder.build(
             request,
+            session_id=context.session_id,
             data_policy=AIDataPolicy(request.data_policy),
         )
         request_id = f"aireq:{context.task_id}"

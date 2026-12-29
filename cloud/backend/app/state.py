@@ -6,9 +6,6 @@ from itertools import count
 from typing import Any
 
 
-CLOUD_SIGNING_SECRET = "dev-cloud-signing-secret"
-
-
 @dataclass
 class CloudState:
     customers: dict[str, dict[str, Any]] = field(default_factory=dict)

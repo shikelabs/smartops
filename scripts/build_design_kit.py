@@ -11,7 +11,7 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 DOCS = ROOT / "docs"
-PAGES = ("design-review", "implementation-plan", "quick-start")
+PAGES = ("design-review", "architecture-review", "implementation-plan", "quick-start")
 
 # A readable alternative to a browser-side Mermaid runtime. The source diagram
 # remains in the Markdown edition. Only the static HTML edition uses this list.
@@ -27,9 +27,9 @@ FLOW = (
         "Allow up to two read-only follow-ups and check the evidence version.",
     ),
     (
-        "Interaction → Approval",
-        "从简报或绑定消息单独申请，核验身份与权限。",
-        "Request a decision from the brief or a bound channel. Check identity and permission.",
+        "Approval → Interaction",
+        "在控制台发起审批。群通知只提醒审批人登录。",
+        "Request a review in the console. Group alerts prompt reviewers to sign in.",
     ),
     (None, "拒绝或过期只记审计，批准后仍要重验。", "Audit rejections and expiry. Revalidate even after approval."),
     (
@@ -44,7 +44,7 @@ def portable_source(source: str) -> str:
     # Keep the original reference labels, without packaging the source tree or
     # creating broken links to the historical plan and internal implementation.
     source = source.replace("../../frontend_shared/wardfinch", "../brand/wardfinch")
-    source = re.sub(r"\[([^\]]+)\]\((?:\.\./\.\./[^)]+|\.\./agent_architecture\.md)\)", r"\1", source)
+    source = re.sub(r"\[([^\]]+)\]\((?:\.\./\.\./[^)]+|\.\./agent_architecture\.md|agent-architecture\.md)\)", r"\1", source)
     return (
         source.replace("../wardfinch-preview.html", "../index.html")
         .replace("docs/wardfinch-preview.html", "index.html")
@@ -116,7 +116,8 @@ def build(output: Path) -> None:
             add("brand/preview.html", brand.replace("design-review.md", "design-review.html"))
             for name in ("wardfinch", "wardfinch-head", "wardfinch-reverse", "wardfinch-icon"):
                 add(f"brand/{name}.svg", (ROOT / f"frontend_shared/{name}.svg").read_bytes())
-            for filename in ("wardfinch.png", "wardfinch-art.png", "wardfinch-head.png", "wardfinch-reverse.png", "reading.css"):
+            add("brand/wardfinch-art.png", (ROOT / "frontend_shared/wardfinch-art.png").read_bytes())
+            for filename in ("wardfinch.png", "wardfinch-head.png", "wardfinch-reverse.png", "reading.css"):
                 add(f"brand/{filename}", (DOCS / "brand" / filename).read_bytes())
             for image in sorted((DOCS / "images").glob("wardfinch-*.png")):
                 add(f"images/{image.name}", image.read_bytes())

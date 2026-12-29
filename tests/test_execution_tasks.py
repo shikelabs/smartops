@@ -11,7 +11,6 @@ from sqlalchemy.orm import Session
 
 from aiops_common.agent_contracts import ExecutionTaskPlan
 from aiops_common.license import LicenseClaims
-from center.backend.app.services.licenses import LicenseStatusRepository
 from center.backend.app import main as center_main
 from center.backend.app.db.session import (
     create_sqlite_memory_session_factory,
@@ -23,6 +22,7 @@ from center.backend.app.models import AgentTask, ApprovalRequest, Asset, Executi
 from center.backend.app.analyzer.provider import AIProviderError
 from center.backend.app.services.execution_tasks import ExecutionTaskError, ManagedExecutionTaskPlanner
 from center.backend.app.state import state
+from license_support import install_signed_license
 
 
 class RecordingTaskPlanner:
@@ -52,7 +52,7 @@ def test_managed_planner_classifies_cloud_contract_mismatch() -> None:
     assert captured.value.detail == "Cloud 托管 AI 任务规划接口版本不兼容，请升级云端授权中心后重试。"
 
 
-def test_create_execution_task_matches_typed_asset_and_creates_pending_approval() -> None:
+def test_off_mode_matches_typed_asset_and_only_previews_plan() -> None:
     engine, session_factory = create_sqlite_memory_session_factory()
     initialize_database(engine)
     _seed_assets(session_factory)
@@ -82,19 +82,18 @@ def test_create_execution_task_matches_typed_asset_and_creates_pending_approval(
         assert payload["asset_id"] == "asset_caddy"
         assert payload["asset_resolution"] == "input_match"
         assert payload["playbook_id"] == "caddy_config_test"
-        assert payload["status"] == "pending_approval"
-        assert payload["approval_request_id"].startswith("apr_")
+        assert payload["status"] == "blocked"
+        assert payload["approval_request_id"] is None
         assert planner.calls[0]["context"]["resolved_asset_id"] == "asset_caddy"
         assert "credentials" not in planner.calls[0]["context"]
 
         with session_factory() as session:
             task = session.scalar(select(ExecutionTask))
             assert task is not None
-            approval = session.get(ApprovalRequest, task.approval_request_id)
-            assert approval is not None
-            assert approval.status == "pending"
-            assert approval.params == {"asset_id": "asset_caddy"}
-            assert approval.action_snapshot is not None
+            assert task.status == "blocked"
+            assert task.approval_request_id is None
+            assert session.scalar(select(ApprovalRequest)) is None
+            assert session.scalar(select(AgentTask)) is None
     finally:
         app.dependency_overrides.clear()
 
@@ -255,7 +254,7 @@ def test_active_mode_queues_supervisor_planning_without_inline_approval() -> Non
         app.dependency_overrides.clear()
 
 
-def test_ping_task_uses_only_ping_playbook_and_freezes_validated_target() -> None:
+def test_off_mode_limits_ping_preview_to_the_validated_playbook() -> None:
     engine, session_factory = create_sqlite_memory_session_factory()
     initialize_database(engine)
     _seed_assets(session_factory)
@@ -287,18 +286,16 @@ def test_ping_task_uses_only_ping_playbook_and_freezes_validated_target() -> Non
         with session_factory() as session:
             task = session.get(ExecutionTask, response.json()["execution_task_id"])
             assert task is not None
-            approval = session.get(ApprovalRequest, task.approval_request_id)
-            assert approval is not None
-            assert approval.params == {"asset_id": "asset_caddy", "target": "8.8.8.8"}
-            assert approval.action_snapshot["validated_params"] == {
-                "asset_id": "asset_caddy",
-                "target": "8.8.8.8",
-            }
+            assert task.status == "blocked"
+            assert task.approval_request_id is None
+            assert session.scalar(select(ApprovalRequest)) is None
+            assert session.scalar(select(AgentTask)) is None
     finally:
         app.dependency_overrides.clear()
 
 
-def test_unsupported_task_is_recorded_without_creating_approval() -> None:
+@pytest.mark.parametrize("mode", ["off", "active"])
+def test_unsupported_task_is_recorded_without_creating_approval(mode) -> None:
     engine, session_factory = create_sqlite_memory_session_factory()
     initialize_database(engine)
     _seed_assets(session_factory)
@@ -311,7 +308,7 @@ def test_unsupported_task_is_recorded_without_creating_approval() -> None:
             reason="当前能力目录不支持该任务",
         )
     )
-    _configure_app(session_factory, planner)
+    _configure_app(session_factory, planner, runtime_mode=mode)
 
     try:
         response = TestClient(app).post(
@@ -325,6 +322,8 @@ def test_unsupported_task_is_recorded_without_creating_approval() -> None:
 
         assert response.status_code == 201
         assert response.json()["status"] == "unsupported"
+        if mode == "active":
+            assert planner.calls == []
         assert response.json()["approval_request_id"] is None
         with session_factory() as session:
             assert session.scalar(select(ApprovalRequest)) is None
@@ -377,7 +376,7 @@ def _configure_app(session_factory, planner: RecordingTaskPlanner, *, runtime_mo
     state.license_claims = _active_claims()
     state.last_heartbeat_at = datetime.now(timezone.utc)
     with session_factory() as session:
-        LicenseStatusRepository(session).upsert(state.license_claims, "active", state.last_heartbeat_at)
+        install_signed_license(session, state.license_claims, "active", state.last_heartbeat_at)
 
 
 def _seed_assets(session_factory) -> None:

@@ -37,12 +37,16 @@ services:
   center-backend:
     image: smartops-center-backend:${SMARTOPS_IMAGE_TAG:-latest}
     restart: unless-stopped
+    volumes:
+      - "${SMARTOPS_CONFIG_DIR:-./.wardfinch}/trust:/etc/wardfinch/trust:ro"
     environment:
+      SMARTOPS_LICENSE_PUBLIC_KEY_FILE: /etc/wardfinch/trust/license-public.pem
+      SMARTOPS_SSH_KNOWN_HOSTS: /etc/wardfinch/trust/known_hosts
+      SMARTOPS_REMOTE_WRITES_ENABLED: ${SMARTOPS_REMOTE_WRITES_ENABLED:-0}
       SMARTOPS_CLOUD_URL: ${SMARTOPS_CLOUD_URL}
       SMARTOPS_PUBLIC_BASE_URL: ${SMARTOPS_PUBLIC_BASE_URL}
       SMARTOPS_LICENSE_KEY: ${SMARTOPS_LICENSE_KEY:-}
       SMARTOPS_CENTER_ENCRYPTION_KEY: ${SMARTOPS_CENTER_ENCRYPTION_KEY}
-      SMARTOPS_IM_BRIDGE_TOKEN: ${SMARTOPS_IM_BRIDGE_TOKEN}
       SMARTOPS_CENTER_ADMIN_USERNAME: ${SMARTOPS_CENTER_ADMIN_USERNAME:-admin}
       SMARTOPS_CENTER_ADMIN_PASSWORD: ${SMARTOPS_CENTER_ADMIN_PASSWORD}
       SMARTOPS_CENTER_OPERATOR_USERNAME: ${SMARTOPS_CENTER_OPERATOR_USERNAME:-}
@@ -81,6 +85,10 @@ services:
     restart: unless-stopped
     command: ["dramatiq", "center.backend.app.worker.collection"]
     environment:
+      SMARTOPS_PUBLIC_BASE_URL: ${SMARTOPS_PUBLIC_BASE_URL:-}
+      SMARTOPS_LICENSE_PUBLIC_KEY_FILE: /etc/wardfinch/trust/license-public.pem
+      SMARTOPS_SSH_KNOWN_HOSTS: /etc/wardfinch/trust/known_hosts
+      SMARTOPS_REMOTE_WRITES_ENABLED: ${SMARTOPS_REMOTE_WRITES_ENABLED:-0}
       SMARTOPS_AGENT_RUNTIME_MODE: ${SMARTOPS_AGENT_RUNTIME_MODE:-off}
       SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE: ${SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE:-off}
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-smartops}:${POSTGRES_PASSWORD:-smartops}@postgres:5432/${POSTGRES_DB:-smartops}
@@ -96,6 +104,7 @@ services:
       guard:
         condition: service_started
     volumes:
+      - "${SMARTOPS_CONFIG_DIR:-./.wardfinch}/trust:/etc/wardfinch/trust:ro"
       - center-raw-logs:${SMARTOPS_RAW_LOG_ROOT:-/var/lib/smartops/raw-logs}
     healthcheck:
       test: ["CMD", "python", "-c", "import os; from redis import Redis; from sqlalchemy import create_engine, text; connection = create_engine(os.environ['DATABASE_URL']).connect(); connection.execute(text('SELECT 1')); connection.close(); assert Redis.from_url(os.environ['REDIS_URL']).ping()"]
@@ -108,7 +117,13 @@ services:
     image: smartops-center-backend:${SMARTOPS_IMAGE_TAG:-latest}
     restart: unless-stopped
     command: ["dramatiq", "center.backend.app.agents.worker", "--queues", "agent-runtime"]
+    volumes:
+      - "${SMARTOPS_CONFIG_DIR:-./.wardfinch}/trust:/etc/wardfinch/trust:ro"
     environment:
+      SMARTOPS_PUBLIC_BASE_URL: ${SMARTOPS_PUBLIC_BASE_URL:-}
+      SMARTOPS_LICENSE_PUBLIC_KEY_FILE: /etc/wardfinch/trust/license-public.pem
+      SMARTOPS_SSH_KNOWN_HOSTS: /etc/wardfinch/trust/known_hosts
+      SMARTOPS_REMOTE_WRITES_ENABLED: ${SMARTOPS_REMOTE_WRITES_ENABLED:-0}
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-smartops}:${POSTGRES_PASSWORD:-smartops}@postgres:5432/${POSTGRES_DB:-smartops}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       SMARTOPS_CLOUD_URL: ${SMARTOPS_CLOUD_URL}
@@ -171,7 +186,12 @@ services:
     image: smartops-center-backend:${SMARTOPS_IMAGE_TAG:-latest}
     restart: unless-stopped
     command: ["dramatiq", "center.backend.app.worker.actions", "--queues", "agent-actions"]
+    volumes:
+      - "${SMARTOPS_CONFIG_DIR:-./.wardfinch}/trust:/etc/wardfinch/trust:ro"
     environment:
+      SMARTOPS_LICENSE_PUBLIC_KEY_FILE: /etc/wardfinch/trust/license-public.pem
+      SMARTOPS_SSH_KNOWN_HOSTS: /etc/wardfinch/trust/known_hosts
+      SMARTOPS_REMOTE_WRITES_ENABLED: ${SMARTOPS_REMOTE_WRITES_ENABLED:-0}
       SMARTOPS_AGENT_RUNTIME_MODE: ${SMARTOPS_AGENT_RUNTIME_MODE:-off}
       SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE: ${SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE:-off}
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-smartops}:${POSTGRES_PASSWORD:-smartops}@postgres:5432/${POSTGRES_DB:-smartops}
@@ -193,7 +213,12 @@ services:
     image: smartops-center-scheduler:${SMARTOPS_IMAGE_TAG:-latest}
     restart: unless-stopped
     command: ["python", "-m", "center.backend.app.scheduler.service"]
+    volumes:
+      - "${SMARTOPS_CONFIG_DIR:-./.wardfinch}/trust:/etc/wardfinch/trust:ro"
     environment:
+      SMARTOPS_LICENSE_PUBLIC_KEY_FILE: /etc/wardfinch/trust/license-public.pem
+      SMARTOPS_SSH_KNOWN_HOSTS: /etc/wardfinch/trust/known_hosts
+      SMARTOPS_REMOTE_WRITES_ENABLED: ${SMARTOPS_REMOTE_WRITES_ENABLED:-0}
       SMARTOPS_CLOUD_URL: ${SMARTOPS_CLOUD_URL}
       SMARTOPS_CENTER_VERSION: ${SMARTOPS_CENTER_VERSION:-0.1.0}
       SMARTOPS_HEARTBEAT_INTERVAL_SECONDS: ${SMARTOPS_HEARTBEAT_INTERVAL_SECONDS:-900}
@@ -211,27 +236,6 @@ services:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import os; from redis import Redis; from sqlalchemy import create_engine, text; connection = create_engine(os.environ['DATABASE_URL']).connect(); connection.execute(text('SELECT 1')); connection.close(); assert Redis.from_url(os.environ['REDIS_URL']).ping()"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 20s
-
-  center-im-gateway:
-    image: smartops-center-im-gateway:${SMARTOPS_IMAGE_TAG:-latest}
-    restart: unless-stopped
-    command: ["python", "-m", "center.backend.app.im.gateway"]
-    environment:
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-smartops}:${POSTGRES_PASSWORD:-smartops}@postgres:5432/${POSTGRES_DB:-smartops}
-      SMARTOPS_CENTER_ENCRYPTION_KEY: ${SMARTOPS_CENTER_ENCRYPTION_KEY}
-      SMARTOPS_IM_BRIDGE_TOKEN: ${SMARTOPS_IM_BRIDGE_TOKEN}
-      SMARTOPS_CENTER_INTERNAL_URL: http://center-backend:8000
-    depends_on:
-      postgres:
-        condition: service_healthy
-      center-backend:
-        condition: service_healthy
-    healthcheck:
-      test: ["CMD", "python", "-c", "import os; from sqlalchemy import create_engine, text; connection = create_engine(os.environ['DATABASE_URL']).connect(); connection.execute(text('SELECT 1')); connection.close(); assert os.environ['SMARTOPS_IM_BRIDGE_TOKEN']"]
       interval: 30s
       timeout: 5s
       retries: 3

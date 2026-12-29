@@ -10,7 +10,6 @@ from urllib.error import HTTPError, URLError
 from sqlalchemy.orm import Session
 
 from aiops_common.diagnosis_instructions import DIAGNOSIS_LOCALE_CAPABILITY
-from aiops_common.license import LicenseClaims
 from center.backend.app.services.assets import AssetRepository
 from center.backend.app.services.licenses import LicenseStatusRepository
 
@@ -124,14 +123,9 @@ def refresh_heartbeat(session: Session, client: CloudHeartbeatClient, center_ver
     if record is None:
         raise HeartbeatNotActivated("本地中心尚未激活许可证")
     try:
-        claims = LicenseClaims.from_payload(record.token_payload)
-    except (KeyError, TypeError, ValueError, AttributeError):
-        raise HeartbeatConflict("本地授权记录无效") from None
-    if claims.installation_id != record.installation_id or claims.license_id != record.license_id:
-        raise HeartbeatConflict("本地授权记录不匹配")
-    signed_token = repository.get_signed_license_token(claims.installation_id)
-    if not signed_token:
-        raise HeartbeatConflict("本地安装令牌缺失，请重新激活许可证")
+        claims, signed_token = repository.verify_installation(record)
+    except (TypeError, ValueError, AttributeError):
+        raise HeartbeatConflict("本地授权记录无效，请重新激活许可证") from None
     previous_status, previous_time = record.status, record.last_heartbeat_at
     asset_count = AssetRepository(session).count()
     session.commit()
@@ -139,6 +133,7 @@ def refresh_heartbeat(session: Session, client: CloudHeartbeatClient, center_ver
     def save(status: str, at: datetime | None, localized: bool = False) -> None:
         current = repository.latest()
         if (current is None or current.token_payload != claims.to_payload()
+                or repository.get_signed_license_token(claims.installation_id) != signed_token
                 or not repository.apply_heartbeat(
                     claims, previous_status=previous_status, previous_time=previous_time,
                     status=status, heartbeat_at=at, supports_diagnosis_locale=localized,

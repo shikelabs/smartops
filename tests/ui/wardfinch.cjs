@@ -57,9 +57,10 @@ async function test(browser, service) {
           const image = new Image();
           image.src = getComputedStyle(el).backgroundImage.match(/url\("([^"]+)"\)/)[1];
           await image.decode();
-          return { width: el.offsetWidth, height: el.offsetHeight };
+          return { width: el.offsetWidth, height: el.offsetHeight, naturalWidth: image.naturalWidth };
         });
         assert.equal(mark.width, mark.height);
+        if (width > 780) assert.equal(mark.naturalWidth, 1254);
         assert(width <= 780 ? mark.width <= 64 : mark.width >= 128);
         if (width === 390) await snapshot('login-mobile' + (lang === 'zh-CN' ? '-zh' : ''));
       }
@@ -377,7 +378,7 @@ async function test(browser, service) {
       await deny('/api/license/heartbeat', 403, '云端已拒绝当前安装授权，已切换为只读。');
       await page.getByRole('button', { name: 'Send heartbeat', exact: true }).click();
       await visible('WardFinch Cloud denied the installation license. Center is now read-only.');
-      await page.getByRole('tab', { name: 'Messaging', exact: true }).click();
+      await page.getByRole('tab', { name: 'Group alerts', exact: true }).click();
       await page.getByRole('combobox', { name: 'Delivery language for im_1' }).press('Enter');
       await page
         .locator('.ant-select-dropdown:visible .ant-select-item-option-content')
@@ -385,7 +386,65 @@ async function test(browser, service) {
         .click();
       await page.waitForTimeout(450);
       assert.equal(channel.locale, 'en-US');
-      await page.getByRole('tab', { name: 'Notifications', exact: true }).click();
+      await page.getByRole('button', { name: 'Add notification channel' }).click();
+      const channelDialog = page.getByRole('dialog');
+      const pick = async (provider) => {
+        await channelDialog.locator('.ant-select').first().click();
+        await page.locator('.ant-select-dropdown:visible .ant-select-item-option-content')
+          .filter({ hasText: provider }).click();
+      };
+      await channelDialog.locator('#webhook_url').fill('unused-fixture-url');
+      await channelDialog.locator('#signing_secret').fill('unused-fixture-signature');
+      await pick('WeCom');
+      assert.equal(await channelDialog.locator('#signing_secret').count(), 0);
+      assert.equal(await channelDialog.locator('#webhook_url').inputValue(), '');
+      await pick('Lark');
+      assert.equal(await channelDialog.locator('#signing_secret').inputValue(), '');
+      await pick('Telegram');
+      assert.equal(await channelDialog.locator('#webhook_url').count(), 0);
+      await page.setViewportSize({ width: 390, height: 900 });
+      await language('zh-CN');
+      await visible('机器人令牌');
+      await noOverflow();
+      const captureForm = async (name) => {
+        if (output) await channelDialog.locator('.ant-modal-content').screenshot({
+          path: path.join(output, 'center-notification-form' + name + '.png'), animations: 'disabled',
+        });
+      };
+      await captureForm('-zh');
+      await language('en-US');
+      await visible('Bot token');
+      await captureForm('');
+      await noOverflow();
+      await page.setViewportSize({ width: 1440, height: 970 });
+      await channelDialog.locator('#telegram_bot_token').fill('12345678:' + 'X'.repeat(35));
+      await channelDialog.locator('#telegram_chat_id').fill('-100000123');
+      await channelDialog.getByRole('button', { name: 'Save', exact: true }).click();
+      const telegram = page.locator('.reminder-row').filter({ hasText: 'im_2' });
+      await telegram.waitFor();
+      assert(!(await page.locator('body').innerText()).includes('-100000123'));
+      const testButton = telegram.getByRole('button', { name: 'Send test' });
+      await testButton.click();
+      await visible('Test message sent');
+      await telegram.getByRole('switch').click();
+      await visible('Notifications paused for this channel');
+      await telegram.getByText('Disabled', { exact: true }).waitFor();
+      assert(await testButton.isDisabled());
+      await telegram.getByRole('switch').click();
+      await telegram.getByText('Enabled', { exact: true }).waitFor();
+      assert(await testButton.isEnabled());
+      for (const lang of ['zh-CN', 'en-US']) {
+        await language(lang);
+        await page.waitForTimeout(300);
+        await snapshot('notifications' + (lang === 'zh-CN' ? '-zh' : ''));
+        for (const width of [360, 390, 768, 1440]) {
+          await page.setViewportSize({ width, height: 970 });
+          await page.waitForTimeout(160);
+          await noOverflow();
+          assert(await page.locator('.reminder-row').count() === 4);
+        }
+      }
+      await page.getByRole('tab', { name: 'Email', exact: true }).click();
       await page.getByRole('combobox', { name: 'Delivery language for Weekly report' }).press('Enter');
       await page
         .locator('.ant-select-dropdown:visible .ant-select-item-option-content')
@@ -394,6 +453,80 @@ async function test(browser, service) {
       await page.getByRole('button', { name: 'Save notification policy' }).click();
       await page.waitForTimeout(500);
       assert.equal(api.policy.event_locales.weekly_report, 'zh-CN');
+
+      await page.evaluate(() => { location.hash = 'incidents'; });
+      await page.locator('.ant-menu-item-selected').filter({ hasText: 'Incidents' }).waitFor();
+      assert.equal(new URL(page.url()).hash, '');
+
+      // A notification opens the signed-in review screen. No decision is sent on navigation or preview.
+      await page.clock.setFixedTime(new Date(now));
+      const reviewHash = 'a'.repeat(64);
+      const decisions = [];
+      const reconciled = [];
+      await page.route('**/api/approvals', (route) => route.fulfill({ json: { items: [{
+        approval_request_id: 'apr_ui', incident_id: 'inc_review', status: 'pending', risk_level: 'R1',
+        playbook_id: 'nginx_reload', requested_by_user_id: 7, params: { asset_id: 'asset_17' },
+        review_target: { hostname: 'edge-17', ip: '192.0.2.17', port: 22, asset_id: 'asset_17' },
+        review_hash: reviewHash, evidence_revision: 4, review_expires_at: '2026-12-28T15:06:44Z',
+      }] } }));
+      await page.route('**/api/approvals/apr_ui/approve', (route) => {
+        decisions.push([route.request().method(), route.request().headers()['if-match']]);
+        return route.fulfill({ json: { status: 'queued' } });
+      });
+      await page.route('**/api/action-runs', (route) => route.fulfill({ json: { items: [{
+        action_run_id: 'act_ui', approval_request_id: 'apr_old', status: 'uncertain',
+        verification_result: { status: 'not_verified', unconfirmed_phase: 'postcheck', execution_confirmed: true },
+      }] } }));
+      await page.route('**/api/action-runs/act_ui/reconcile', (route) => {
+        reconciled.push(route.request().postDataJSON());
+        return route.fulfill({ json: { status: 'success' } });
+      });
+      await page.goto('http://wardfinch.test/?notification=1#approvals');
+      await page.getByRole('button', { name: 'Review request', exact: true }).click({ timeout: 5000 });
+      const review = page.getByRole('dialog');
+      await review.getByText('edge-17', { exact: false }).waitFor();
+      await review.getByText('192.0.2.17', { exact: false }).waitFor();
+      await review.getByText('Reload Nginx', { exact: true }).waitFor();
+      const details = review.locator('details');
+      assert.equal(await details.getByText(reviewHash).isVisible(), false);
+      await noOverflow();
+      const approvalImage = async (name) => {
+        if (output) await review.locator('.ant-modal-content, .ant-modal-container').first().screenshot({
+          path: path.join(output, 'center-' + name + '.png'), animations: 'disabled',
+        });
+      };
+      await approvalImage('approval');
+      await details.locator('summary').click();
+      await details.getByText(reviewHash).waitFor();
+      await details.locator('summary').click();
+      await page.setViewportSize({ width: 390, height: 844 });
+      await noOverflow();
+      await approvalImage('approval-small');
+      await page.keyboard.press('Escape');
+      await review.waitFor({ state: 'hidden' });
+      await language('zh-CN');
+      await page.getByRole('button', { name: '核对申请', exact: true }).click();
+      await review.getByText('Nginx 重载', { exact: true }).waitFor();
+      await noOverflow();
+      await approvalImage('approval-small-zh');
+      await page.setViewportSize({ width: 1440, height: 970 });
+      await approvalImage('approval-zh');
+      await page.keyboard.press('Escape');
+      await review.waitFor({ state: 'hidden' });
+      await language('en-US');
+      await page.getByRole('button', { name: 'Review request', exact: true }).click();
+      assert.equal(decisions.length, 0);
+      await review.getByRole('button', { name: 'Approve', exact: true }).click();
+      await review.waitFor({ state: 'hidden' });
+      assert.deepEqual(decisions, [['POST', '"' + reviewHash + '"']]);
+      await page.getByRole('button', { name: 'Verify on site', exact: true }).click();
+      await visible('The command succeeded');
+      const confirmed = review.getByRole('button', { name: 'Confirm success' });
+      assert(await confirmed.isDisabled());
+      await review.getByRole('textbox').fill('Checked the running configuration on edge-17');
+      await confirmed.click();
+      await review.waitFor({ state: 'hidden' });
+      assert.deepEqual(reconciled, [{ outcome: 'confirmed_success', note: 'Checked the running configuration on edge-17' }]);
     } else {
       await language('zh-CN');
       await visible('退出');
@@ -598,6 +731,10 @@ async function test(browser, service) {
             'POST /api/security/baselines/gateway-01',
             'POST /api/security/baselines/gateway-01',
             'PUT /api/im/channels/im_1/locale',
+            'POST /api/im/channels',
+            'POST /api/im/channels/im_2/test',
+            'PUT /api/im/channels/im_2/enabled',
+            'PUT /api/im/channels/im_2/enabled',
             'PUT /api/notification-policies',
           ]
         : ['POST /api/auth/login'],
@@ -620,6 +757,28 @@ async function test(browser, service) {
     await page.close();
   }
 }
+async function testSignedOutReminder(browser, destination, label) {
+  const page = await browser.newPage({
+    locale: 'en-US', viewport: { width: 1280, height: 880 }, serviceWorkers: 'block',
+  });
+  try {
+    const { requests, errors } = await mockServices(page, 'center');
+    await page.goto('http://wardfinch.test/#' + destination);
+    await page.locator('.language-switch').selectOption('en-US');
+    await page.locator('input:not([type="password"])').first().fill('fixture');
+    assert.equal(new URL(page.url()).hash, '#' + destination);
+    assert(!requests.some(r => /\/api\/(incidents|approvals)/.test(r)));
+    await page.locator('input[type="password"]').fill('local-test-placeholder');
+    await page.locator('button[type="submit"]').click();
+    await page.locator('.ant-menu-item-selected').filter({ hasText: label }).waitFor();
+    assert.equal(new URL(page.url()).hash, '');
+    assert.deepEqual(requests.filter(r => !r.startsWith('GET ')), ['POST /api/auth/login']);
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+}
+
 (async () => {
   const browser = await chromium.launch({
     headless: true,
@@ -628,6 +787,9 @@ async function test(browser, service) {
   });
   try {
     await require('./preview.cjs')(browser);
+    await testSignedOutReminder(browser, 'incidents', 'Incidents');
+    await testSignedOutReminder(browser, 'approvals', 'Approvals');
+    console.log('Both reminders require sign-in and open without a decision');
     for (const service of ['center', 'cloud']) await test(browser, service);
   } finally {
     await browser.close();

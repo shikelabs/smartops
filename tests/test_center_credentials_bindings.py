@@ -11,7 +11,6 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from aiops_common.license import LicenseClaims
-from center.backend.app.services.licenses import LicenseStatusRepository
 from aiops_common.secret_envelope import open_secret, seal_secret
 from center.backend.app import main as center_main
 from center.backend.app.collector.runner import CommandOutput
@@ -21,6 +20,7 @@ from center.backend.app.models import Asset, AssetCredentialBinding, Credential,
 from center.backend.app.services.credentials import encrypt_credential_secret
 from center.backend.app.ssh.executor import resolve_ssh_connection_config
 from center.backend.app.state import state
+from license_support import install_signed_license
 
 
 @pytest.fixture
@@ -47,7 +47,7 @@ def center_client() -> Iterator[tuple[TestClient, Any]]:
     )
     state.last_heartbeat_at = datetime.now(timezone.utc)
     with session_factory() as session:
-        LicenseStatusRepository(session).upsert(state.license_claims, "active", state.last_heartbeat_at)
+        install_signed_license(session, state.license_claims, "active", state.last_heartbeat_at)
     try:
         yield TestClient(app), session_factory
     finally:

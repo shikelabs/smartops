@@ -13,4 +13,4 @@ rules:
     severity: high
     source_type: nginx_error_log
     match: "upstream timed out"
-signature: dev-release-signature
+signature: oWBRdri7-6i-HRZvzpIDbk0oYmiqwDsQ79Cshv2FHN81kndO7-Q82sQBVW9gbkKfyQl0y3pSHtl7Iot9fAOMBg

@@ -19,7 +19,11 @@ services:
   cloud-backend:
     image: smartops-cloud-backend:${SMARTOPS_IMAGE_TAG:-latest}
     restart: unless-stopped
+    volumes:
+      - "${SMARTOPS_CONFIG_DIR:-./.wardfinch}/issuer:/etc/wardfinch/issuer:ro"
     environment:
+      SMARTOPS_LICENSE_PUBLIC_KEY_FILE: /etc/wardfinch/issuer/license-public.pem
+      SMARTOPS_LICENSE_SIGNING_KEY_FILE: /etc/wardfinch/issuer/license-signing.pem
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-smartops}:${POSTGRES_PASSWORD:-smartops}@postgres:5432/${POSTGRES_DB:-smartops}
       SMARTOPS_CLOUD_AI_ENDPOINT: ${SMARTOPS_CLOUD_AI_ENDPOINT:-}
       SMARTOPS_CLOUD_AI_API_KEY: ${SMARTOPS_CLOUD_AI_API_KEY:-}

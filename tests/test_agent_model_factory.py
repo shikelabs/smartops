@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from cloud.backend.app.license_signer import sign_license_token
+from aiops_common.license import verify_license_token
+
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -10,7 +13,6 @@ from center.backend.app.agents.model_factory import (
     ai_runtime_registration_enabled,
     build_diagnosis_model_client,
     build_execution_task_planner,
-    build_interaction_model_client,
     codex_execution_enabled,
     configured_agent_model_transport,
 )
@@ -52,7 +54,7 @@ def _seed_license(
         claims,
         "active",
         last_heartbeat_at or datetime.now(timezone.utc),
-        signed_license_token=token,
+        signed_license_token=sign_license_token(claims) if token else None,
     )
 
 
@@ -120,7 +122,7 @@ class TestBuildDiagnosisModelClient:
 
         assert client is not None
         assert client._cloud_url == "http://codex-runtime.example.test:8090"
-        assert client._installation_token == "test-installation-token"
+        assert verify_license_token(client._installation_token).installation_id == _claims().installation_id
         assert client._session_id == "ags_1"
 
     def test_cloud_managed_test_transport_routes_analysis_to_cloud(self, monkeypatch) -> None:
@@ -149,26 +151,12 @@ class TestBuildDiagnosisModelClient:
             configured_agent_model_transport()
 
 
-class TestBuildInteractionModelClient:
-    def test_constructs_client_with_valid_license(self, monkeypatch) -> None:
-        engine, session_factory = create_sqlite_memory_session_factory()
-        initialize_database(engine)
-        with session_factory() as session:
-            _seed_license(session, _claims())
-
-        client = build_interaction_model_client("ags_2", session_factory=session_factory)
-
-        assert client is not None
-        assert client._installation_token == "test-installation-token"
-        assert client._session_id == "ags_2"
-
-
 class TestDispatcherRegistration:
     def test_supervisor_registered_without_license(self, db_session: Session) -> None:
         dispatcher = get_agent_dispatcher(db_session)
         assert dispatcher.has_handler("supervisor") is True
         assert dispatcher.has_handler("diagnosis") is False
-        assert dispatcher.has_handler("interaction") is False
+        assert dispatcher.has_handler("interaction") is True
 
     def test_diagnosis_registered_with_valid_license(self, db_session: Session) -> None:
         _seed_license(db_session, _claims())
@@ -199,7 +187,7 @@ class TestDispatcherRegistration:
         dispatcher = get_agent_dispatcher(db_session)
         assert dispatcher.has_handler("supervisor") is True
         assert dispatcher.has_handler("diagnosis") is False
-        assert dispatcher.has_handler("interaction") is False
+        assert dispatcher.has_handler("interaction") is True
 
     def test_detection_gate_uses_registered_handlers(self, db_session: Session) -> None:
         dispatcher = get_agent_dispatcher(db_session)

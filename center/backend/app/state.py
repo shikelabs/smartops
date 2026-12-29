@@ -5,12 +5,7 @@ from datetime import datetime, timedelta, timezone
 from itertools import count
 from typing import Any
 
-from aiops_common.approvals import ApprovalTokenService, InMemoryApprovalTokenStore
 from aiops_common.license import LicenseClaims, LicensePolicy, LicenseState
-
-
-CLOUD_SIGNING_SECRET = "dev-cloud-signing-secret"
-CENTER_APPROVAL_SECRET = "dev-center-approval-secret"
 
 
 @dataclass
@@ -32,7 +27,6 @@ class CenterState:
     _action_counter: count = field(default_factory=lambda: count(1))
     _collection_job_counter: count = field(default_factory=lambda: count(1))
     _collection_run_counter: count = field(default_factory=lambda: count(1))
-    approval_store: InMemoryApprovalTokenStore = field(default_factory=InMemoryApprovalTokenStore)
 
     def license_state(self) -> LicenseState:
         if self.license_claims is None:
@@ -40,13 +34,6 @@ class CenterState:
         return LicensePolicy(now=datetime.now(timezone.utc), heartbeat_timeout=timedelta(hours=24)).evaluate(
             self.license_claims,
             self.last_heartbeat_at,
-        )
-
-    def approval_tokens(self) -> ApprovalTokenService:
-        return ApprovalTokenService(
-            secret=CENTER_APPROVAL_SECRET,
-            store=self.approval_store,
-            ttl=timedelta(minutes=15),
         )
 
     def next_asset_id(self) -> str:

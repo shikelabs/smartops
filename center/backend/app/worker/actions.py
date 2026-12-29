@@ -15,6 +15,7 @@ from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from center.backend.app.action.authority import require_dispatch_authority
 from center.backend.app.action.playbook_executor import (
     CommandResult,
     execute_playbook,
@@ -25,6 +26,7 @@ from center.backend.app.agents.execution import _verify_approval_snapshot, final
 from center.backend.app.agents.modes import action_agents_take_over, configured_agent_runtime_mode
 from center.backend.app.agents.repository import TERMINAL_SESSION_STATUSES
 from center.backend.app.db.session import SessionLocal
+from center.backend.app.services.smtp_notifications import enqueue_policy_email
 from center.backend.app.license.guard_client import GuardClient
 from center.backend.app.models import (
     ActionRun,
@@ -132,6 +134,8 @@ def _execute_action_run(
             try:
                 return execute(command, timeout)
             except Exception:
+                if not dispatched:
+                    return CommandResult(command, "", "SSH precheck failed", 1)
                 # Transport exceptions can contain commands, credentials or remote text.
                 raise ValueError("remote command could not be confirmed") from None
 
@@ -157,7 +161,7 @@ def _execute_action_run(
             # Cancellation and manual reconciliation take precedence over stale results.
             return {"action_run_id": action_run_id, "status": current.status}
         status = "uncertain" if dispatched else "failed"
-        _finish_action(session, current, acquired, status, [])
+        _finish_action(session, current, acquired, status, [], unconfirmed_phase=phase if dispatched else None)
         if not dispatched:
             finalize_execution_task(session, action_run_id, status)
             raise
@@ -186,6 +190,15 @@ def _authorized_approval(session: Session, action: ActionRun, guard: GuardClient
     approval = session.get(ApprovalRequestModel, action.approval_request_id, populate_existing=True)
     if approval is None or approval.status != "approved":
         raise ValueError("action no longer approved")
+    if not action.session_id or not action.agent_task_id:
+        raise ValueError("unbound action is not eligible for dispatch")
+    if not approval.plan_id and (
+        action.action_run_id != f"act_{approval.approval_request_id}"
+        or task.input_refs.get("action_run_id") != action.action_run_id
+        or task.input_refs.get("approval_request_id") != approval.approval_request_id
+        or task.input_refs.get("actor_user_id") != approval.decided_by_user_id
+    ):
+        raise ValueError("approval does not match queued action")
     if approval.plan_id or action.plan_id or action.grant_id:
         grant = session.get(ExecutionGrant, action.grant_id, populate_existing=True) if action.grant_id else None
         if (grant is None or grant.status != "consumed" or grant.consumed_at is None
@@ -198,10 +211,11 @@ def _authorized_approval(session: Session, action: ActionRun, guard: GuardClient
         if (record is None or record.status != "executing" or record.agent_session_id != action.session_id
                 or plan is None):
             raise ValueError("execution grant task is no longer executing")
-        verify_grant_scope(record, plan, grant, approval)
+        verify_grant_scope(session, record, plan, grant, approval)
     if not guard.check_persisted_feature(session, "playbook_execution"):
         raise ValueError("license does not permit playbook execution")
     _verify_approval_snapshot(approval, session)
+    require_dispatch_authority(session, approval)
     return approval
 
 
@@ -293,6 +307,8 @@ def _finish_action(
     acquired: AcquiredAssetLeases | None,
     status: str,
     steps: list[Any],
+    *,
+    unconfirmed_phase: str | None = None,
 ) -> None:
     """Commit outcome, lease transition and audit in one transaction under the action lock."""
     uncertain = status == "uncertain"
@@ -302,6 +318,15 @@ def _finish_action(
     action.output_redacted = True
     action.exit_code = None if uncertain else (0 if status == "success" else 1)
     action.verification_result = _build_verification_result(status, steps)
+    if uncertain and unconfirmed_phase:
+        confirmed = unconfirmed_phase == "postcheck"
+        action.verification_result = {
+            "status": "not_verified",
+            "unconfirmed_phase": unconfirmed_phase,
+            "execution_confirmed": confirmed,
+            "summary": "命令已执行，恢复情况待核实" if confirmed else "执行结果待核实",
+            "checks": [],
+        }
     if action.grant_id:
         action.result_summary = ({"status": "uncertain", "checks": []} if uncertain
                                  else _safe_action_result_summary(status, steps))
@@ -318,10 +343,24 @@ def _finish_action(
             "approval_request_id": action.approval_request_id,
             "asset_ids": [lease.asset_id for lease in acquired.leases] if acquired else [],
             "status": status,
+            "unconfirmed_phase": unconfirmed_phase,
         },
         source="agent",
         result=status,
         summary="执行结果不确定，资产已隔离，需管理员手动确认" if uncertain else None,
+    )
+    label = {"success": "成功", "uncertain": "待现场复核"}.get(status, "失败")
+    enqueue_policy_email(
+        session,
+        "action_result",
+        f"玄雀 WardFinch 执行{label} · {action.action_run_id}",
+        f"执行记录 {action.action_run_id} 的结果为{label}。请登录本地中心查看验证详情。",
+        english=lambda: (
+            f"WardFinch Execution result · {action.action_run_id}",
+            f"Execution {action.action_run_id} is {status}. Review verification details in Center.",
+            None,
+        ),
+        idempotency_key=f"action_result:{action.action_run_id}:{status}",
     )
     session.commit()
 
@@ -349,6 +388,8 @@ def _build_playbook_executor(
         # 本执行器仅接受一个已复核的目标。
         asset_id = asset_ids[0]
         output = ssh_executor(asset_id, command, timeout)
+        if output.outcome_unknown:
+            raise ValueError("SSH command outcome unknown")
         return CommandResult(
             command=command,
             stdout=output.stdout,

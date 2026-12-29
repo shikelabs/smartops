@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 from typing import Annotated, Any, Callable, Literal
 
-import yaml
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
@@ -233,12 +232,15 @@ def _find_existing_approval(
             ApprovalRequestModel.agent_task_id == agent_task_id,
         )
     ).all()
-    expected_snapshot = snapshot.model_dump(mode="json")
+    from center.backend.app.services.incidents import bind_approval_license
+
+    expected_snapshot = bind_approval_license(session, snapshot.model_dump(mode="json"))
     return next(
         (
             candidate
             for candidate in candidates
             if candidate.risk_level == request.risk_level
+            and candidate.requested_by_user_id == request.actor_user_id
             and candidate.action_snapshot == expected_snapshot
         ),
         None,
@@ -314,11 +316,9 @@ def build_approval_snapshot(request: ApprovalAgentRequest) -> ApprovalSnapshot:
 
 def _resolve_playbook_path(playbook_id: str) -> Path:
     """查找 Playbook 文件路径，供快照哈希计算使用。"""
-    root = Path(__file__).resolve().parents[4] / "playbooks"
-    for path in root.glob("**/*.yaml"):
-        if (yaml.safe_load(path.read_text()) or {}).get("id") == playbook_id:
-            return path
-    raise FileNotFoundError(f"playbook not found: {playbook_id}")
+    from center.backend.app.action.playbook_executor import registered_playbook_path
+
+    return registered_playbook_path(playbook_id)
 
 
 def _sha256_hex(data: bytes) -> str:
@@ -376,8 +376,8 @@ def _deliver_approval_notifications_impl(
     approval_request_id: str,
     public_base_url: str,
 ) -> None:
-    from center.backend.app.state import state
-    from center.backend.app.im.webhook import build_approval_message, send_webhook
+    from center.backend.app.agents.interaction import InteractionAgent
+    from center.backend.app.im.webhook import send_webhook
     from center.backend.app.services.im_channels import (
         IMChannelRepository,
         open_signing_secret,
@@ -387,29 +387,13 @@ def _deliver_approval_notifications_impl(
     approval = session.get(ApprovalRequestModel, approval_request_id)
     if approval is None:
         return
-    token_service = state.approval_tokens()
-    approve_token = token_service.issue(
-        approval_request_id=approval_request_id,
-        action="approve",
-        risk_level=approval.risk_level,
-        channel_id=approval.channel_id,
-        approval_group=approval.approval_group,
-    )
-    approval_url = f"{public_base_url}/api/public/approvals/{approve_token}"
 
     channel_repo = IMChannelRepository(session)
     channel = channel_repo.get(approval.channel_id)
     if channel is None or not channel.enabled:
         return
-    message = build_approval_message(
-        title=(
-            f"Approval required · {approval.playbook_id} (incident {approval.incident_id})"
-            if channel.locale == "en-US"
-            else f"需要审批：{approval.playbook_id}（事件 {approval.incident_id}）"
-        ),
-        locale=channel.locale,
-        approval_url=approval_url,
-        risk_level=approval.risk_level,
+    message = InteractionAgent.reminder(
+        "approval", locale=channel.locale, risk_level=approval.risk_level, public_base_url=public_base_url,
     )
     try:
         send_webhook(
@@ -435,7 +419,7 @@ def _deliver_approval_notifications_impl(
             {
                 "channel_id": channel.channel_id,
                 "channel_type": channel.channel_type,
-                "error": str(exc),
+                "error_type": type(exc).__name__,
             },
             source="agent",
             result="failed",

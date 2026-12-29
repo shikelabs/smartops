@@ -7,6 +7,19 @@ smartops-cloud-linux-amd64-<version>.run
 smartops-center-linux-amd64-<version>.run
 ```
 
+[English release guide](../../docs/en-US/release.md)
+
+## 发布方签名
+
+在根目录使用 Python 3.11+、PyYAML 和 cryptography，运行 `python3 -m scripts.sign_catalog` 核对六个操作模板和三份静态规则。当前仓库公钥对应一次性开发签名。正式构建前，在独立发布环境中使用仓库外、仅所有者可读的 Ed25519 PKCS8 私钥替换发布方公钥并重签。
+
+```sh
+python3 -m scripts.sign_catalog --sign-with /secure/catalog.pem --replace-publisher
+python3 -m scripts.sign_catalog
+```
+
+复核公钥与签名后记录交付版本。后续内容更新只用 `--sign-with`。发布方、安装包和 Cloud 许可签发分别管理密钥。校验通过仅证明内容与当前公钥匹配，发布时还要核对公钥归属。
+
 ## 正式构建
 
 发布签名私钥必须保存在仓库外，并通过环境变量传入：

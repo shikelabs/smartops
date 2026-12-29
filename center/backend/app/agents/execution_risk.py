@@ -11,6 +11,8 @@ from sqlalchemy.orm import Session
 from aiops_common.agent_contracts import RiskProposal
 from aiops_common.crypto import canonical_json, sha256_hex
 from aiops_common.safe_text import assert_no_secret_material
+from center.backend.app.action.authority import require_remote_writes
+from center.backend.app.action.playbook_executor import load_registered_playbook
 from center.backend.app.action.execution_capabilities import (
     CODEX_AGENT_TOOL_NAME,
     CODEX_EXECUTION_TOOL_NAMES,
@@ -22,17 +24,17 @@ from center.backend.app.action.execution_capabilities import (
 from center.backend.app.agents.approval import ApprovalAgentRequest, build_approval_snapshot
 from center.backend.app.agents.model_client import AgentModelClient
 from center.backend.app.agents.modes import effective_session_runtime_mode
-from center.backend.app.agents.repository import AgentRuntimeRepository, ClaimedAgentTask
+from center.backend.app.agents.repository import AgentRuntimeRepository, ClaimedAgentTask, TERMINAL_SESSION_STATUSES
 from center.backend.app.agents.runtime import AgentDispatchResult
 from center.backend.app.models import (
     AgentCodexRun,
     AgentSession,
+    AgentTask,
     ApprovalRequest,
     ExecutionGrant,
     ExecutionPlanSnapshot,
     ExecutionTask,
     RiskAssessment,
-    User,
 )
 from center.backend.app.schemas import ApprovalRequestCreate
 from center.backend.app.services.audit import record_audit
@@ -294,13 +296,16 @@ class ExecutionRiskApprovalAgent:
                     "risk_level": assessment.effective_risk,
                 }
             )
-        if assessment.effective_risk == "R3" or (
+        generic_write = is_codex_agent_tool(record.capability_id) and (
+            assessment.effective_risk != "R0" or plan.required_privilege != "read"
+        )
+        if generic_write or assessment.effective_risk == "R3" or (
             runtime.runtime_mode == "diagnosis" and assessment.effective_risk != "R0"
         ):
             record.status = "blocked"
             record.current_phase = "risk"
             record.failure_category = (
-                "risk_r3_blocked"
+                "unregistered_write" if generic_write else "risk_r3_blocked"
                 if assessment.effective_risk == "R3"
                 else "diagnosis_mode_write_blocked"
             )
@@ -331,7 +336,7 @@ class ExecutionRiskApprovalAgent:
                 issued_by="risk_policy:auto",
                 approval=approval,
             )
-            execution_task = self._queue_execution(record, plan, grant)
+            execution_task = queue_granted_execution(self.session, record, plan, grant)
             ExecutionWorkflowRepository(self.session).append_event(
                 record.execution_task_id,
                 producer="approval",
@@ -341,7 +346,9 @@ class ExecutionRiskApprovalAgent:
                 causation_id=task.task_id,
             )
             if self.task_enqueuer is not None:
-                self.task_enqueuer(execution_task.task_id)
+                from center.backend.app.scheduler.agents import publish_agent_task
+
+                publish_agent_task(self.session, execution_task.task_id, self.task_enqueuer)
             return AgentDispatchResult.completed(
                 {
                     "execution_task_id": record.execution_task_id,
@@ -402,7 +409,7 @@ class ExecutionRiskApprovalAgent:
             )
             self.session.add(approval)
             record.approval_request_id = approval.approval_request_id
-            self.session.commit()
+            self.session.flush()
             self.session.refresh(approval)
             return approval
         tool_name = _plan_tool_name(plan)
@@ -436,7 +443,7 @@ class ExecutionRiskApprovalAgent:
             )
             self.session.add(approval)
             record.approval_request_id = approval.approval_request_id
-            self.session.commit()
+            self.session.flush()
             self.session.refresh(approval)
             return approval
         snapshot = build_execution_tool_snapshot(
@@ -470,7 +477,7 @@ class ExecutionRiskApprovalAgent:
         )
         self.session.add(approval)
         record.approval_request_id = approval.approval_request_id
-        self.session.commit()
+        self.session.flush()
         self.session.refresh(approval)
         return approval
 
@@ -508,6 +515,7 @@ class ExecutionRiskApprovalAgent:
                 ),
                 requested_by_user_id=record.requested_by_user_id,
                 agent_task_id=task.task_id,
+                commit=False,
             )
             approval.plan_id = plan.plan_id
             approval.plan_hash = plan.plan_hash
@@ -561,6 +569,7 @@ class ExecutionRiskApprovalAgent:
                 ),
                 requested_by_user_id=record.requested_by_user_id,
                 agent_task_id=task.task_id,
+                commit=False,
             )
             approval.plan_id = plan.plan_id
             approval.plan_hash = plan.plan_hash
@@ -614,6 +623,7 @@ class ExecutionRiskApprovalAgent:
             ),
             requested_by_user_id=record.requested_by_user_id,
             agent_task_id=task.task_id,
+            commit=False,
         )
         approval.plan_id = plan.plan_id
         approval.plan_hash = plan.plan_hash
@@ -644,33 +654,6 @@ class ExecutionRiskApprovalAgent:
                 "approval_request_id": approval.approval_request_id,
             }
         )
-
-    def _queue_execution(
-        self,
-        record: ExecutionTask,
-        plan: ExecutionPlanSnapshot,
-        grant: ExecutionGrant,
-    ):
-        queued = AgentRuntimeRepository(self.session).enqueue_task(
-            record.agent_session_id or "",
-            "execution_verification",
-            "按不可变授权执行并验证任务",
-            {
-                "workflow_kind": "operator_execution",
-                "execution_task_id": record.execution_task_id,
-                "plan_id": plan.plan_id,
-                "grant_id": grant.grant_id,
-            },
-            f"execution-run:{record.execution_task_id}:{grant.grant_hash}",
-            max_attempts=1,
-        )
-        persisted = self.session.get(ExecutionTask, record.execution_task_id)
-        assert persisted is not None
-        persisted.status = "execution_queued"
-        persisted.current_phase = "execution"
-        persisted.version += 1
-        self.session.commit()
-        return queued
 
     def _resume_existing(
         self,
@@ -733,14 +716,21 @@ def issue_execution_grant(
     approval: ApprovalRequest | None = None,
 ) -> ExecutionGrant:
     runtime = session.get(AgentSession, record.agent_session_id, populate_existing=True) if record.agent_session_id else None
-    if runtime is None or effective_session_runtime_mode(runtime.runtime_mode) != "active":
+    if (runtime is None or runtime.status in TERMINAL_SESSION_STATUSES
+            or effective_session_runtime_mode(runtime.runtime_mode) != "active"):
         raise ValueError("execution grant is disabled for this runtime mode")
+    if assessment.effective_risk != "R0":
+        require_remote_writes()
+    if assessment.policy_hash != active_policy_snapshot(session).policy_hash:
+        raise ValueError("风险策略已变化，请重新评估。")
     now = datetime.now(timezone.utc)
     policy = policy_snapshot_by_hash(session, assessment.policy_hash)
     limits = level_policy(policy.document, assessment.effective_risk)
     tool_names = sorted({str(item["tool_name"]) for item in (plan.tool_intents or [])})
     codex_agent_execution = is_codex_agent_tool(record.capability_id)
     if codex_agent_execution:
+        if plan.required_privilege != "read" or assessment.effective_risk != "R0":
+            raise ValueError("通用工具仅允许只读检查。")
         tool_names = list(CODEX_EXECUTION_TOOL_NAMES)
     if not record.capability_id:
         tool_names = sorted(set(tool_names) | {"execution.verify.v1"})
@@ -751,37 +741,19 @@ def issue_execution_grant(
         allowed_commands = []
     elif record.capability_id:
         capability = get_execution_capability(_plan_tool_name(plan))
+        if (capability.tool_name != record.capability_id or capability.required_privilege != plan.required_privilege
+                or RISK_ORDER[assessment.effective_risk] < RISK_ORDER[capability.risk_level]):
+            raise ValueError("已注册操作的权限或风险范围已变化。")
         allowed_paths = [str(params["path"])] if params.get("path") else []
         allowed_commands = [step.command for step in capability.render_commands(params)]
     else:
+        if not record.playbook_id or record.playbook_id != (plan.command_scope or {}).get("playbook_id"):
+            raise ValueError("受控操作范围不一致。")
         allowed_paths = []
-        allowed_commands = []
+        allowed_commands = load_registered_playbook(record.playbook_id).render_commands(params)
     default_max_tool_calls = 16 if codex_agent_execution else 1 if record.capability_id else 4
     max_tool_calls = min(default_max_tool_calls, int(limits["max_tool_calls"]))
     grant_ttl_minutes = min(15, int(limits["grant_ttl_minutes"]))
-    payload = {
-        "execution_task_id": record.execution_task_id,
-        "plan_id": plan.plan_id,
-        "plan_hash": plan.plan_hash,
-        "risk_assessment_id": assessment.risk_assessment_id,
-        "asset_ids": list(plan.asset_ids),
-        "allowed_tools": tool_names,
-        "allowed_commands": allowed_commands,
-        "allowed_paths": allowed_paths,
-        "allowed_network_targets": network_targets,
-        "max_privilege": plan.required_privilege,
-        "max_tool_calls": max_tool_calls,
-        "timeout_seconds": 300,
-        "issued_by": issued_by,
-        "approval_request_id": approval.approval_request_id if approval else None,
-        "policy_version": assessment.policy_version,
-        "policy_hash": assessment.policy_hash,
-    }
-    assert_no_secret_material(payload, path="execution_grant")
-    grant_hash = sha256_hex(canonical_json(payload))
-    existing = session.scalar(select(ExecutionGrant).where(ExecutionGrant.grant_hash == grant_hash))
-    if existing is not None:
-        return existing
     grant = ExecutionGrant(
         grant_id=f"grant_{uuid4().hex}",
         execution_task_id=record.execution_task_id,
@@ -799,9 +771,13 @@ def issue_execution_grant(
         expires_at=now + timedelta(minutes=grant_ttl_minutes),
         issued_by=issued_by,
         approval_request_id=approval.approval_request_id if approval else None,
-        grant_hash=grant_hash,
+        created_at=now,
         status="active",
     )
+    grant.grant_hash = _grant_digest(grant, assessment)
+    existing = session.scalar(select(ExecutionGrant).where(ExecutionGrant.grant_hash == grant.grant_hash))
+    if existing is not None:
+        return existing
     session.add(grant)
     record_audit(
         session,
@@ -819,9 +795,45 @@ def issue_execution_grant(
         risk_level=assessment.effective_risk,
         summary="已生成一次性执行授权",
     )
-    session.commit()
-    session.refresh(grant)
+    session.flush()
     return grant
+
+
+def _grant_digest(grant: ExecutionGrant, assessment: RiskAssessment) -> str:
+    # Exclude the mutable receipt and counters. Expiry is bounded by the frozen policy below.
+    payload = {
+        field: getattr(grant, field)
+        for field in (
+            "execution_task_id", "plan_id", "plan_hash", "risk_assessment_id", "asset_ids", "allowed_tools",
+            "allowed_commands", "allowed_paths", "allowed_network_targets", "max_privilege", "max_tool_calls",
+            "timeout_seconds", "issued_by", "approval_request_id",
+        )
+    }
+    payload.update(policy_version=assessment.policy_version, policy_hash=assessment.policy_hash)
+    assert_no_secret_material(payload, path="execution_grant")
+    return sha256_hex(canonical_json(payload))
+
+
+def verify_grant_terms(session: Session, grant: ExecutionGrant, approval: ApprovalRequest) -> None:
+    assessment = session.get(RiskAssessment, grant.risk_assessment_id, populate_existing=True) if grant.risk_assessment_id else None
+    current = active_policy_snapshot(session)
+    if (
+        assessment is None or assessment.plan_id != grant.plan_id or assessment.plan_hash != grant.plan_hash
+        or assessment.execution_task_id != grant.execution_task_id or assessment.effective_risk != approval.risk_level
+        or assessment.policy_version != approval.policy_version or approval.policy_version != current.version
+        or assessment.policy_hash != approval.policy_hash or approval.policy_hash != current.policy_hash
+        or grant.grant_hash != _grant_digest(grant, assessment)
+    ):
+        raise ValueError("执行授权或风险策略已变化，请重新评估。")
+    limits = level_policy(current.document, assessment.effective_risk)
+    duration = timedelta(minutes=min(15, int(limits["grant_ttl_minutes"])))
+    if (
+        not 0 <= grant.tool_call_count <= grant.max_tool_calls <= int(limits["max_tool_calls"])
+        or grant.max_tool_calls < 1 or len(grant.asset_ids) > int(limits["max_assets"])
+        or grant.expires_at - grant.created_at != duration
+        or grant.timeout_seconds <= 0 or grant.timeout_seconds > 300
+    ):
+        raise ValueError("执行授权期限或预算已变化，请重新评估。")
 
 
 def _plan_tool_name(plan: ExecutionPlanSnapshot) -> str:
@@ -837,72 +849,88 @@ def _plan_tool_name(plan: ExecutionPlanSnapshot) -> str:
     return names[0]
 
 
-def approve_execution_plan(
-    session: Session,
-    approval: ApprovalRequest,
-    *,
-    decided_by_user_id: int | None,
-) -> ExecutionGrant:
-    """Atomically validate a human decision against the current plan and issue its grant."""
-    if configured_agent_runtime_mode() != "active":
-        raise ValueError("execution approval is disabled for this runtime mode")
-    if approval.status != "pending" or not approval.plan_id or not approval.plan_hash:
-        raise ValueError("审批状态或计划绑定无效")
-    record = session.get(ExecutionTask, approval.incident_id)
-    plan = session.get(ExecutionPlanSnapshot, approval.plan_id)
-    assessment = session.scalar(
-        select(RiskAssessment).where(
-            RiskAssessment.execution_task_id == approval.incident_id,
-            RiskAssessment.plan_id == approval.plan_id,
-            RiskAssessment.plan_hash == approval.plan_hash,
-            RiskAssessment.policy_hash == approval.policy_hash,
-        )
-    )
-    if (
-        record is None
-        or plan is None
-        or assessment is None
-        or record.active_plan_id != plan.plan_id
-        or plan.plan_hash != approval.plan_hash
-        or assessment.policy_version != approval.policy_version
-    ):
-        raise ValueError("审批绑定的计划或风险策略已失效")
-    decider = session.get(User, decided_by_user_id) if decided_by_user_id is not None else None
-    if decided_by_user_id is not None and (decider is None or not decider.is_active):
-        raise ValueError("审批用户不存在或已停用")
-    if approval.risk_level == "R2" and (decider is None or decider.role != "system_admin"):
-        raise PermissionError("R2 任务必须由系统管理员审批")
-    if decider is not None and decider.role not in {"operations_user", "system_admin"}:
-        raise PermissionError("当前用户没有任务审批权限")
-
-    approval.status = "approved"
-    approval.decided_by_user_id = decided_by_user_id
-    approval.decided_at = datetime.now(timezone.utc)
-    record.status = "authorized"
-    record.current_phase = "approval"
-    record.version += 1
-    session.flush()
-    grant = issue_execution_grant(
-        session,
-        record=record,
-        plan=plan,
-        assessment=assessment,
-        issued_by=(f"user:{decided_by_user_id}" if decided_by_user_id is not None else "user:auth_disabled"),
-        approval=approval,
-    )
-    ExecutionWorkflowRepository(session).append_event(
-        record.execution_task_id,
-        producer="approval",
-        event_type="approval.decided",
-        payload={
-            "approval_request_id": approval.approval_request_id,
-            "decision": "approved",
+def queue_granted_execution(
+    session: Session, record: ExecutionTask, plan: ExecutionPlanSnapshot, grant: ExecutionGrant,
+) -> AgentTask:
+    """Both policy and human decisions persist the same one-attempt task before publication."""
+    if grant.status != "active" or record.active_plan_id != grant.plan_id or plan.plan_id != grant.plan_id:
+        raise ValueError("执行授权无效。")
+    queued = AgentRuntimeRepository(session).enqueue_task(
+        record.agent_session_id or "",
+        "execution_verification",
+        "按不可变授权执行并验证任务",
+        {
+            "workflow_kind": "operator_execution",
+            "execution_task_id": record.execution_task_id,
+            "plan_id": plan.plan_id,
             "grant_id": grant.grant_id,
         },
-        correlation_id=record.execution_task_id,
-        causation_id=approval.agent_task_id,
+        f"execution-run:{record.execution_task_id}:{grant.grant_hash}",
+        max_attempts=1,
+        commit=False,
     )
-    return grant
+    record.status = "execution_queued"
+    record.current_phase = "execution"
+    record.version += 1
+    session.flush()
+    return queued
+
+
+def decide_execution_plan(session: Session, approval: ApprovalRequest) -> AgentTask | None:
+    """Apply the claimed console decision inside the caller's transaction."""
+    record = session.get(ExecutionTask, approval.incident_id, with_for_update=True, populate_existing=True)
+    if (
+        record is None or record.status != "pending_approval"
+        or record.active_plan_id != approval.plan_id
+        or record.approval_request_id != approval.approval_request_id
+        or record.requested_by_user_id != approval.requested_by_user_id
+        or not record.agent_session_id or not approval.agent_task_id
+    ):
+        raise ValueError("审批绑定的任务或计划已失效。")
+    previous = session.get(AgentTask, approval.agent_task_id, populate_existing=True)
+    if (previous is None or previous.session_id != record.agent_session_id
+            or previous.agent_type != "approval" or previous.status != "waiting_external"
+            or previous.input_refs.get("plan_id") != approval.plan_id
+            or previous.input_refs.get("execution_task_id") != record.execution_task_id):
+        raise ValueError("审批任务已失效。")
+    queued = None
+    details = {"approval_request_id": approval.approval_request_id, "decision": approval.status}
+    if approval.status == "approved":
+        plan = session.get(ExecutionPlanSnapshot, approval.plan_id, populate_existing=True)
+        assessment = session.scalar(
+            select(RiskAssessment).where(
+                RiskAssessment.execution_task_id == approval.incident_id,
+                RiskAssessment.plan_id == approval.plan_id,
+                RiskAssessment.plan_hash == approval.plan_hash,
+                RiskAssessment.policy_hash == approval.policy_hash,
+                RiskAssessment.policy_version == approval.policy_version,
+                RiskAssessment.effective_risk == approval.risk_level,
+            )
+        )
+        if (plan is None or assessment is None or plan.plan_hash != approval.plan_hash
+                or plan.execution_task_id != record.execution_task_id
+                or approval.risk_level not in {"R1", "R2"}):
+            raise ValueError("审批绑定的计划或风险策略已失效。")
+        grant = issue_execution_grant(
+            session, record=record, plan=plan, assessment=assessment,
+            issued_by=f"user:{approval.decided_by_user_id}", approval=approval,
+        )
+        queued = queue_granted_execution(session, record, plan, grant)
+        details["grant_id"] = grant.grant_id
+    else:
+        record.status = "rejected"
+        record.current_phase = "completed"
+        record.version += 1
+        for grant in session.scalars(select(ExecutionGrant).where(
+            ExecutionGrant.execution_task_id == record.execution_task_id, ExecutionGrant.status == "active",
+        )):
+            grant.status = "revoked"
+    ExecutionWorkflowRepository(session).append_event(
+        record.execution_task_id, producer="approval", event_type="approval.decided",
+        payload=details, correlation_id=record.execution_task_id, causation_id=approval.agent_task_id,
+        commit=False,
+    )
+    return queued
 
 
 __all__ = [
@@ -911,6 +939,6 @@ __all__ = [
     "POLICY_VERSION",
     "RiskPolicyEngine",
     "RiskPolicyResult",
-    "approve_execution_plan",
+    "decide_execution_plan",
     "issue_execution_grant",
 ]

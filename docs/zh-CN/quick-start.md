@@ -23,7 +23,18 @@ chmod +x "$bundle"
 
 ## 2. 安装本地中心
 
-**全新安装**　可在云授权后台「发布包」生成以下命令。将示例域名替换为服务方确认的 HTTPS API 地址。默认使用本机入口，登录后再激活许可。已有部署直接跳到第 4 节。
+### 激活前准备信任材料
+
+1. 独立部署的 Cloud 首次安装在 `/etc/smartops/issuer/` 生成 `license-signing.pem` 和 `license-public.pem`。签发私钥保持 `0600`，仅在服务商侧单独加密备份。客户通过可信渠道核对公钥指纹，只把公钥放进 Center 的 `/etc/smartops/trust/license-public.pem`。若使用安装时激活，先放好公钥。源码一体安装默认使用 `deploy/docker-compose/.wardfinch/` 并自动复制公钥。
+2. 用独立渠道核对每台试点资产的 SSH 主机公钥，在 `trust/known_hosts` 中按 OpenSSH 格式登记资产 IP 和公钥。非默认端口使用 `[192.0.2.17]:2222` 形式。身份缺失或变更时先复核资产。不要关闭校验。
+3. 先备份数据库、原加密密钥和配置。升级 Cloud 并分发公钥。旧激活码和共享密钥令牌均须替换。在 Cloud 后端容器的私密交互终端执行 `python -m scripts.rotate_activation 许可编号`。使用已绑定验证器的管理员账号，按提示输入密码和新动态码。通过受控渠道交接一次性显示的新激活码。切勿将它放在命令行或工单里。
+4. 升级 Center 前，将原配置的 `SMARTOPS_LICENSE_KEY` 留空，或在受保护的配置中替换为新码。留空时升级后由本地管理员登录激活。沿用客户、许可及机器指纹，再次激活会分配新安装编号，旧审批和授权须重新申请。换码只影响后续激活。已签发的令牌须分别通过吊销许可或撤下相应公钥处理。
+5. 常规签发密钥轮换时，两端先同时信任新旧公钥，再切换签发密钥，确认所有安装已换证后撤下旧公钥。私钥泄露时立即撤下对应公钥并重新签发。
+6. 回退前关闭远程变更并停止相关消费者，保留未知结果的隔离。恢复配套的服务版本、配置、数据库与密钥。未完成现场复核前不得重放旧动作。
+
+### 全新安装
+
+在云授权后台「发布包」生成以下命令。将示例域名替换为服务方确认的 HTTPS API 地址。默认使用本机入口，登录后再激活许可。已有部署直接跳到第 4 节。
 
 ```sh
 cloud_url=https://cloud.example.org
@@ -100,6 +111,41 @@ sudo "$bundle" mfa-enable --lang zh-CN
 ### 跟踪一项风险
 
 在「事件与调查」打开详情，展开「风险跟踪」。管理员核对证据后选择下一状态、确认理由并记录。整改后进入「待复核」，再运行同一巡检。Nginx 和 Caddy 的服务或配置恢复有明确证据后才可确认已解决。接受风险、误报和临时豁免需要到期时间。复核不会执行任何远程命令。
+
+### 群通知
+
+管理员在「系统设置 → 群通知」中点击「新增通知通道」，按目的地分别选择中文或英文。
+
+| 通道 | 填写内容 |
+|---|---|
+| 钉钉 | 自定义机器人 Webhook。启用签名时填签名密钥。使用关键词时可选 `WardFinch`。 |
+| 企业微信 | 企业微信群机器人完整 Webhook。 |
+| 飞书 / Lark | 选择同一通道类型，粘贴对应平台的自定义机器人 Webhook。开启签名时填签名密钥。 |
+| Telegram | 添加有发言权限的机器人。分别填令牌和数字会话 ID 或 `@频道用户名`。仅使用 [sendMessage](https://core.telegram.org/bots/api#sendmessage)。 |
+
+启用、保存并「发送测试」。请核对群和语言。事件提醒发往所有已启用的通道。审批申请可选一个通道，默认仅在控制台处理。需要暂停通知时关闭该通道的开关。SMTP 在「邮件通知」单独设置。
+
+把 `SMARTOPS_PUBLIC_BASE_URL` 配成可访问的 HTTPS 控制台根地址，例如 `https://ops.example.org`。未配置合规地址时只发文字。用户登录后进入事件或审批列表。群内无法查看原始证据、发送指令或作出决定。不要把 Webhook、签名密钥或令牌复制到工单。
+
+升级会停止同一 Compose 项目的旧版私聊网关并保留历史配置。另行部署过旧网关的客户应先停用它，撤销外部凭据。自建转发地址不再投递，请改用平台官方地址。
+
+![四种群通知通道（示例配置）](../images/wardfinch-notifications-zh-CN.png)
+
+[查看手机端 Telegram 配置表单](../images/wardfinch-notification-form-zh-CN.png)
+
+### 试点前检查
+
+先在可信 HTTPS 反向代理后启用 `SMARTOPS_SECURE_COOKIES=1`，保持 `SMARTOPS_AUTH_DISABLED=0`，为所有管理员绑定验证器。完成资产登记后，在安装机替换 `ASSET_ID` 执行只读检查。
+
+```sh
+export SMARTOPS_CONFIG_DIR=/etc/smartops
+docker compose --env-file /etc/smartops/center.env -f /opt/smartops/center/current/compose.yaml \
+  exec -T center-backend python -m scripts.check_release_readiness center --asset-id ASSET_ID --lang zh-CN
+```
+
+服务商在 Cloud 容器运行 `python -m scripts.check_release_readiness cloud --public-url https://cloud.example.org`。该工具仅读取本地配置和数据库。现场还要实际核验 TLS 证书、登录、Cookie 属性、签发方公钥及主机身份。
+
+默认保持 `SMARTOPS_REMOTE_WRITES_ENABLED=0`。只读验收通过后，仅在隔离试点将 `SMARTOPS_AGENT_RUNTIME_MODE` 与 `SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE` 同设为 `active`，并显式设置 `SMARTOPS_REMOTE_WRITES_ENABLED=1`。更新所有相关服务后在上述命令末尾加 `--writes` 验证。使用两个独立账号完成一次受控操作。恢复只读后重新运行检查。
 
 ## 4. 升级与恢复
 

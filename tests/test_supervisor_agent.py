@@ -294,7 +294,9 @@ def test_observation_request_creates_observation_task(session: Session) -> None:
         "asset_ids": ["asset_web"],
         "template_id": "nginx_basic_collect",
         "purpose": "diagnosis_followup",
-        "requested_checks": [],
+        "requested_checks": [
+            "collect_nginx_error", "collect_nginx_access_5xx", "check_nginx_service_status", "check_nginx_config_status",
+        ],
     }
     state = session.get(AgentSupervisorState, runtime_session.session_id)
     assert state.stage == "observing"

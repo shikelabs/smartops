@@ -4,6 +4,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from center.backend.app.agents.modes import configured_agent_runtime_mode, observation_agent_takes_over
@@ -44,8 +45,7 @@ def persist_collection_result(
             ended_at=now,
         )
         session.add(run)
-    for event in result.events:
-        _upsert_log_event(session, event)
+    _store_log_events(session, result.events)
 
     incidents: list[Incident] = []
     delivery_ids: list[str] = []
@@ -124,11 +124,32 @@ def defer_collection_result_commits(session: Session) -> Iterator[None]:
             session.info["defer_collection_result_commits"] = previous
 
 
-def _upsert_log_event(session: Session, event: CollectedLogEvent) -> LogEvent:
-    event_id = event.event_id or f"{event.collection_run_id}_{event.source_type}_{event.fingerprint}"
-    record = session.get(LogEvent, event_id)
-    if record is None:
-        record = LogEvent(
+def _event_identity(row: LogEvent | CollectedLogEvent) -> tuple:
+    return row.collection_run_id, row.asset_id, row.source_type, row.fingerprint, row.message
+
+
+def _store_log_events(session: Session, events: list[CollectedLogEvent]) -> None:
+    # Autoflush is off. Compare pending duplicates as well as previously stored citations.
+    unique: dict[str, CollectedLogEvent] = {}
+    for event in events:
+        key = event.event_id or f"{event.collection_run_id}_{event.source_type}_{event.fingerprint}"
+        first = unique.setdefault(key, event)
+        if first is not event and _event_identity(first) != _event_identity(event):
+            raise ValueError("Conflicting log event identity")
+
+    keys = list(unique)
+    # Keep IN lists below SQLite's legacy parameter limit and bound the replay working set.
+    batch_size = 500
+    for start in range(0, len(keys), batch_size):
+        batch = keys[start:start + batch_size]
+        rows = session.scalars(select(LogEvent).where(LogEvent.event_id.in_(batch)))
+        for row in rows:
+            if _event_identity(row) != _event_identity(unique.pop(row.event_id)):
+                raise ValueError("Conflicting log event identity")
+
+    # A replay must not change the time or raw block backing an existing citation.
+    for event_id, event in unique.items():
+        session.add(LogEvent(
             event_id=event_id,
             collection_run_id=event.collection_run_id,
             asset_id=event.asset_id,
@@ -140,18 +161,7 @@ def _upsert_log_event(session: Session, event: CollectedLogEvent) -> LogEvent:
             message=event.message,
             fingerprint=event.fingerprint,
             raw_block_path=event.raw_block_path,
-        )
-        session.add(record)
-    elif (
-        record.collection_run_id != event.collection_run_id
-        or record.asset_id != event.asset_id
-        or record.source_type != event.source_type
-        or record.fingerprint != event.fingerprint
-        or record.message != event.message
-    ):
-        raise ValueError("Conflicting log event identity")
-    # A replay must not change the time or raw block backing an existing citation.
-    return record
+        ))
 
 
 def _first_event_timestamp(events: list[CollectedLogEvent]) -> datetime | None:

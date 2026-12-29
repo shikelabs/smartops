@@ -108,6 +108,10 @@ def _scheduled_agent_runtime() -> None:
                     reconcile_supervisor_events,
                 )
 
+                from center.backend.app.scheduler.agents import recover_action_runs
+                from center.backend.app.worker.actions import enqueue_action_task
+
+                recover_action_runs(session, datetime.now(timezone.utc), enqueue_action_task)
                 reconcile_supervisor_events(session)
                 dispatch_agent_tasks(session, datetime.now(timezone.utc), enqueue_agent_task)
             except Exception as exc:

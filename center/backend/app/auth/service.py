@@ -22,9 +22,6 @@ _SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 _PUBLIC_PATHS = {
     "/health",
     "/api/auth/login",
-    "/api/license/activate",
-    "/api/license/activate-key",
-    "/api/internal/im/direct-messages",
     "/api/internal/codex-mcp",
     "/api/internal/codex-cloud/v1/responses",
 }
@@ -205,4 +202,4 @@ def _session_ttl_hours() -> int:
 
 
 def _is_public_path(path: str) -> bool:
-    return path in _PUBLIC_PATHS or path.startswith("/api/public/approvals/")
+    return path in _PUBLIC_PATHS

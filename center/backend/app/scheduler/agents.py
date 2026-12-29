@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from center.backend.app.models import ActionRun, AgentSession, AgentStep, AgentTask, ExecutionTask
+from center.backend.app.models import ActionRun, AgentSession, AgentStep, AgentTask, AssetActionLease, ExecutionTask
 from center.backend.app.agents.repository import AgentRuntimeRepository
 from center.backend.app.services.audit import record_audit
 
@@ -30,26 +30,32 @@ def dispatch_agent_tasks(
     task_ids = list(session.scalars(statement))
     session.commit()
 
-    dispatched: list[str] = []
-    for task_id in task_ids:
-        if not _claim_publication(session, task_id, now_utc, stale_before):
-            continue
-        try:
-            enqueue(task_id)
-        except Exception as exc:
-            session.rollback()
-            _release_publication(session, task_id, now_utc)
-            record_audit(
-                session,
-                "agent_task_enqueue_failed",
-                {"task_id": task_id, "error_type": type(exc).__name__},
-                source="scheduler",
-                result="failed",
-            )
-            session.commit()
-            continue
-        dispatched.append(task_id)
-    return dispatched
+    return [task_id for task_id in task_ids if publish_agent_task(session, task_id, enqueue, now_utc, stale_before)]
+
+
+def publish_agent_task(
+    session: Session, task_id: str, enqueue: Callable[[str], None],
+    now: datetime | None = None, stale_before: datetime | None = None,
+) -> bool:
+    """Publish a committed task. An offline broker leaves the record for the scheduler."""
+    now = now or datetime.now(timezone.utc)
+    if not _claim_publication(session, task_id, now, stale_before or now - timedelta(seconds=120)):
+        return False
+    try:
+        enqueue(task_id)
+    except Exception as exc:
+        session.rollback()
+        _release_publication(session, task_id, now)
+        record_audit(
+            session,
+            "agent_task_enqueue_failed",
+            {"task_id": task_id, "error_type": type(exc).__name__},
+            source="scheduler",
+            result="failed",
+        )
+        session.commit()
+        return False
+    return True
 
 
 def _dispatchable_tasks_statement(now: datetime, stale_before: datetime, *, dialect_name: str):
@@ -285,3 +291,59 @@ def _as_utc(value: datetime) -> datetime:
 
 
 __all__ = ["dispatch_agent_tasks"]
+
+
+def recover_action_runs(session: Session, now: datetime, enqueue: Callable[[str], None]) -> None:
+    """Recover delivery gaps, never replay a running or terminal action."""
+    from center.backend.app.agents.execution import finalize_execution_task
+    from center.backend.app.worker.actions import (
+        AcquiredAssetLeases, DEFAULT_LEASE_TTL_SECONDS, _finish_action,
+    )
+
+    now = _as_utc(now)
+    due = now - timedelta(seconds=120)
+    expired = now - timedelta(seconds=DEFAULT_LEASE_TTL_SECONDS)
+    # Only the task that owns the action can receive a result or another publication.
+    rows = session.execute(
+        select(ActionRun.action_run_id, ActionRun.status)
+        .join(AgentTask, AgentTask.task_id == ActionRun.agent_task_id)
+        .where(AgentTask.status == "waiting_external", AgentTask.agent_type == "execution_verification",
+               AgentTask.session_id == ActionRun.session_id,
+               ((ActionRun.status == "queued") & ActionRun.started_at.is_(None) & (ActionRun.updated_at <= due))
+               | ((ActionRun.status == "running") & (ActionRun.started_at <= expired))
+               | (ActionRun.status.in_(("success", "failed", "uncertain")) & (ActionRun.updated_at <= due)))
+        .order_by(ActionRun.updated_at, ActionRun.action_run_id).limit(100)
+    ).all()
+    for action_id, status in rows:
+        if status == "queued":
+            published = session.scalar(
+                update(ActionRun).where(
+                    ActionRun.action_run_id == action_id, ActionRun.status == "queued",
+                    ActionRun.started_at.is_(None), ActionRun.updated_at <= due,
+                ).values(updated_at=now).returning(ActionRun.action_run_id)
+            )
+            session.commit()
+            if published:
+                try:
+                    enqueue(action_id)
+                except Exception:
+                    record_audit(session, "action_enqueue_failed", {"action_run_id": action_id},
+                                 source="scheduler", result="failed")
+                    session.commit()
+            continue
+        if status == "running":
+            action = session.get(ActionRun, action_id, populate_existing=True, with_for_update=True)
+            if action is None or action.status != "running":
+                session.rollback()
+                continue
+            leases = list(session.scalars(select(AssetActionLease).where(
+                AssetActionLease.action_run_id == action_id, AssetActionLease.state == "active",
+            ).with_for_update().execution_options(populate_existing=True)))
+            if any(_as_utc(lease.expires_at) > now for lease in leases):
+                session.rollback()
+                continue
+            # An action cannot send a command before persisting its asset lease.
+            acquired = AcquiredAssetLeases(leases, leases[0].lease_token) if leases else None
+            status = "uncertain" if acquired else "failed"
+            _finish_action(session, action, acquired, status, [])
+        finalize_execution_task(session, action_id, status)

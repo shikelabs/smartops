@@ -15,6 +15,9 @@ from center.backend.app.agents.repository import AgentRuntimeRepository
 from center.backend.app.db.session import create_sqlite_memory_session_factory, initialize_database
 from center.backend.app.models import (
     AgentEvent,
+    AgentTask,
+    Asset,
+    User,
     ApprovalRequest,
     ExecutionGrant,
     ExecutionPlanSnapshot,
@@ -357,7 +360,7 @@ def _seed_capability_workflow(session):
     return task, risk_task
 
 
-def _seed_planned_workflow(session, *, risk_level: str, tool_name: str, mode: str = "active"):
+def _seed_planned_workflow(session, *, risk_level: str, tool_name: str, mode: str = "active", requester: int | None = None):
     runtime = AgentRuntimeRepository(session).create_session(
         kind="operator_execution",
         goal="执行测试任务",
@@ -368,6 +371,7 @@ def _seed_planned_workflow(session, *, risk_level: str, tool_name: str, mode: st
     task = ExecutionTask(
         execution_task_id=f"optask_{risk_level.lower()}",
         idempotency_key=f"risk-test-{risk_level.lower()}",
+        requested_by_user_id=requester,
         description="执行测试任务",
         asset_id="asset_000001",
         asset_resolution="input_match",
@@ -455,3 +459,170 @@ def test_readonly_risk_assessment_never_issues_approval_or_execution(mode, monke
         assert session.scalar(select(ExecutionGrant)) is None
         assert session.scalar(select(ApprovalRequest)) is None
         assert not enqueued
+
+
+@pytest.fixture
+def pending_r1(install_execution_license):
+    from center.backend.app.agents import worker
+
+    engine, factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    with factory() as session:
+        install_execution_license(session)
+        session.add(Asset(asset_id="asset_000001", hostname="web", ip="192.0.2.17", asset_type="nginx"))
+        for uid in (1, 2, 3):
+            session.add(User(id=uid, username=f"reviewer{uid}", password_hash="unused",
+                             role="operations_user" if uid == 3 else "system_admin", is_active=True))
+        session.commit()
+        task, risk = _seed_planned_workflow(
+            session, risk_level="R1", tool_name="execution.execute.v1", requester=1,
+        )
+        model = _RiskModel(RiskProposal(
+            suggested_risk="R1", risk_reasons=["受控执行"], affected_assets=["asset_000001"],
+            change_scope="检查配置", possible_failures=["检测失败"], required_approval_role="operations_user",
+        ))
+        dispatcher = worker.get_agent_dispatcher(
+            session, execution_risk_model_factory=lambda _: model, agent_task_enqueuer=lambda _: None,
+        )
+        worker.run_agent_task_worker(session, risk.task_id, dispatcher)
+        session.expire_all()
+        approval = session.scalar(select(ApprovalRequest))
+        assert approval.requested_by_user_id == 1
+        assert risk.status == "waiting_external"
+        yield session, task, risk, approval
+    engine.dispose()
+
+
+def _review_request(session, user_id=2):
+    from types import SimpleNamespace
+    from center.backend.app import main
+
+    review = main.list_approvals(session)["items"][0]
+    current = session.get(User, user_id) if user_id else None
+    return SimpleNamespace(
+        state=SimpleNamespace(current_user=current),
+        headers={"if-match": review.get("review_hash", "")},
+    )
+
+
+@pytest.mark.parametrize("broker_offline", [True, False])
+def test_approved_plan_reaches_mcp_after_durable_dispatch(pending_r1, broker_offline, monkeypatch):
+    from center.backend.app import main
+    from center.backend.app.agents import worker
+    from center.backend.app.agents.mcp_adapter import SmartOpsMCPGateway, MCPBoundContext
+    from center.backend.app.scheduler.agents import dispatch_agent_tasks
+
+    session, task, risk, approval = pending_r1
+    sent = []
+
+    def dispatch(task_id):
+        with session.get_bind().connect() as conn:
+            assert conn.scalar(select(ExecutionTask.status)) == "execution_queued"
+            assert conn.scalar(select(ApprovalRequest.decided_by_user_id)) == 2
+            assert conn.scalar(select(AgentTask.status).where(AgentTask.task_id == risk.task_id)) == "succeeded"
+        if broker_offline:
+            raise ConnectionError("offline")
+        sent.append(task_id)
+
+    monkeypatch.setattr(worker, "enqueue_agent_task", dispatch)
+    reply = main.approve_in_console(approval.approval_request_id, _review_request(session), session)
+    session.expire_all()
+    assert reply["status"] == "queued"
+    assert task.status == "execution_queued"
+    assert risk.status == "succeeded"
+    queued = session.scalars(select(AgentTask).where(AgentTask.agent_type == "execution_verification")).one()
+    assert queued.max_attempts == 1
+    if broker_offline:
+        assert sent == []
+        dispatch_agent_tasks(session, datetime.now(timezone.utc), sent.append)
+    assert sent == [queued.task_id]
+    repo = AgentRuntimeRepository(session)
+    claimed = repo.claim_task(queued.task_id)
+    assert claimed and repo.claim_task(queued.task_id) is None
+    context = MCPBoundContext(
+        session_id=claimed.session_id, task_id=claimed.task_id,
+        execution_task_id=task.execution_task_id, plan_id=approval.plan_id,
+        grant_id=queued.input_refs["grant_id"],
+    )
+    assert SmartOpsMCPGateway(session, context)._claimed_task().task_id == queued.task_id
+
+
+@pytest.mark.parametrize("user_id", [None, 1, 3])
+@pytest.mark.parametrize("approve", [True, False])
+def test_only_an_independent_active_administrator_can_decide(pending_r1, user_id, approve):
+    from fastapi import HTTPException
+    from center.backend.app import main
+
+    session, task, risk, approval = pending_r1
+    decide = main.approve_in_console if approve else main.reject_in_console
+    with pytest.raises(HTTPException) as error:
+        decide(approval.approval_request_id, _review_request(session, user_id), session)
+    assert error.value.status_code in (401, 403)
+    session.expire_all()
+    assert approval.status == "pending" and risk.status == "waiting_external"
+    assert task.status == "pending_approval"
+    assert session.scalar(select(ExecutionGrant)) is None
+
+
+def test_execution_decision_rolls_back_if_queue_record_fails(pending_r1, monkeypatch):
+    from center.backend.app import main
+
+    session, task, risk, approval = pending_r1
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("queue storage unavailable")
+
+    monkeypatch.setattr(AgentRuntimeRepository, "enqueue_task", fail)
+    with pytest.raises(RuntimeError, match="queue storage"):
+        main.approve_in_console(approval.approval_request_id, _review_request(session), session)
+    session.rollback()
+    assert approval.status == "pending" and approval.decided_by_user_id is None
+    assert risk.status == "waiting_external" and task.status == "pending_approval"
+    assert session.scalar(select(ExecutionGrant)) is None
+
+
+def test_plan_rejection_is_terminal_and_replay_safe(pending_r1):
+    from fastapi import HTTPException
+    from center.backend.app import main
+
+    session, task, risk, approval = pending_r1
+    request = _review_request(session)
+    main.reject_in_console(approval.approval_request_id, request, session)
+    with pytest.raises(HTTPException) as conflict:
+        main.approve_in_console(approval.approval_request_id, request, session)
+    assert conflict.value.status_code == 409
+    session.expire_all()
+    assert task.status == approval.status == "rejected"
+    assert approval.decided_by_user_id == 2 and risk.status == "failed"
+    assert session.scalar(select(ExecutionGrant)) is None
+
+
+@pytest.mark.parametrize("change", ["unconfirmed", "other_review", "expired", "disabled", "write_gate", "stage"])
+def test_approval_requires_review_of_current_scope_and_live_authority(pending_r1, change, monkeypatch):
+    from datetime import timedelta
+    from fastapi import HTTPException
+    from center.backend.app import main
+
+    session, task, risk, approval = pending_r1
+    request = _review_request(session)
+    if change == "unconfirmed":
+        request.headers.clear()
+    elif change == "other_review":
+        request.headers["if-match"] = "other-review"
+    elif change == "expired":
+        approval.created_at = datetime.now(timezone.utc) - timedelta(days=1)
+        session.commit()
+    elif change == "disabled":
+        session.get(User, 2).is_active = False
+        session.commit()
+    elif change == "write_gate":
+        monkeypatch.delenv("SMARTOPS_REMOTE_WRITES_ENABLED", raising=False)
+    else:
+        monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE", "diagnosis")
+    with pytest.raises(HTTPException) as error:
+        main.approve_in_console(approval.approval_request_id, request, session)
+    assert error.value.status_code in (403, 409, 412)
+    session.expire_all()
+    assert approval.status == "pending" and risk.status == "waiting_external"
+    assert task.status == "pending_approval"
+    assert session.scalar(select(ExecutionGrant)) is None

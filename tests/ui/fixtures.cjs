@@ -125,6 +125,11 @@ async function mockServices(page, service) {
     has_signing_secret: true,
     enabled: true,
   };
+  const channels = [
+    channel,
+    { ...channel, channel_id: 'im_3', channel_type: 'dingtalk', locale: 'zh-CN' },
+    { ...channel, channel_id: 'im_4', channel_type: 'wecom', locale: 'zh-CN', has_signing_secret: false, enabled: false },
+  ];
   let policy = {
     recipient_groups: { Ops: ['ops@example.test'] },
     event_groups: { weekly_report: ['Ops'] },
@@ -211,6 +216,29 @@ async function mockServices(page, service) {
     if (pn === '/api/auth/login')
       user = { username: 'fixture', role: service === 'cloud' ? 'cloud_admin' : 'system_admin' };
     if (pn === '/api/auth/me' && !user) return route.fulfill({ status: 401, json: { detail: 'Login required' } });
+    if (pn.startsWith('/api/im/direct-') || pn === '/api/im/commands' || pn.startsWith('/api/internal/im/')) {
+      errors.push('Retired direct messaging request');
+      return route.abort();
+    }
+    if (req.method() === 'POST' && pn === '/api/im/channels') {
+      const fields = req.postDataJSON();
+      assert.deepEqual(Object.keys(fields).sort(), ['channel_type', 'enabled', 'locale', 'telegram_bot_token', 'telegram_chat_id']);
+      assert.equal(fields.channel_type, 'telegram');
+      assert.equal(fields.telegram_chat_id, '-100000123');
+      const created = { channel_id: 'im_2', channel_type: 'telegram', locale: fields.locale, enabled: true, has_signing_secret: false };
+      channels.splice(1, 0, created);
+      return route.fulfill({ status: 201, json: created });
+    }
+    if (req.method() === 'POST' && pn === '/api/im/channels/im_2/test') {
+      assert.equal(channels[1].enabled, true);
+      return route.fulfill({ json: { status: 'sent' } });
+    }
+    if (req.method() === 'PUT' && pn === '/api/im/channels/im_2/enabled') {
+      const { enabled } = req.postDataJSON();
+      assert.equal(typeof enabled, 'boolean');
+      channels[1].enabled = enabled;
+      return route.fulfill({ json: channels[1] });
+    }
     if (req.method() === 'PUT' && pn === '/api/im/channels/im_1/locale') {
       assert.deepEqual(req.postDataJSON(), { locale: 'en-US' });
       channel.locale = 'en-US';
@@ -445,7 +473,7 @@ async function mockServices(page, service) {
         ],
       },
       '/api/assets': { items: hosts },
-      '/api/im/channels': { items: [channel] },
+      '/api/im/channels': { items: channels },
       '/api/notification-policies': policy,
       '/api/notification-channels/smtp': {
         host: 'smtp.example.test',

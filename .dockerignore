@@ -1,0 +1,10 @@
+**/.env
+**/.wardfinch
+**/issuer
+**/license-signing.pem
+**/__pycache__
+**/node_modules
+.git
+backups
+dist
+guard/target

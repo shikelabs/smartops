@@ -166,6 +166,13 @@ def exercise(service: str, root: Path, env: dict[str, str]) -> None:
             with ThreadPoolExecutor(max_workers=2) as pool:
                 results = [pool.submit(concurrent_login) for _ in range(2)]
                 assert sorted(job.result(timeout=20) for job in results) == [200, 403]
+        if center:
+            subprocess.run(
+                [sys.executable, "-m", "pytest", "-q", "--tb=short", "tests/test_decision_races.py"],
+                cwd=ROOT,
+                env={**env, "SMARTOPS_RESTORE_TEST_URL": f"postgresql+psycopg:///{restored}{suffix}"},
+                check=True,
+            )
     finally:
         target.dispose()
     print(f"{service} {head} · schema, separate-key recovery and single-use MFA verified")

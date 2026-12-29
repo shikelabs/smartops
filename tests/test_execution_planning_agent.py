@@ -48,7 +48,7 @@ def test_active_create_returns_queued_task_and_worker_persists_plan_and_events()
             asset_id="asset_000001",
             objective="检查目标主机到 8.8.8.8 的网络延时",
             details=["执行受控网络探测", "确认丢包率和往返延时"],
-            tool_name="codex.agent.v1",
+            tool_name="host.network_latency.v1",
         )
     )
     with factory() as session:
@@ -109,9 +109,9 @@ def test_active_create_returns_queued_task_and_worker_persists_plan_and_events()
         assert plan is not None
         assert plan.plan_version == 1
         assert persisted.playbook_id is None
-        assert persisted.capability_id == "codex.agent.v1"
-        assert plan.tool_intents == [{"tool_name": "codex.agent.v1"}]
-        assert plan.command_scope["execution_mode"] == "codex_agent"
+        assert persisted.capability_id == "host.network_latency.v1"
+        assert plan.tool_intents == [{"tool_name": "host.network_latency.v1"}]
+        assert plan.command_scope == {"capability_id": "host.network_latency.v1", "validated_params": {"target": "8.8.8.8"}}
         events = list(
             session.scalars(
                 select(AgentEvent)
@@ -201,7 +201,7 @@ def test_directory_task_plans_registered_tool_and_freezes_path_without_playbook(
             asset_id="asset_000001",
             objective="查看 root 目录内容",
             details=["列出 /root 目录中的一级文件和子目录"],
-            tool_name="codex.agent.v1",
+            tool_name="host.filesystem_list.v1",
         )
     )
     with factory() as session:
@@ -238,11 +238,11 @@ def test_directory_task_plans_registered_tool_and_freezes_path_without_playbook(
         session.expire_all()
         persisted = session.get(ExecutionTask, record.execution_task_id)
         assert persisted is not None
-        assert persisted.capability_id == "codex.agent.v1"
+        assert persisted.capability_id == "host.filesystem_list.v1"
         assert persisted.playbook_id is None
         plan = session.get(ExecutionPlanSnapshot, persisted.active_plan_id)
         assert plan is not None
-        assert plan.command_scope["execution_mode"] == "codex_agent"
+        assert plan.command_scope == {"capability_id": "host.filesystem_list.v1", "validated_params": {"path": "/root"}}
 
 
 def test_unregistered_operation_is_planned_for_codex_agent_instead_of_unsupported() -> None:
@@ -360,3 +360,20 @@ def test_planning_can_request_clarification_without_creating_plan() -> None:
         )
         assert event is not None
         assert event.payload["question"] == "请选择需要检查的目标资产。"
+
+
+@pytest.mark.parametrize(("description", "expected"), [
+    ("重载 nginx", ["nginx.reload.v1"]),
+    ("Validate Caddy configuration", ["caddy.config_test.v1"]),
+    ("查看应用状态", ["codex.agent.v1"]),
+    ("执行未登记的维护任务", []),
+])
+def test_planning_only_exposes_the_registered_operation_or_read_only_fallback(description, expected):
+    from center.backend.app.action.execution_capabilities import list_planning_capability_metadata
+    from center.backend.app.services.execution_tasks import _eligible_capabilities
+
+    selected = _eligible_capabilities(description, list_planning_capability_metadata())
+    assert [item["tool_name"] for item in selected] == expected
+    if expected == ["codex.agent.v1"]:
+        assert selected[0]["required_privilege"] == "read"
+        assert selected[0]["is_read_only"] is True

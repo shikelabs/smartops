@@ -13,6 +13,8 @@ from center.backend.app.action.execution_capabilities import (
     codex_agent_baseline,
 )
 from center.backend.app.agents.execution import ExecutionAgent, finalize_execution_task
+from center.backend.app.agents.execution_risk import issue_execution_grant
+from center.backend.app.services.risk_policies import DEFAULT_POLICY_HASH
 from center.backend.app.agents.codex_execution import CodexExecutionClient, CodexExecutionError
 from center.backend.app.agents.mcp_adapter import MCPBoundContext, SmartOpsMCPGateway
 from center.backend.app.agents.mcp_adapter import validate_codex_shell_command
@@ -280,7 +282,7 @@ def delegated_gateway(monkeypatch, install_execution_license):
             proposal={"risk_reasons": ["只读"]},
             factors={"capability_risk": "R0"},
             policy_version="execution-risk-v1",
-            policy_hash="8" * 64,
+            policy_hash=DEFAULT_POLICY_HASH,
             context_hash="9" * 64,
         )
         snapshot = build_codex_agent_snapshot(
@@ -306,27 +308,11 @@ def delegated_gateway(monkeypatch, install_execution_license):
             params={"asset_id": asset.asset_id},
             action_snapshot=snapshot.model_dump(mode="json"),
         )
-        grant = ExecutionGrant(
-            grant_id="grant_codex_shell",
-            execution_task_id=task.execution_task_id,
-            plan_id=plan.plan_id,
-            plan_hash=plan.plan_hash,
-            risk_assessment_id=assessment.risk_assessment_id,
-            asset_ids=[asset.asset_id],
-            allowed_tools=["host.shell.v1", "execution.verify.v1"],
-            allowed_commands=[],
-            allowed_paths=[],
-            allowed_network_targets=[],
-            max_privilege="read",
-            max_tool_calls=16,
-            timeout_seconds=300,
-            expires_at=datetime.now(timezone.utc) + timedelta(minutes=10),
-            issued_by="risk_policy:auto",
-            approval_request_id=approval.approval_request_id,
-            grant_hash="0" * 64,
-            status="active",
+        session.add_all([asset, task, plan, assessment, approval])
+        session.flush()
+        grant = issue_execution_grant(
+            session, record=task, plan=plan, assessment=assessment, issued_by="risk_policy:auto", approval=approval,
         )
-        session.add_all([asset, task, plan, assessment, approval, grant])
         session.commit()
         agent_task = AgentRuntimeRepository(session).enqueue_task(
             runtime.session_id,
@@ -388,7 +374,7 @@ def test_codex_agent_mcp_exposes_and_executes_shell_after_risk_authorization(del
     response = _delegated_query(gateway)
 
     assert response["structuredContent"]["stdout"] == "active\n"
-    action = session.get(ActionRun, "act_codex_shell")
+    action = session.scalar(select(ActionRun).where(ActionRun.grant_id == grant.grant_id))
     assert action is not None
     assert action.result_summary["command_results"][0]["stdout"] == "active\n"
     assert action.output_redacted is True
@@ -521,7 +507,7 @@ def test_delegated_tool_lost_response_cannot_be_reported_as_success(delegated_ga
     session.expire_all()
     assert task.status == "uncertain"
     assert grant.status == "consumed"
-    action = session.get(ActionRun, "act_codex_shell")
+    action = session.scalar(select(ActionRun).where(ActionRun.grant_id == grant.grant_id))
     assert action.status == "uncertain"
     assert action.output_redacted and not action.stdout and not action.stderr
     assert "private diagnostic data" not in str(action.result_summary)
@@ -755,7 +741,7 @@ def _seed_granted_execution(session):
         proposal={"risk_reasons": ["只读"]},
         factors={"playbook_risk": "R0"},
         policy_version="execution-risk-v1",
-        policy_hash="c" * 64,
+        policy_hash=DEFAULT_POLICY_HASH,
         context_hash="d" * 64,
     )
     snapshot_request = ApprovalAgentRequest(
@@ -783,27 +769,11 @@ def _seed_granted_execution(session):
         action_snapshot=build_approval_snapshot(snapshot_request).model_dump(mode="json"),
     )
     task.approval_request_id = approval.approval_request_id
-    grant = ExecutionGrant(
-        grant_id="grant_test",
-        execution_task_id=task.execution_task_id,
-        plan_id=plan.plan_id,
-        plan_hash=plan.plan_hash,
-        risk_assessment_id=assessment.risk_assessment_id,
-        asset_ids=[task.asset_id],
-        allowed_tools=["execution.observe.v1", "execution.verify.v1"],
-        allowed_commands=[],
-        allowed_paths=[],
-        allowed_network_targets=[],
-        max_privilege="read",
-        max_tool_calls=4,
-        timeout_seconds=300,
-        expires_at=datetime.now(timezone.utc) + timedelta(minutes=10),
-        issued_by="risk_policy:auto",
-        approval_request_id=approval.approval_request_id,
-        grant_hash="e" * 64,
-        status="active",
+    session.add_all([task, plan, assessment, approval])
+    session.flush()
+    grant = issue_execution_grant(
+        session, record=task, plan=plan, assessment=assessment, issued_by="risk_policy:auto", approval=approval,
     )
-    session.add_all([task, plan, assessment, approval, grant])
     session.commit()
     agent_task = AgentRuntimeRepository(session).enqueue_task(
         runtime.session_id,
@@ -876,7 +846,7 @@ def _seed_capability_granted_execution(session):
         proposal={"risk_reasons": ["只读"]},
         factors={"capability_risk": "R0"},
         policy_version="execution-risk-v1",
-        policy_hash="3" * 64,
+        policy_hash=DEFAULT_POLICY_HASH,
         context_hash="4" * 64,
     )
     snapshot = build_execution_tool_snapshot(
@@ -905,27 +875,11 @@ def _seed_capability_granted_execution(session):
         action_snapshot=snapshot.model_dump(mode="json"),
     )
     task.approval_request_id = approval.approval_request_id
-    grant = ExecutionGrant(
-        grant_id="grant_capability_test",
-        execution_task_id=task.execution_task_id,
-        plan_id=plan.plan_id,
-        plan_hash=plan.plan_hash,
-        risk_assessment_id=assessment.risk_assessment_id,
-        asset_ids=[task.asset_id],
-        allowed_tools=["host.filesystem_list.v1"],
-        allowed_commands=["find /root -mindepth 1 -maxdepth 1 -printf '%f\\n'"],
-        allowed_paths=["/root"],
-        allowed_network_targets=[],
-        max_privilege="read",
-        max_tool_calls=1,
-        timeout_seconds=300,
-        expires_at=datetime.now(timezone.utc) + timedelta(minutes=10),
-        issued_by="risk_policy:auto",
-        approval_request_id=approval.approval_request_id,
-        grant_hash="5" * 64,
-        status="active",
+    session.add_all([task, plan, assessment, approval])
+    session.flush()
+    grant = issue_execution_grant(
+        session, record=task, plan=plan, assessment=assessment, issued_by="risk_policy:auto", approval=approval,
     )
-    session.add_all([task, plan, assessment, approval, grant])
     session.commit()
     agent_task = AgentRuntimeRepository(session).enqueue_task(
         runtime.session_id,
@@ -1086,3 +1040,14 @@ def test_consumed_grant_replay_requires_the_same_action_binding(install_executio
         with pytest.raises(ValueError, match="binding"):
             ExecutionAgent(session).run(claimed)
         assert action.plan_id == "different"
+
+
+@pytest.mark.parametrize("privilege", ["controlled_write", "privileged"])
+def test_generic_shell_never_inherits_write_privileges(privilege):
+    with pytest.raises(ValueError, match="read-only"):
+        validate_codex_shell_command("uptime", max_privilege=privilege)
+
+
+def test_generic_shell_cannot_select_an_argument_outside_read_only_templates():
+    with pytest.raises(ValueError, match="read-only"):
+        validate_codex_shell_command("uptime --unregistered-option", max_privilege="read")

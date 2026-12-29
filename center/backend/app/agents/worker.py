@@ -155,8 +155,6 @@ def get_agent_dispatcher(
     *,
     collection_enqueuer: Callable[[str], None] | None = None,
     diagnosis_model_factory: Callable[[str], Any] | None = None,
-    interaction_model_factory: Callable[[str], Any] | None = None,
-    interaction_playbook_executor_factory: Callable[[dict[str, Any]], Any] | None = None,
     execution_planner_factory: Callable[[Session], Any | None] | None = None,
     execution_risk_model_factory: Callable[[str], Any] | None = None,
     agent_task_enqueuer: Callable[[str], None] | None = None,
@@ -172,7 +170,6 @@ def get_agent_dispatcher(
         build_diagnosis_model_client,
         build_execution_task_planner,
         build_execution_risk_model_client,
-        build_interaction_model_client,
         codex_execution_enabled,
     )
     from center.backend.app.agents.observation import ObservationAgent
@@ -182,6 +179,7 @@ def get_agent_dispatcher(
     eligible = eligible_agent_types(session)
     dispatcher = AgentDispatcher(
         {
+            "interaction": InteractionAgent(),
             "approval": ApprovalAgent(
                 session,
                 execution_risk_model=(
@@ -220,14 +218,6 @@ def get_agent_dispatcher(
             DiagnosisAgent(
                 session,
                 model_client=diagnosis_model_factory or build_diagnosis_model_client,
-            ),
-        )
-        dispatcher.register(
-            "interaction",
-            InteractionAgent(
-                session,
-                model_client_factory=interaction_model_factory or build_interaction_model_client,
-                playbook_executor_factory=interaction_playbook_executor_factory,
             ),
         )
     dispatcher.register(

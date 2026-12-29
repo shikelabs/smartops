@@ -1007,11 +1007,7 @@ class AgentSupervisorState(Base):
 
 
 class AgentConversationLink(Base):
-    """One-to-one mapping from an IM channel conversation to an AgentSession.
-
-    Identity for the Interaction Agent and approval decisions comes only from
-    ``local_user_id`` — never from message nickname, QQ/WeChat id, or the model.
-    """
+    """Retained links for historical sessions. Never authorize new requests from these rows."""
 
     __tablename__ = "agent_conversation_links"
     __table_args__ = (

@@ -335,3 +335,60 @@ def test_openai_compatible_provider_builds_guarded_json_request_and_parses_schem
     assert json.loads(messages[1]["content"])["incident_id"] == "inc_ai"
     assert analysis["summary"] == "Nginx errors indicate upstream latency."
     assert analysis["recommended_playbooks"] == [{"playbook_id": "nginx_config_test", "risk_level": "R1"}]
+
+
+@pytest.mark.parametrize("change", ["payload", "development_marker", "unsigned", "duplicate"])
+def test_only_publisher_signed_playbooks_can_enter_the_executor(tmp_path, change):
+    from pathlib import Path
+    from center.backend.app.action.playbook_executor import (
+        PlaybookExecutionError, execute_playbook, list_playbook_metadata,
+    )
+
+    source = Path(__file__).resolve().parents[1] / "playbooks/nginx/nginx_reload.yaml"
+    playbook = tmp_path / "nginx_reload.yaml"
+    playbook.write_bytes(source.read_bytes())
+    assert load_registered_playbook("nginx_reload", tmp_path).risk_level == "R1"
+    raw = yaml.safe_load(source.read_text())
+    if change == "payload":
+        raw["postcheck"][0]["timeout"] += 1
+    elif change == "development_marker":
+        raw["signature"] = "dev-release-signature"
+    elif change == "unsigned":
+        del raw["signature"]
+    else:
+        (tmp_path / "other.yaml").write_bytes(source.read_bytes())
+    playbook.write_text(yaml.safe_dump(raw))
+    with pytest.raises(PlaybookExecutionError):
+        execute_playbook("nginx_reload", {}, lambda *_: pytest.fail("untrusted command sent"), playbook_root=tmp_path)
+    assert list_playbook_metadata(tmp_path) == []
+
+
+def test_release_validation_covers_both_catalogs(tmp_path):
+    from pathlib import Path
+    import shutil
+    from scripts.sign_catalog import verify_catalog
+
+    root = Path(__file__).resolve().parents[1]
+    for kind in ("playbooks", "rules"):
+        shutil.copytree(root / kind, tmp_path / kind)
+    assert verify_catalog(tmp_path) == 9
+    rule = tmp_path / "rules/linux/basic.yaml"
+    rule.write_text(rule.read_text() + "\nextra_field: true\n")
+    with pytest.raises(ValueError, match="basic.yaml"):
+        verify_catalog(tmp_path)
+
+
+@pytest.mark.parametrize("service", ["nginx", "caddy"])
+def test_registered_playbook_requires_the_signed_recovery_condition(service):
+    from center.backend.app.action.playbook_executor import CommandResult, execute_playbook
+
+    calls = []
+
+    def run(command, timeout):
+        calls.append(command)
+        return CommandResult(command, "inactive", "", 0)
+
+    result = execute_playbook(f"{service}_reload", {}, run)
+    assert calls.count(f"systemctl reload {service}") == 1
+    assert result["status"] == "failed"
+    assert result["steps"][-1]["exit_code"] != 0

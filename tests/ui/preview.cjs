@@ -30,7 +30,7 @@ module.exports = async function reviewPreview(browser) {
     for (const locale of ['zh-CN', 'en-US']) {
       await page.locator('#language').selectOption(locale);
       assert.equal(await page.locator('html').getAttribute('lang'), locale);
-      for (const name of ['design-review', 'implementation-plan', 'quick-start']) {
+      for (const name of ['design-review', 'architecture-review', 'implementation-plan', 'quick-start']) {
         const link = page.locator(`footer [data-guide="${name}"]`);
         assert.equal(await link.getAttribute('href'), `${locale}/${name}.${kit ? 'html' : 'md'}`);
       }
@@ -88,7 +88,7 @@ module.exports = async function reviewPreview(browser) {
     );
     if (kit) {
       for (const locale of ['zh-CN', 'en-US']) {
-        for (const name of ['design-review', 'implementation-plan', 'quick-start']) {
+        for (const name of ['design-review', 'architecture-review', 'implementation-plan', 'quick-start']) {
           await page.goto(file + '#' + locale + '/brief');
           await page.locator(`footer [data-guide="${name}"]`).click();
           await page.waitForURL(`**/${locale}/${name}.html`);

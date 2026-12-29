@@ -1,6 +1,6 @@
 # 玄雀 WardFinch 设计评审
 
-简体中文 · [English](../en-US/design-review.md) · [实施计划](implementation-plan.md) · [离线界面预览](../wardfinch-preview.html#zh-CN/brief) · [快速上手](quick-start.md)
+简体中文 · [English](../en-US/design-review.md) · [实施计划](implementation-plan.md) · [架构与性能复核](architecture-review.md) · [离线界面预览](../wardfinch-preview.html#zh-CN/brief) · [快速上手](quick-start.md)
 
 > 面向中小企业和系统集成商的 AI 运维与安全管家。
 
@@ -18,7 +18,7 @@
 | Diagnosis | 生成结构化解释，说明不确定性 | 只读，不能批准动作 |
 | Approval | 核对风险、策略和人工决定 | 待审批状态仅能成功决策一次 |
 | Execution Verification | 重验授权与快照，派发动作并复核 | 结果不确定时隔离，禁止自动写重试 |
-| Interaction | 处理绑定身份的消息和回执 | 本地身份和确定性命令校验先于模型 |
+| Interaction | 为群通知生成固定文案 | 单向提醒，用户登录控制台处理。旧版私聊任务结束后不再派发 |
 
 ```mermaid
 flowchart LR
@@ -32,7 +32,9 @@ flowchart LR
   E --> U[简报与安全中心]
   G -->|当前版本最终结论| U
   U -->|另行申请| A[Approval]
-  I[Interaction] -->|身份与权限校验| A
+  E -->|事件提醒| I[Interaction]
+  A -->|可选提醒| I
+  I -->|登录查看| U
   A --> H{人工批准}
   H -->|批准并复验| X[Execution Verification]
   H -->|拒绝或过期| L[(审计)]
@@ -48,7 +50,7 @@ flowchart LR
 | `diagnosis` | 观测、检测和只读调查接管，审批与执行 Agent 不接管 |
 | `active` | 允许审批和执行 Agent 接管，仍需策略、人工决定及执行前复验 |
 
-前五个基础处理器为 Observation、Detection、Supervisor、Approval 和 Execution Verification。Diagnosis、Interaction 还要求有效阶段至少为 `diagnosis`，并且数据库中的许可允许 `ai_analysis`。调用托管模型还需有效安装令牌。Cloud 管理上游凭据。Center 保留本地证据、资产权限和审批决定。
+Interaction 只生成提醒，不调用模型。其余基础角色为 Observation、Detection、Supervisor、Approval 和 Execution Verification。Diagnosis 要求有效阶段至少为 `diagnosis`，并且数据库中的许可允许 `ai_analysis`。调用托管模型还需有效安装令牌。Cloud 管理上游凭据。Center 保留本地证据、资产权限和审批决定。
 
 管理员可在「系统设置 → 运行配置 → 多 Agent 运行状态」查看 `GET /api/agent/runtime/status`。示例中请求 `active`，实际只允许 `diagnosis`。页面显示本地可注册的角色和任务统计。服务是否在线需另查健康状态。两套 Compose 模板均向后台服务传递两项阶段设置。降级后，旧会话不能继续申请执行许可，已入队的 Agent 动作也须复核阶段。数据库仅允许一次领取排队动作，重复消息保留原有结果。
 
@@ -56,7 +58,7 @@ flowchart LR
 
 Redis / Dramatiq 的 `default` 由 `center-worker` 消费，`agent-runtime` 由 `center-agent-runtime` 消费，`agent-actions` 由 `center-agent-actions` 消费。队列传递任务标识，数据库保存会话、任务、步骤、证据版本、批准快照和动作结果。调度器补偿未消费事件及失效租约。旧租约不得提交。消息写入发件箱，重试沿用原语言。
 
-[统一诊断入口](../../center/backend/app/services/diagnosis_requests.py)按事件和证据版本定位任务。控制台、绑定会话及 IM 可复用进度。每会话最多 4 次模型调用，每次调查最多补采 2 轮。重放前复验上下文和权限，模型返回后复验租约、阶段、事件状态与证据版本。许可撤销、额度用尽或模型不可用时可继续查看本地证据。AI 进度不会记为最终结论，也不能发起审批。`off` 和 `shadow` 中手动请求使用[同步分析](../../center/backend/app/services/manual_analysis.py)，独立预留 5 分钟，过期响应不能覆盖新结果。
+[统一诊断入口](../../center/backend/app/services/diagnosis_requests.py)按事件和证据版本定位任务。同一版本的控制台请求复用进度。每会话最多 4 次模型调用，每次调查最多补采 2 轮。重放前复验上下文和权限，模型返回后复验租约、阶段、事件状态与证据版本。许可撤销、额度用尽或模型不可用时可继续查看本地证据。AI 进度不会记为最终结论，也不能发起审批。`off` 和 `shadow` 中手动请求使用[同步分析](../../center/backend/app/services/manual_analysis.py)，独立预留 5 分钟，过期响应不能覆盖新结果。
 
 **任务和授权的有效期。** 诊断和新审批用授权范围摘要绑定客户、集成商、安装和许可证。历史记录没有有效动作快照时需重新申请。已提交的任务在派发前再次核验权限。托管执行还要匹配当前会话、计划、步骤、授权和资产租约。已用授权不能重复执行。结果未知时保留隔离和脱敏审计，迟到的模型答复不能代替人工复核。
 
@@ -84,7 +86,7 @@ Redis / Dramatiq 的 `default` 由 `center-worker` 消费，`agent-runtime` 由 
 
 | 级别 | 本次发现与整改 | 发布前验证 |
 |---|---|---|
-| P0 | 旧许可缓存、过期证据或不完整快照可能产生错误决策。控制台、公开链接、消息与执行入口复核当前许可及动作绑定 | 用真实并发测试撤销、重复审批、租约失效和断网 |
+| P0 | 旧许可缓存、过期证据或不完整快照可能产生错误决策。公开审批入口已退役，消息仅引导登录。控制台与执行入口复核当前许可和动作绑定 | 用真实并发测试撤销、重复审批、租约失效和断网 |
 | P0 | 采集完成可能掩盖证据过期。分开显示巡检结果和身份可见性 | 实机验证日志轮转、截断、时间偏移、只读权限和主机侧增量读取 |
 | P0 | 安装升级新增只读预检、写入服务停机检查和备份读取校验 | Linux 实机升级，验证旧配置、密钥与备份联合恢复 |
 | P1 | 中英文页面、通知、周报共享事实 | 抽查真实诊断语言和混合版本交付 |
@@ -153,7 +155,7 @@ Redis / Dramatiq 的 `default` 由 `center-worker` 消费，`agent-runtime` 由 
 
 ![登录页按需显示动态码输入框，使用模拟账号](../images/wardfinch-mfa-zh-CN.png)
 
-交付方分别提供 Center 和 Cloud 单文件安装包。客户只需 Center。保留 `smartops-*` 文件名、`SMARTOPS_*`、`/etc/smartops` 及现有授权绑定，避免重装。两种语言的[快速上手](quick-start.md)随包提供。`check` 先验证环境，随后安装和健康检查。成功提示只包含地址、配置路径和管理员字段名。
+交付方分别提供 Center 和 Cloud 单文件安装包。客户只需 Center。保留 `smartops-*` 文件名、`SMARTOPS_*`、`/etc/smartops` 及既有许可权益。旧版换码与换签后会分配新安装编号，待执行的变更须重新申请。两种语言的[快速上手](quick-start.md)随包提供。`check` 先验证环境，随后安装和健康检查。成功提示只包含地址、配置路径和管理员字段名。
 
 首次使用在简报内显示一个可操作步骤。确认许可 → 接入一台只读主机 → 配置并运行一次巡检。已有风险、待审批或结果不确定时优先处理风险。管理员完成激活，运维人员可查看授权状态。目标是首次使用者在 15 分钟内看到第一项可解释的结果，需由实际新用户试点计时。
 
@@ -163,9 +165,9 @@ Redis / Dramatiq 的 `default` 由 `center-worker` 消费，`agent-runtime` 由 
 
 ## 3. 标志与品牌使用
 
-玄雀侧身左望，金瞳微垂，冠羽与长尾向相反方向舒展。中文使用「玄雀 WardFinch」，英文使用 WardFinch。文字与图形分开排版。玄色 `#101B32`、冷蓝 `#2A6E8D` 和金色 `#E1B66A` 用于标志。薄荷色 `#70E1C1` 保留给主要操作。
+玄雀侧身左望，金瞳微垂，冠羽上挑，颈侧饰金，长尾回卷。中文使用「玄雀 WardFinch」，英文使用 WardFinch。文字与图形分开排版。玄色 `#101B32`、冷蓝 `#2A6E8D` 和金色 `#E1B66A` 用于标志。薄荷色 `#70E1C1` 保留给主要操作。
 
-- 桌面登录和大幅展示使用[全身标志](../../frontend_shared/wardfinch.svg)或[透明 PNG](../brand/wardfinch.png)。月色属于登录页背景。[原画](../brand/wardfinch-art.png)用于品牌展示。
+- 桌面登录和品牌展示使用[高冠玄雀原画](../../frontend_shared/wardfinch-art.png)。月色属于登录页背景。印刷和缩放可使用[矢量标志](../../frontend_shared/wardfinch.svg)或[透明 PNG](../brand/wardfinch.png)。
 - 导航和小屏登录选用[金色雀首](../../frontend_shared/wardfinch-reverse.svg)，浅色背景选用[玄色雀首](../../frontend_shared/wardfinch-head.svg)。
 - 16–24 像素使用[自适应图标](../../frontend_shared/wardfinch-icon.svg)。保留眉心金滴和眼形，告警角标独立显示。
 

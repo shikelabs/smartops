@@ -51,7 +51,7 @@ pytestmark = pytest.mark.usefixtures("active_agent_stage")
 def _seed_execution_user(session, *, user_id: int = 1) -> User:
     user = User(
         id=user_id,
-        username="admin",
+        username=f"admin-{user_id}",
         password_hash="hashed",
         role="system_admin",
         is_active=True,
@@ -123,7 +123,17 @@ def _seed_approval(
     params: dict | None = None,
 ) -> ApprovalRequestModel:
     """创建审批记录，可选附带 action_snapshot。"""
+    from center.backend.app.action.authority import target_fingerprint
+    from center.backend.app.services.risk_policies import active_policy_snapshot
+
+    if session.get(User, 2) is None:
+        _seed_execution_user(session, user_id=2)
+    if action_snapshot:
+        action_snapshot = {**action_snapshot, "target_fingerprint": target_fingerprint(session, ["asset_exec_1"])}
+    policy = active_policy_snapshot(session)
     apr = ApprovalRequestModel(
+        policy_version=policy.version,
+        policy_hash=policy.policy_hash,
         approval_request_id=approval_request_id,
         incident_id=incident_id,
         playbook_id=playbook_id,
@@ -131,6 +141,9 @@ def _seed_approval(
         status=status,
         channel_id="ch_exec_1",
         approval_group="运维组",
+        requested_by_user_id=2,
+        decided_by_user_id=1 if status == "approved" else None,
+        decided_at=datetime.now(timezone.utc) if status == "approved" else None,
         params=params or {"asset_id": "asset_exec_1"},
         agent_task_id=agent_task_id,
         action_snapshot=action_snapshot,
@@ -724,8 +737,9 @@ class TestExecutionDispatcher:
             agent = dispatcher._handlers.get("execution_verification")
             assert isinstance(agent, ExecutionAgent)
 
-    def test_dispatcher_rejects_unknown_agent(self) -> None:
-        """dispatcher 拒绝未注册的 agent type（如 interaction 尚未注册时抛出 LookupError）。"""
+    def test_dispatcher_rejects_unregistered_diagnosis(self, monkeypatch) -> None:
+        """关闭模型时拒绝分派诊断任务，群提醒仍可独立生成。"""
+        monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_MODE", "off")
         engine, session_factory = create_sqlite_memory_session_factory()
         initialize_database(engine)
         with session_factory() as session:
@@ -734,15 +748,17 @@ class TestExecutionDispatcher:
             repository = AgentRuntimeRepository(session)
             task = repository.enqueue_task(
                 runtime_session.session_id,
-                "interaction",  # 合法 agent_type 但未在测试 dispatcher 中注册
+                "diagnosis",
                 "未注册类型",
                 {},
-                "unknown:interaction",
+                "disabled:diagnosis",
             )
-            repository.claim_task(task.task_id)
+            claimed = repository.claim_task(task.task_id)
+            assert claimed is not None
             dispatcher = get_agent_dispatcher(session)
+            assert dispatcher.has_handler("interaction")
             with pytest.raises(LookupError, match="agent handler is not registered"):
-                dispatcher.dispatch(task)
+                dispatcher.dispatch(claimed)
 
     def test_diagnosis_mode_rejects_execution_takeover(self) -> None:
         engine, session_factory = create_sqlite_memory_session_factory()
@@ -765,8 +781,10 @@ class TestExecutionDispatcher:
             with pytest.raises(ValueError, match="disabled"):
                 ExecutionAgent(session).run(task)
 
-    def test_execution_task_continues_approval_session(self, monkeypatch) -> None:
-        from center.backend.app.main import _enqueue_execution_task
+    def test_execution_task_continues_approval_session(self, monkeypatch, install_execution_license) -> None:
+        from types import SimpleNamespace
+        from center.backend.app.main import approve_in_console
+        from center.backend.app.action.authority import review_hash
         import center.backend.app.agents.worker as agent_worker
 
         engine, session_factory = create_sqlite_memory_session_factory()
@@ -785,9 +803,14 @@ class TestExecutionDispatcher:
                 {},
                 "approval:execution-continuation",
             )
-            approval = _seed_approval(session, agent_task_id=approval_task.task_id)
-
-            result = _enqueue_execution_task(session, approval)
+            install_execution_license(session)
+            claimed = repository.claim_task(approval_task.task_id)
+            assert repository.defer_task(claimed.task_id, claimed.lease_token, {})
+            approval = _seed_approval(session, agent_task_id=approval_task.task_id,
+                                      action_snapshot=_build_test_snapshot(), status="pending")
+            request = SimpleNamespace(state=SimpleNamespace(current_user=session.get(User, 1)),
+                                      headers={"if-match": review_hash(approval)})
+            result = approve_in_console(approval.approval_request_id, request, session)
 
             execution_task = session.get(AgentTask, enqueued[0])
             assert result["status"] == "queued"
@@ -828,7 +851,6 @@ class TestExecutionFinalization:
 
             # 模拟 worker 流程：defer_task → execute → finalize
             assert repository.defer_task(task.task_id, task.lease_token, result.output_summary)
-            approval.agent_task_id = task.task_id
             # Agent 已创建 queued ActionRun，模拟 worker 更新为 running
             action_run = session.get(ActionRun, "act_final_1")
             assert action_run is not None
@@ -868,7 +890,6 @@ class TestExecutionFinalization:
             assert result.state == "waiting_external"
 
             assert repository.defer_task(task.task_id, task.lease_token, result.output_summary)
-            approval.agent_task_id = task.task_id
             action_run = session.get(ActionRun, "act_final_2")
             assert action_run is not None
             action_run.status = "running"
@@ -931,7 +952,6 @@ class TestExecutionFinalization:
             agent = ExecutionAgent(session)
             result = agent.run(task)
             assert repository.defer_task(task.task_id, task.lease_token, result.output_summary)
-            approval.agent_task_id = task.task_id
             action_run = session.get(ActionRun, "act_uncertain")
             assert action_run is not None
             action_run.status = "running"

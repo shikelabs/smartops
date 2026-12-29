@@ -2,16 +2,16 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Protocol
 from urllib import request
-from urllib.error import HTTPError, URLError
+from urllib.error import HTTPError
 
 from sqlalchemy.orm import Session
 from sqlalchemy import select, update
 
 from aiops_common.diagnosis_instructions import DIAGNOSIS_VERSIONS
-from aiops_common.license import LicenseClaims
+from aiops_common.license import LicenseClaims, LicenseTokenError, verify_license_token
 
 from center.backend.app.models import LicenseStatus
 from center.backend.app.schemas import LicenseKeyActivateRequest
@@ -43,24 +43,24 @@ class HTTPCloudLicenseActivator:
             with request.urlopen(http_request, timeout=self.timeout_seconds) as response:
                 response_payload = json.loads(response.read().decode("utf-8"))
         except HTTPError as exc:
-            detail = f"cloud activation returned HTTP {exc.code}"
-            try:
-                error_payload = json.loads(exc.read().decode("utf-8"))
-                upstream_detail = error_payload.get("detail")
-                if isinstance(upstream_detail, str) and upstream_detail:
-                    detail = upstream_detail
-            except (json.JSONDecodeError, UnicodeDecodeError):
-                pass
-            raise CloudLicenseActivationError(detail, status_code=exc.code) from exc
-        except URLError as exc:
-            raise CloudLicenseActivationError(f"cloud activation failed: {exc.reason}") from exc
-        except json.JSONDecodeError as exc:
-            raise CloudLicenseActivationError("cloud activation returned invalid JSON") from exc
+            raise CloudLicenseActivationError("云端未接受本次激活，请核对许可与激活码。", status_code=exc.code) from None
+        except (OSError, ValueError):
+            raise CloudLicenseActivationError("云端激活服务不可用，请检查连接和服务状态。") from None
 
+        if not isinstance(response_payload, dict):
+            raise CloudLicenseActivationError("云端激活响应格式无效。")
         token = response_payload.get("signed_license_token")
         if not isinstance(token, str) or not token:
-            raise CloudLicenseActivationError("cloud activation response missing signed license token")
+            raise CloudLicenseActivationError("云端激活响应缺少已签名的许可。")
         return token
+
+
+def store_signed_license(session: Session, token: str) -> LicenseClaims:
+    claims = verify_license_token(token)
+    LicenseStatusRepository(session).upsert(
+        claims, "active", datetime.now(timezone.utc), signed_license_token=token,
+    )
+    return claims
 
 
 class LicenseStatusRepository:
@@ -151,11 +151,29 @@ class LicenseStatusRepository:
             return None
         return locale
 
+    @staticmethod
+    def verify_installation(record: LicenseStatus) -> tuple[LicenseClaims, str]:
+        """Verify the encrypted grant and its denormalized fields before any use."""
+        if not record.encrypted_license_token:
+            raise LicenseTokenError("installation token missing")
+        token = decrypt_secret_ref(record.encrypted_license_token)
+        claims = verify_license_token(token)
+        if (
+            claims.to_payload() != record.token_payload
+            or claims.installation_id != record.installation_id
+            or claims.license_id != record.license_id
+        ):
+            raise LicenseTokenError("installation claims mismatch")
+        return claims, token
+
     def get_signed_license_token(self, installation_id: str) -> str | None:
         record = self.session.get(LicenseStatus, installation_id)
         if record is None or not record.encrypted_license_token:
             return None
-        return decrypt_secret_ref(record.encrypted_license_token)
+        try:
+            return self.verify_installation(record)[1]
+        except (ValueError, TypeError, AttributeError):
+            return None
 
     def latest(self) -> LicenseStatus | None:
         # A scheduler heartbeat can revoke a record already in a long-lived worker session.

@@ -16,4 +16,4 @@ execute:
     command: df -P -h
     timeout: 15
 postcheck: []
-signature: dev-release-signature
+signature: _JujUVLNOk7FbsQE0v1lEkLeEY08wR6emBHXJ6Q_Ujj8Usvrlifkfw9eny2oYqSVDNn3Kass46tT9hpd2yAHBQ

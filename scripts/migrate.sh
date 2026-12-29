@@ -44,7 +44,8 @@ backup_postgres() {
 
 cd "$COMPOSE_DIR"
 if [ "$MODE" = "center" ] || [ "$MODE" = "all" ]; then
-  compose stop center-worker center-scheduler center-agent-runtime center-codex-runtime center-agent-actions center-im-gateway center-backend
+  wardfinch_stop_legacy_gateway "$ENV_FILE" "$COMPOSE_FILE"
+  compose stop center-worker center-scheduler center-agent-runtime center-codex-runtime center-agent-actions center-backend
 fi
 if [ "$MODE" = "cloud" ] || [ "$MODE" = "all" ]; then
   compose stop cloud-backend
@@ -66,7 +67,7 @@ if [ "$MODE" = "cloud" ] || [ "$MODE" = "all" ]; then
 fi
 
 if [ "$restart_workers" -eq 1 ] && { [ "$MODE" = "center" ] || [ "$MODE" = "all" ]; }; then
-  compose up -d center-codex-runtime center-worker center-scheduler center-agent-runtime center-agent-actions center-im-gateway center-backend
+  compose up -d center-codex-runtime center-worker center-scheduler center-agent-runtime center-agent-actions center-backend
 fi
 if [ "$restart_workers" -eq 1 ] && { [ "$MODE" = "cloud" ] || [ "$MODE" = "all" ]; }; then
   compose up -d cloud-backend

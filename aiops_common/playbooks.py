@@ -6,8 +6,6 @@ import re
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from aiops_common.crypto import canonical_json
-
 
 class PlaybookError(ValueError):
     pass
@@ -104,18 +102,6 @@ def load_playbook(raw: dict[str, Any], verify_signature: Callable[[dict[str, Any
         _reject_dangerous_command(command)
 
     return playbook
-
-
-def payload_signature(payload: dict[str, Any], secret: str) -> str:
-    from aiops_common.crypto import hmac_signature
-
-    return hmac_signature(canonical_json(payload), secret)
-
-
-def verify_payload_signature(payload: dict[str, Any], signature: str, secret: str) -> bool:
-    from aiops_common.crypto import constant_time_equal
-
-    return constant_time_equal(signature, payload_signature(payload, secret))
 
 
 def validate_network_target(value: str) -> str:

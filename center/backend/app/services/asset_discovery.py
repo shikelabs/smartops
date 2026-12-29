@@ -27,6 +27,7 @@ from center.backend.app.models import (
 from center.backend.app.services.asset_catalog import ensure_asset_catalog
 from center.backend.app.services.audit import record_audit
 from center.backend.app.services.credentials import open_credential_secret
+from center.backend.app.ssh.executor import trusted_host_options
 
 
 DISCOVERY_TERMINAL_STATUSES = frozenset({"succeeded", "partial", "failed"})
@@ -129,7 +130,7 @@ class SSHDiscoveryAdapter:
                     port=context.port,
                     username=context.username,
                     password=context.secret,
-                    known_hosts=None,
+                    **trusted_host_options(),
                 ),
                 timeout=8,
             )

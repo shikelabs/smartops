@@ -14,7 +14,7 @@ from aiops_common.safe_text import assert_no_secret_material, redact_secret_mate
 from center.backend.app.action.playbook_executor import list_playbook_metadata
 from center.backend.app.agents.memory import AssetMemoryRepository
 from center.backend.app.collector.templates import default_collection_templates
-from center.backend.app.models import Asset, Incident, LogEvent
+from center.backend.app.models import AgentEvent, AgentSession, AgentTask, Asset, CollectionRun, Incident, LogEvent
 from center.backend.app.services.licenses import LicenseStatusRepository
 from center.backend.app.services.login_investigation import review_for_evidence
 
@@ -53,6 +53,7 @@ class DiagnosisContextBuilder:
         request: DiagnosisRequest,
         *,
         data_policy: AIDataPolicy | None = None,
+        session_id: str | None = None,
     ) -> DiagnosisContext:
         incident = self.session.get(Incident, request.incident_id)
         if incident is None:
@@ -146,6 +147,10 @@ class DiagnosisContextBuilder:
             },
             outbound_audit=asdict(audit),
         )
+        if request.prior_observation_event_id:
+            context.dynamic_evidence["prior_observation"] = self._prior_observation(
+                incident, session_id, request.prior_observation_event_id,
+            )
         review = review_for_evidence(incident.evidence)
         if review:
             available = {item["evidence_id"] for item in event_items}
@@ -153,6 +158,34 @@ class DiagnosisContextBuilder:
                 context.dynamic_evidence["login_investigation"] = review
         assert_no_secret_material(context.model_dump(), path="diagnosis_context")
         return context
+
+    def _prior_observation(self, incident: Incident, session_id: str | None, event_id: str) -> dict[str, Any]:
+        from center.backend.app.agents.observation import ObservationBundle
+
+        event = self.session.get(AgentEvent, event_id)
+        runtime = self.session.get(AgentSession, session_id) if session_id else None
+        if (event is None or runtime is None or event.session_id != session_id or event.producer != "observation"
+                or event.event_type not in {"observation.completed", "observation.failed"}
+                or runtime.incident_id != incident.incident_id or runtime.evidence_revision != incident.evidence_revision):
+            raise ValueError("prior observation is outside the current investigation")
+        bundle = ObservationBundle.model_validate(event.payload)
+        run = self.session.get(CollectionRun, bundle.run_id)
+        task = self.session.get(AgentTask, event.causation_id) if event.causation_id else None
+        if (run is None or task is None or task.session_id != session_id or run.agent_task_id != task.task_id
+                or run.agent_event_id != event_id or task.input_refs.get("purpose") != "diagnosis_followup"
+                or not set(task.input_refs["asset_ids"]).issubset(incident.asset_ids)
+                or any(item.asset_id not in task.input_refs["asset_ids"] for item in bundle.asset_results)):
+            raise ValueError("prior observation references an unrelated collection")
+        return {
+            "run_id": run.run_id,
+            "trust": "untrusted_evidence",
+            "completeness": bundle.completeness,
+            "checks": list(run.requested_checks),
+            "assets": [item.model_dump() for item in bundle.asset_results],
+            "missing_assets": sorted(set(task.input_refs["asset_ids"]) - {
+                item.asset_id for item in bundle.asset_results if item.status == "success"
+            }),
+        }
 
     def _load_assets(self, asset_ids: list[str]) -> list[Asset]:
         if not asset_ids:

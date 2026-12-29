@@ -13,12 +13,12 @@ from sqlalchemy import create_engine, select, text
 from sqlalchemy.orm import Session
 
 from aiops_common.license import LicenseClaims
-from center.backend.app.services.licenses import LicenseStatusRepository
 from center.backend.app import main as center_main
 from center.backend.app.db.session import create_sqlite_memory_session_factory, get_session, initialize_database
 from center.backend.app.main import app
 from center.backend.app.models import ApprovalRequest, Asset, AssetCredentialBinding, CollectionJob, Credential, Incident, SystemAuditLog
 from center.backend.app.state import state
+from license_support import install_signed_license
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -50,7 +50,7 @@ def asset_client() -> Iterator[tuple[TestClient, object]]:
     )
     state.last_heartbeat_at = now
     with session_factory() as session:
-        LicenseStatusRepository(session).upsert(state.license_claims, "active", state.last_heartbeat_at)
+        install_signed_license(session, state.license_claims, "active", state.last_heartbeat_at)
     try:
         yield TestClient(app), session_factory
     finally:

@@ -96,6 +96,7 @@ for compose_file in docker-compose.yaml docker-compose.center.yaml; do
   fi
 done
 
+(cd "$ROOT_DIR" && python3 -m scripts.sign_catalog >&2)
 awk '
   /^include:/ {in_include = 1; next}
   in_include && /^[^ ]/ {exit}

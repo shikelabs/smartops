@@ -10,7 +10,6 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from aiops_common.license import LicenseClaims
-from center.backend.app.services.licenses import LicenseStatusRepository
 from center.backend.app.db.session import create_sqlite_memory_session_factory, get_session, initialize_database
 from center.backend.app.main import app
 from center.backend.app.models import (
@@ -25,6 +24,7 @@ from center.backend.app.services import reports as report_service
 from center.backend.app.services.reports import WeeklyReportRepository
 from center.backend.app.scheduler import service as scheduler_service
 from center.backend.app.state import state
+from license_support import install_signed_license
 
 
 def _client() -> tuple[TestClient, object]:
@@ -55,7 +55,7 @@ def _enable_weekly_report(session_factory) -> None:
     )
     state.last_heartbeat_at = now
     with session_factory() as session:
-        LicenseStatusRepository(session).upsert(state.license_claims, "active", state.last_heartbeat_at)
+        install_signed_license(session, state.license_claims, "active", state.last_heartbeat_at)
 
 
 def test_request_context_uses_authenticated_actor_and_transport_ip(monkeypatch) -> None:

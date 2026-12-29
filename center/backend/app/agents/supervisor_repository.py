@@ -247,7 +247,7 @@ class SupervisorStateRepository:
                 "asset_ids": asset_ids,
                 "template_id": template_id,
                 "purpose": "diagnosis_followup",
-                "requested_checks": [],
+                "requested_checks": [str(check["id"]) for check in template["commands"]],
             },
             idempotency_key=(
                 f"session:{runtime_session.session_id}:incident:{incident_id}:"

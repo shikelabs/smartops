@@ -29,4 +29,4 @@ postcheck:
     command: systemctl is-active {{service_name}}
     expected_stdout: active
     timeout: 5
-signature: dev-release-signature
+signature: 03MK1tVgIxL4AoDiENDPFfry-ESQVdHLI3HSY5drEmnjZALqGy1mYcKDpFwUZq17Zj9oMDMRW2jOi8HBOKpOCA

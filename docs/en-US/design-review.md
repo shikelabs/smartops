@@ -1,6 +1,6 @@
 # WardFinch design review
 
-[简体中文](../zh-CN/design-review.md) · English · [Implementation plan](implementation-plan.md) · [Offline UI tour](../wardfinch-preview.html#en-US/brief) · [Quick start](quick-start.md)
+[简体中文](../zh-CN/design-review.md) · English · [Implementation plan](implementation-plan.md) · [Architecture and performance](architecture-review.md) · [Offline UI tour](../wardfinch-preview.html#en-US/brief) · [Quick start](quick-start.md)
 
 > An AI-powered operations and security assistant for small and medium-sized businesses and systems integrators.
 
@@ -18,7 +18,7 @@ This review covers the `wardfinch` development branch. **Keep seven logical agen
 | Diagnosis | Explain evidence and uncertainty in a structured result | Read-only, no approval authority |
 | Approval | Check risk, policy and human decisions | Only one decision can win a pending request |
 | Execution Verification | Validate the grant and snapshot, dispatch and verify | Quarantine uncertain outcomes and block automatic write retries |
-| Interaction | Route bound messages and replies | Local identity and deterministic command validation precede model calls |
+| Interaction | Prepare fixed outbound reminders | Review and act in the authenticated console. Old chat jobs finish without dispatch |
 
 ```mermaid
 flowchart LR
@@ -32,7 +32,9 @@ flowchart LR
   E --> U[Operations Brief and Security Center]
   G -->|Current final result| U
   U -->|Separate request| A[Approval]
-  I[Interaction] -->|Identity and permission checks| A
+  E -->|Incident reminder| I[Interaction]
+  A -->|Optional reminder| I
+  I -->|Sign in| U
   A --> H{Human decision}
   H -->|Approved and revalidated| X[Execution Verification]
   H -->|Rejected or expired| L[(Audit)]
@@ -48,7 +50,7 @@ The [effective stage](../../center/backend/app/agents/modes.py) is the lower of 
 | `diagnosis` | Hand off observation, detection and read-only investigation. Approval and execution agents stay inactive |
 | `active` | Permit handoff to approval and execution agents, subject to policy, human decision and dispatch checks |
 
-Observation, Detection, Supervisor, Approval and Execution Verification are the five base handlers. Diagnosis and Interaction also require an effective stage of at least `diagnosis` and a persisted license permitting `ai_analysis`. Managed model calls require a valid installation token. Cloud holds provider credentials. Center controls local evidence, asset permissions and human decisions.
+Interaction formats reminders without a model. The other base handlers are Observation, Detection, Supervisor, Approval and Execution Verification. Diagnosis requires an effective stage of at least `diagnosis` and a persisted license permitting `ai_analysis`. Managed model calls require a valid installation token. Cloud holds provider credentials. Center controls local evidence, asset permissions and human decisions.
 
 Administrators can open Settings → Configuration → Agent runtime to inspect `GET /api/agent/runtime/status`. Here `active` was requested but only `diagnosis` applies. Check worker health separately from registration eligibility and task counts. Both Compose configurations pass both stage settings to workers. After a downgrade, an old session cannot issue an execution grant. Queued Agent actions recheck the stage. An atomic database claim lets one delivery take a queued action. Redelivery preserves its result.
 
@@ -56,7 +58,7 @@ Administrators can open Settings → Configuration → Agent runtime to inspect 
 
 Redis and Dramatiq route `default` to `center-worker`, `agent-runtime` to `center-agent-runtime` and `agent-actions` to `center-agent-actions`. Queues carry task identifiers. The database links sessions, tasks, steps, evidence revisions, approved snapshots and action results. The scheduler reconciles unconsumed events and expired leases. A stale lease cannot commit. Outbox delivery retries keep the original language.
 
-The [diagnosis service](../../center/backend/app/services/diagnosis_requests.py) shares progress across console, IM and bound conversations for one incident revision. A session may use 4 model calls. An investigation may request 2 follow-up rounds. Replay checks context and permission. On return, Center checks the lease, stage, incident status and evidence revision again. Local evidence remains visible if the license, budget or model becomes unavailable. Progress never authorizes approval. Manual requests in `off` and `shadow` use [synchronous analysis](../../center/backend/app/services/manual_analysis.py) with a five-minute reservation. Late responses cannot overwrite their successors.
+The [diagnosis service](../../center/backend/app/services/diagnosis_requests.py) reuses progress for console requests about the same incident revision. A session may use 4 model calls. An investigation may request 2 follow-up rounds. Replay checks context and permission. On return, Center checks the lease, stage, incident status and evidence revision again. Local evidence remains visible if the license, budget or model becomes unavailable. Progress never authorizes approval. Manual requests in `off` and `shadow` use [synchronous analysis](../../center/backend/app/services/manual_analysis.py) with a five-minute reservation. Late responses cannot overwrite their successors.
 
 **Validity of tasks and grants.** A scope digest binds new analyses and approvals to the customer, partner, installation and license. Historical requests without a valid action snapshot require a new request. The worker checks authorization again before dispatch. Each delegated call must still match the session, plan, step, grant and asset lease. A consumed grant cannot authorize another action. Unconfirmed results keep the asset isolated with a redacted audit record. A late model reply cannot replace human verification.
 
@@ -84,7 +86,7 @@ The [sign-in investigation](../../center/backend/app/services/login_investigatio
 
 | Priority | Finding and current change | Before release |
 |---|---|---|
-| P0 | Cached licenses, stale evidence and incomplete snapshots could lead to an incorrect decision. Console, public links, messaging and execution recheck authorization and action bindings | Exercise revocation, concurrent decisions, lost leases and network outages |
+| P0 | Cached licenses, stale evidence and incomplete snapshots could lead to an incorrect decision. Public decisions are retired. Messages lead to sign-in. The console and worker recheck authorization and action bindings | Exercise revocation, concurrent decisions, lost leases and network outages |
 | P0 | Collection success could hide stale evidence. The brief separates inspections and identity visibility | Field-test rotation, truncation, clock skew, read permissions and host-side incremental reads |
 | P0 | Installers check prerequisites, writer shutdown and archive readback | Upgrade on real Linux hosts and restore backups with their corresponding keys |
 | P1 | Both console languages, notifications and reports use the same facts | Sample real diagnosis language and rehearse mixed-version delivery |
@@ -153,7 +155,7 @@ Enter the publisher’s independently supplied SHA-256 to check the entire file 
 
 ![Code field for an enrolled test account](../images/wardfinch-mfa-en-US.png)
 
-Distribute separate Center and Cloud executables. Customers need Center only. Keep `smartops-*` filenames, `SMARTOPS_*` settings, `/etc/smartops` and existing license bindings. Include both languages of the [quick start](quick-start.md) in each package. Run `check` before installation and `health` afterwards. Completion messages identify the URL, configuration file and administrator field names without disclosing values.
+Distribute separate Center and Cloud executables. Customers need Center only. Keep `smartops-*` filenames, `SMARTOPS_*` settings, `/etc/smartops` and existing license entitlements. Legacy activation requires a new code and a signed installation token. Review pending changes again after reactivation. Include both languages of the [quick start](quick-start.md) in each package. Run `check` before installation and `health` afterwards. Completion messages identify the URL, configuration file and administrator field names without disclosing values.
 
 Show one actionable step at a time in the brief. Confirm licensing, connect a read-only host, then set up and run an inspection. Prioritize existing risks, pending decisions and uncertain actions. Administrators activate licenses and operators can inspect their status. A first understandable result within 15 minutes is a target for a timed pilot with new users.
 
@@ -163,9 +165,9 @@ Show one actionable step at a time in the brief. Confirm licensing, connect a re
 
 ## 3. Logo and brand
 
-The finch looks down to the left. Its swept crest and long tail curve in opposite directions. Set 玄雀 WardFinch in Chinese and WardFinch in English as live text. Use ink `#101B32`, blue `#2A6E8D` and gold `#E1B66A` for the marks. Reserve mint `#70E1C1` for primary actions.
+The finch looks down to the left. Its crest rises above the head, with gold feathers along the throat and a long curved tail. Set 玄雀 WardFinch in Chinese and WardFinch in English as live text. Use ink `#101B32`, blue `#2A6E8D` and gold `#E1B66A` for the marks. Reserve mint `#70E1C1` for primary actions.
 
-- Use the [full mark](../../frontend_shared/wardfinch.svg) or [transparent PNG](../brand/wardfinch.png) at desktop sign-in and in large formats. The moon belongs to the sign-in background. Use the [artwork](../brand/wardfinch-art.png) for presentations.
+- Use the [raised crest artwork](../../frontend_shared/wardfinch-art.png) for desktop sign-in and brand presentations. The moon belongs to the sign-in background. Use the [vector mark](../../frontend_shared/wardfinch.svg) or [transparent PNG](../brand/wardfinch.png) for print and scaling.
 - Use the [gold profile](../../frontend_shared/wardfinch-reverse.svg) in dark navigation and mobile sign-in. Use the [ink profile](../../frontend_shared/wardfinch-head.svg) on light surfaces.
 - At 16–24 pixels use the [adaptive favicon](../../frontend_shared/wardfinch-icon.svg). Preserve the eye and forehead marking. Keep alert badges separate.
 

@@ -78,6 +78,17 @@ def _seed(service: Service, user: MfaAccount) -> bytes:
         raise HTTPException(503, "mfa_unavailable") from None
 
 
+def factor_ready(service: Service, user: MfaAccount) -> bool:
+    """Check enrollment without consuming a code or returning authenticator material."""
+    if user.mfa_revision < 1:
+        return False
+    try:
+        _seed(service, user)
+    except HTTPException:
+        return False
+    return True
+
+
 def _step(seed: bytes, code: str, now: int) -> int | None:
     if len(code) != 6 or not code.isascii() or not code.isdigit():
         return None

@@ -10,7 +10,6 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from aiops_common.license import LicenseClaims
-from center.backend.app.services.licenses import LicenseStatusRepository
 from center.backend.app.db.session import create_sqlite_memory_session_factory, get_session, initialize_database
 from center.backend.app.main import app, get_asset_discovery_enqueuer
 from center.backend.app.models import (
@@ -25,6 +24,7 @@ from center.backend.app.scheduler.asset_discovery import dispatch_asset_discover
 from center.backend.app.services.asset_discovery import ProbeResult, run_asset_discovery_job
 from center.backend.app.services.credentials import open_credential_secret
 from center.backend.app.state import state
+from license_support import install_signed_license
 
 
 @pytest.fixture
@@ -52,7 +52,7 @@ def batch_client() -> Iterator[tuple[TestClient, object, list[str]]]:
     )
     state.last_heartbeat_at = now
     with session_factory() as session:
-        LicenseStatusRepository(session).upsert(state.license_claims, "active", state.last_heartbeat_at)
+        install_signed_license(session, state.license_claims, "active", state.last_heartbeat_at)
     published: list[str] = []
     app.dependency_overrides[get_session] = override_session
     app.dependency_overrides[get_asset_discovery_enqueuer] = lambda: published.append
@@ -141,7 +141,7 @@ def test_batch_entry_rejects_database_duplicates_and_license_overflow_atomically
 
     state.license_claims = replace(state.license_claims, max_assets=2)
     with session_factory() as session:
-        LicenseStatusRepository(session).upsert(state.license_claims, "active", state.last_heartbeat_at)
+        install_signed_license(session, state.license_claims, "active", state.last_heartbeat_at)
     overflow = client.post("/api/assets/batch", json={"items": _items()})
     assert overflow.status_code == 403
     assert "资产额度不足" in overflow.text

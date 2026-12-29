@@ -3,6 +3,7 @@ import { Alert, Button, Card, Descriptions, Drawer, Space, Statistic, Table, Tag
 import type { BriefIncident } from '../overview/OperationsBrief';
 import { formatChinaTime } from '../time';
 import { useLanguage, translate } from '../i18n';
+import { ReviewApproval, ReconcileAction, uncertainSummary } from './ApprovalReview';
 import { RiskReview, riskStates, type ReviewControls, type ReviewSummary } from './RiskReview';
 
 type ApiRequest = <T>(url: string, options?: RequestInit) => Promise<T>;
@@ -71,7 +72,12 @@ export type ApprovalRow = {
   channel_id: string;
   approval_group: string;
   params: Record<string, unknown>;
-  public_approval_token?: string;
+  requested_by_user_id?: number | null;
+  review_hash?: string;
+  review_target?: { hostname: string; ip: string; port: number; asset_id: string } | null;
+  review_expires_at?: string | null;
+  evidence_revision?: number | null;
+  playbook_sha256?: string | null;
   plan_id?: string | null;
   plan_hash?: string | null;
   policy_version?: string | null;
@@ -85,7 +91,7 @@ export type ActionRunRow = {
   stdout?: string | null;
   stderr?: string | null;
   exit_code?: number | null;
-  verification_result?: { status: string; summary: string; checks: Array<{ name: string; status: string; message: string }> };
+  verification_result?: { status: string; summary?: string; execution_confirmed?: boolean; unconfirmed_phase?: string; checks?: Array<{ name: string; status: string; message: string }> };
   session_id?: string | null;
   plan_id?: string | null;
   grant_id?: string | null;
@@ -421,12 +427,12 @@ export function ApprovalCenter({ approvals, actionRuns, pendingCount, successRat
       <Card title={translate('approvalRequests')} size="small" loading={loading}>
         <Table rowKey="approval_request_id" size="small" pagination={{ pageSize: 10, hideOnSinglePage: true }} dataSource={approvals} columns={[
           { title: translate('approvalId'), dataIndex: 'approval_request_id' },
-          { title: 'Playbook', dataIndex: 'playbook_id' },
+          { title: translate('executionTool'), render: (_, row: ApprovalRow) => <>{row.capability_id || row.playbook_id}<br />
+            {row.review_target?.hostname} <Tag>{row.risk_level}</Tag></> },
           { title: translate('status'), dataIndex: 'status', render: (value: string) => <Tag color={statusColor(value)}>{statusText()[value] ?? value}</Tag> },
           { title: translate('actions'), render: (_, row: ApprovalRow) => <Space size={6} wrap>
             <Button size="small" onClick={() => setDetail({ title: translate('approvalDetails', { v0: row.approval_request_id }), content: <JsonDetail value={row} /> })}>{translate('viewDetails')}</Button>
-            {canManage ? <Button size="small" type="primary" disabled={row.status !== 'pending'} loading={working} onClick={() => runAction(translate('requestApproved'), () => request(`/api/approvals/${row.approval_request_id}/approve`, postBody({})))}>{translate('approve')}</Button> : null}
-            {canManage ? <Button size="small" danger disabled={row.status !== 'pending'} loading={working} onClick={() => runAction(translate('requestRejected'), () => request(`/api/approvals/${row.approval_request_id}/reject`, postBody({})))}>{translate('reject')}</Button> : null}
+            {canManage && row.status === 'pending' && <ReviewApproval row={row} request={request} working={working} runAction={runAction} />}
           </Space> },
         ]} />
       </Card>
@@ -435,8 +441,14 @@ export function ApprovalCenter({ approvals, actionRuns, pendingCount, successRat
           { title: translate('executionId'), dataIndex: 'action_run_id' },
           { title: translate('approvalId'), dataIndex: 'approval_request_id' },
           { title: translate('status'), dataIndex: 'status', render: (value: string) => <Tag color={statusColor(value)}>{statusText()[value] ?? value}</Tag> },
-          { title: translate('verification'), dataIndex: 'verification_result', render: (value: ActionRunRow['verification_result']) => value?.summary || '-' },
-          { title: translate('actions'), render: (_, row: ActionRunRow) => <Button size="small" onClick={() => setDetail({ title: translate('executionDetails', { v0: row.action_run_id }), content: renderActionRunDetail(row) })}>{translate('viewDetails')}</Button> },
+          { title: translate('verification'), render: (_, row: ActionRunRow) => row.status === 'uncertain'
+            ? uncertainSummary(row) : row.verification_result?.summary || '—' },
+          { title: translate('actions'), render: (_, row: ActionRunRow) => <Space size={6} wrap>
+            <Button size="small" onClick={() => setDetail({ title: translate('executionDetails', { v0: row.action_run_id }), content: renderActionRunDetail(row) })}>{translate('viewDetails')}</Button>
+            {canManage && row.status === 'uncertain' && <ReconcileAction row={row}
+              approval={approvals.find(item => item.approval_request_id === row.approval_request_id)}
+              request={request} working={working} runAction={runAction} />}
+          </Space> },
         ]} />
       </Card>
     </section>
@@ -456,7 +468,8 @@ function renderActionRunDetail(row: ActionRunRow) {
       <Descriptions.Item label={translate('exitCode')}>{row.exit_code ?? '-'}</Descriptions.Item>
       <Descriptions.Item label={translate('verificationResult')}>{row.verification_result ? <Tag color={statusColor(row.verification_result.status)}>{row.verification_result.summary}</Tag> : translate('unavailable')}</Descriptions.Item>
     </Descriptions></Card>
-    <Alert type={row.status === 'success' ? 'success' : 'error'} showIcon message={row.status === 'success' ? translate('executionSucceeded') : translate('reasonForFailure')} description={failureReason} />
+    {row.status === 'uncertain' ? <Alert type="warning" showIcon message={uncertainSummary(row)} description={translate('verifyNoReplay')} /> :
+      <Alert type={row.status === 'success' ? 'success' : 'error'} showIcon message={row.status === 'success' ? translate('executionSucceeded') : translate('reasonForFailure')} description={failureReason} />}
     <Card title={translate('verificationChecks')} size="small"><Table className="verification-check-list" rowKey="name" size="small" pagination={false} dataSource={checks} columns={[
       { title: translate('check'), dataIndex: 'name' },
       { title: translate('checkResult'), dataIndex: 'status', render: (value: string) => <Tag color={statusColor(value)}>{statusText()[value] ?? value}</Tag> },
