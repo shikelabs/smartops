@@ -30,3 +30,11 @@ def parse_digests(lines: list[str]) -> dict[str, str] | None:
             return None
         values[match[2]] = match[1]
     return values
+
+
+def valid_baseline(values: object) -> bool:
+    """Stored JSON must describe the same fixed file set as the live check."""
+    return isinstance(values, dict) and values.keys() == set(FILES) and all(
+        isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)
+        for value in values.values()
+    )

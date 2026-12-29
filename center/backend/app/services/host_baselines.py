@@ -54,7 +54,11 @@ def _assess(
     version = latest.version if latest else 0
     comparable = [v for v in versions if v.target_id == target and v.source_type == integrity.SOURCE]
     current = comparable[0] if comparable and comparable[0] is latest else None
-    previous = comparable[1] if current and len(comparable) == 2 else None
+    valid_reference = current is None or integrity.valid_baseline(current.file_hashes)
+    previous = (
+        comparable[1] if current and valid_reference and len(comparable) == 2
+        and integrity.valid_baseline(comparable[1].file_hashes) else None
+    )
     row = {
         "asset_id": asset.asset_id, "version": version,
         "approved_at": _utc(current.approved_at).isoformat() if current else None,
@@ -64,7 +68,7 @@ def _assess(
         "observed_at": None, "changed_files": [], "review_id": None,
     }
     unavailable = _Assessment(row, target, None, None)
-    if not run or run.status != "success" or not events or any(
+    if not valid_reference or not run or run.status != "success" or not events or any(
         item.fingerprint != sha256_hex(f"{asset.asset_id}:{integrity.SOURCE}:{item.message}")
         for item in events
     ):
@@ -84,10 +88,10 @@ def _assess(
     if current is None:
         row["status"] = "candidate"
     else:
-        row["changed_files"] = [path for path in integrity.FILES if current.file_hashes.get(path) != values[path]]
+        row["changed_files"] = [path for path in integrity.FILES if current.file_hashes[path] != values[path]]
         row["status"] = "drift" if row["changed_files"] else "matched"
     citations = tuple(sorted(item.event_id for item in events)) if (
-        current and current.run_id != run.run_id and _utc(current.approved_at) <= observed
+        current and current.run_id != run.run_id and _utc(current.approved_at) < observed
     ) else ()
     return _Assessment(row, target, values, previous, citations)
 

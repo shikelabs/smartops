@@ -11,7 +11,7 @@ from sqlalchemy import select
 from center.backend.app.collector.runner import CommandOutput, FileRawLogStore
 from center.backend.app.db.session import get_session
 from center.backend.app.main import app
-from center.backend.app.models import Asset, CollectionJob, LicenseStatus, LogEvent, SystemAuditLog
+from center.backend.app.models import Asset, CollectionJob, HostBaselineVersion, LicenseStatus, LogEvent, SystemAuditLog
 from center.backend.app.services.collection_execution import CollectionExecutionError, execute_collection_job
 
 TEMPLATE = "linux_file_integrity"
@@ -123,6 +123,46 @@ def test_manual_baseline_versioning_reports_drift_and_allows_audited_restore(bas
         assert [item.payload["action"] for item in entries] == ["publish", "publish", "restore"]
         assert all(item.actor_name == "admin" and item.object_id == "host" for item in entries)
         assert all("a" * 64 not in str(item.payload) for item in entries)
+
+
+@pytest.mark.parametrize("broken", [
+    None, [], {}, {"/etc/hosts": "a" * 64},
+    {"/etc/hosts": "a" * 64, "/etc/ssh/sshd_config": "b" * 64, "/unexpected": "c" * 64},
+    {"/etc/hosts": "a" * 64, "/etc/ssh/sshd_config": "z" * 64},
+    {"/etc/hosts": "a" * 64, "/etc/ssh/sshd_config": 42},
+])
+def test_invalid_baseline_is_a_gap_and_blocks_publication(baseline_store, tmp_path, broken):
+    admin, _, factory = baseline_store
+    job = _job(admin)
+    _inspect(factory, tmp_path, job)
+    assert _publish(admin, _overview(admin)).status_code == 201
+    _inspect(factory, tmp_path, job, SECOND)
+    reviewed = _overview(admin)
+    assert reviewed["status"] == "drift"
+    with factory() as session:
+        session.scalar(select(HostBaselineVersion)).file_hashes = broken
+        session.commit()
+    current = _overview(admin)
+    assert current["status"] == "incomplete" and current["changed_files"] == []
+    assert current["review_id"] is None and current["previous_version"] is None
+    assert _publish(admin, reviewed).status_code == 409
+
+
+def test_invalid_baseline_history_cannot_be_restored(baseline_store, tmp_path):
+    admin, _, factory = baseline_store
+    job = _job(admin)
+    for sample in (FIRST, SECOND):
+        _inspect(factory, tmp_path, job, sample)
+        assert _publish(admin, _overview(admin)).status_code == 201
+    reviewed = _overview(admin)
+    assert reviewed["previous_version"] == 1
+    with factory() as session:
+        session.scalar(select(HostBaselineVersion).where(HostBaselineVersion.version == 1)).file_hashes = {}
+        session.commit()
+    current = _overview(admin)
+    assert current["status"] == "matched" and current["previous_version"] is None
+    assert _publish(admin, reviewed, action="restore").status_code == 409
+    assert _overview(admin)["version"] == 2
 
 
 @pytest.mark.parametrize("output,code", [

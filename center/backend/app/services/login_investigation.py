@@ -289,7 +289,9 @@ def _summarize_checks(
             gaps["incomplete"] += 1
         elif abs(datetime.fromisoformat(observed) - anchor) > _WINDOW:
             gaps["outside_window"] += 1
-        elif len(set(ids)) != 2 or not all(re.fullmatch(r"evt_[0-9a-f]{60}", key) for key in ids):
+        elif len(ids) != 2 or ids[0] == ids[1] or not all(
+            isinstance(key, str) and re.fullmatch(r"evt_[0-9a-f]{60}", key) for key in ids
+        ):
             gaps["incomplete"] += 1
         else:
             relation = "supporting" if status in {"drift", "wildcard_increase"} else "counter"

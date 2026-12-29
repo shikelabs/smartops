@@ -771,6 +771,33 @@ def test_sign_in_cross_checks_current_host_evidence_without_extending_access(
     assert database.scalar(select(ApprovalRequest)) is None and database.scalar(select(ActionRun)) is None
 
 
+@pytest.mark.parametrize("problem", ["invalid", "simultaneous", "later"])
+def test_sign_in_requires_a_valid_prior_file_reference_but_preserves_listener_checks(
+    database, tmp_path, install_execution_license, problem,
+):
+    from center.backend.app.main import get_incident
+    from center.backend.app.models import HostBaselineVersion, LogEvent
+
+    install_execution_license(database)
+    [incident] = persist_collection_result(database, "job", _collect(tmp_path, "initial", "a", _lines()))
+    _, _, file_refs, socket_refs = _host_signals(database, tmp_path, changed=True)
+    reference = database.scalar(select(HostBaselineVersion))
+    if problem == "invalid":
+        reference.file_hashes = {}
+    else:
+        observed = database.get(LogEvent, file_refs[0]).timestamp
+        reference.approved_at = observed + timedelta(seconds=int(problem == "later"))
+    database.commit()
+
+    review = get_incident(incident.incident_id, database)["login_investigation"]["correlation"]
+    assert review["files"] == {
+        "supporting": 0, "counter": 0, "unknown": 1, "gaps": {"incomplete": 1}, "citations": [],
+    }
+    assert review["listeners"]["supporting"] == 1
+    assert set(review["listeners"]["citations"][0]["evidence_ids"]) == set(socket_refs)
+    assert all(ref not in str(review) for ref in file_refs)
+
+
 @pytest.mark.parametrize("problem", ["revoked", "outside_window", "fingerprint", "mode", "assignment", "origin"])
 def test_sign_in_cross_checks_refuse_changed_or_uncertain_evidence(
     database, tmp_path, install_execution_license, problem, monkeypatch,
