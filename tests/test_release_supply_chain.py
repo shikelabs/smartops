@@ -13,6 +13,11 @@ def test_backend_install_uses_hash_locked_transitive_dependencies(service):
     recipe = (backend / "Dockerfile").read_text()
     assert "--require-hashes" in recipe
     assert f"-r /app/{service}/backend/requirements.lock" in recipe
+    copy_lock = f"COPY {service}/backend/requirements.lock /app/{service}/backend/requirements.lock"
+    assert copy_lock in recipe
+    # An application-only change must not invalidate the verified wheel layer.
+    assert recipe.index(copy_lock) < recipe.index("RUN pip install") < recipe.index("COPY aiops_common ")
+    assert recipe.index("RUN pip install") < recipe.index(f"COPY {service} /app/{service}")
     lock = (backend / "requirements.lock").read_text().replace("\\\n", " ")
     packages = {}
     for line in lock.splitlines():
