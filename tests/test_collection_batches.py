@@ -10,6 +10,7 @@ from sqlalchemy import event, func, select
 
 from center.backend.app.collector.runner import CollectionResult, FileRawLogStore
 from center.backend.app.models import Asset, CollectionJob, LogEvent
+from center.backend.app.services.collection_jobs import CollectionRunRepository
 from center.backend.app.services.collection_results import persist_collection_result
 
 
@@ -32,10 +33,13 @@ def test_collection_event_queries_are_bounded_for_fresh_and_replayed_evidence(
     monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_MODE", "off")
     timings = {"new": [], "replay": []}
     counts = []
+    inserts = []
 
     def observe(conn, cursor, statement, parameters, context, executemany):
         if statement.lstrip().startswith("SELECT") and "FROM log_events" in statement:
             counts[-1] += 1
+        if statement.lstrip().startswith("INSERT INTO log_events"):
+            inserts[-1] += 1
 
     with wardfinch_sessions() as session:
         _prepare(session)
@@ -46,6 +50,7 @@ def test_collection_event_queries_are_bounded_for_fresh_and_replayed_evidence(
                 result = _result(tmp_path, f"batch-{index}", 1000)
                 for phase in timings:
                     counts.append(0)
+                    inserts.append(0)
                     start = perf_counter()
                     assert persist_collection_result(session, "web", result, commit=False) == []
                     timings[phase].append((perf_counter() - start) * 1000)
@@ -56,6 +61,31 @@ def test_collection_event_queries_are_bounded_for_fresh_and_replayed_evidence(
               {key: round(median(values), 2) for key, values in timings.items()}, "reads", counts)
         # Count round trips, never enforce a wall-clock threshold on a developer's machine.
         assert max(counts) <= 2
+        assert not any(inserts[1::2]), "Completed runs should not attempt to insert old citations"
+        if connection.dialect.name == "postgresql":
+            # A cached plan for the first, empty table can scan every earlier
+            # host again for each batch until the entire run commits.
+            assert counts[::2] == [0] * 5
+
+
+def test_late_conflict_rolls_back_new_rows_and_allows_a_clean_mixed_replay(tmp_path, wardfinch_sessions):
+    with wardfinch_sessions() as session:
+        _prepare(session)
+        runs = CollectionRunRepository(session)
+        run = runs.claim(runs.create_queued("web", "schedule").run_id)
+        assert run is not None
+        result = _result(tmp_path, run.run_id, 503)
+        *new, original = result.events
+        persist_collection_result(session, "web", replace(result, events=[original]), commit=False)
+        conflict = replace(original, message="conflicting history")
+        with pytest.raises(ValueError, match="Conflicting log event identity"):
+            persist_collection_result(session, "web", replace(result, events=[*new, conflict]), commit=False)
+        session.flush()
+        assert session.scalars(select(LogEvent.event_id)).all() == [original.event_id]
+        replay = replace(original, raw_block_path="different", timestamp=original.timestamp + timedelta(minutes=5))
+        persist_collection_result(session, "web", replace(result, events=[*new, replay]), commit=False)
+        assert session.scalar(select(func.count()).select_from(LogEvent)) == 503
+        assert session.get(LogEvent, original.event_id).raw_block_path == original.raw_block_path
 
 
 def test_replayed_evidence_preserves_the_first_citation_and_rejects_conflicts(tmp_path, wardfinch_sessions):
