@@ -52,14 +52,6 @@ body {
   border-bottom: 1px solid var(--cloud-border);
 }
 
-.brand-mark {
-  width: 32px;
-  height: 32px;
-  display: inline-block;
-  flex: none;
-  background: url('../../../frontend_shared/wardfinch.svg') center / contain no-repeat;
-}
-
 .brand-copy {
   min-width: 0;
   display: grid;

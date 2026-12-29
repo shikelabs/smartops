@@ -34,6 +34,11 @@ async function test(browser, service) {
     await page.goto('http://wardfinch.test/');
     await page.locator('.language-switch').waitFor();
     assert.match(await page.title(), /WardFinch/);
+    await page.locator('link[rel="icon"]').evaluate(async (icon) => {
+      const image = new Image();
+      image.src = icon.href;
+      await image.decode();
+    });
     await language('zh-CN');
     await visible('登录');
     await language('en-US');
@@ -48,6 +53,14 @@ async function test(browser, service) {
       for (const width of [320, 390, 768, 1080, 1440]) {
         await page.setViewportSize({ width, height: 970 });
         await noOverflow();
+        const mark = await page.locator('.auth-brand .brand-mark').evaluate(async (el) => {
+          const image = new Image();
+          image.src = getComputedStyle(el).backgroundImage.match(/url\("([^"]+)"\)/)[1];
+          await image.decode();
+          return { width: el.offsetWidth, height: el.offsetHeight };
+        });
+        assert.equal(mark.width, mark.height);
+        assert(width <= 780 ? mark.width <= 64 : mark.width >= 128);
         if (width === 390) await snapshot('login-mobile' + (lang === 'zh-CN' ? '-zh' : ''));
       }
       await snapshot('login' + (lang === 'zh-CN' ? '-zh' : ''));

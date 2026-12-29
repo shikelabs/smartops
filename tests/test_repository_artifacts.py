@@ -2021,12 +2021,26 @@ def test_wardfinch_console_brand_and_shared_build_assets():
         assert readme.startswith(title + "\n")
         for name in re.findall(r"!\[.*?\]\((.*?)\)", readme):
             assert (ROOT / name).is_file()
-    mark = ElementTree.parse(ROOT / "frontend_shared/wardfinch.svg").getroot()
-    assert mark.get("viewBox") and not any(node.tag.endswith("script") for node in mark.iter())
+    shared = ROOT / "frontend_shared"
+    geometry = {}
+    for name in ("wardfinch", "wardfinch-head", "wardfinch-reverse", "wardfinch-icon"):
+        mark = ElementTree.parse(shared / f"{name}.svg").getroot()
+        # Each optical size must also work as a standalone transparent download.
+        assert mark.get("viewBox")
+        assert "WardFinch" in mark.findtext("{*}title")
+        assert {node.tag.split("}")[-1] for node in mark.iter()} <= {
+            "svg", "title", "path", "style", "g", "circle", "defs", "linearGradient", "stop",
+        }
+        geometry[name] = [path.attrib["d"] for path in mark.findall(".//{*}path")]
+        assert geometry[name]
+    assert geometry["wardfinch-head"] == geometry["wardfinch-reverse"]
+    assert len(geometry["wardfinch-icon"]) < len(geometry["wardfinch-head"]) < len(geometry["wardfinch"])
+    assert "prefers-color-scheme" in (shared / "wardfinch-icon.svg").read_text()
+    assert "wardfinch-reverse.svg" in (shared / "identity.css").read_text()
     for service in ("center", "cloud"):
         app = ROOT / service / "frontend"
-        assert "frontend_shared/wardfinch.svg" in (app / "index.html").read_text()
-        assert "frontend_shared/wardfinch.svg" in (app / "src/styles.css").read_text()
+        assert "frontend_shared/wardfinch-icon.svg" in (app / "index.html").read_text()
+        assert "frontend_shared/identity.css" in (app / "src/styles.css").read_text()
         assert "COPY frontend_shared frontend_shared" in (app / "Dockerfile").read_text()
 
 
@@ -2112,7 +2126,7 @@ def test_center_runtime_view_is_read_only_and_uses_the_existing_status_endpoint(
 def test_login_pages_share_accessible_identity_and_private_first_use_help():
     identity = (ROOT / "frontend_shared/identity.css").read_text()
     assert "--wf-mint: #70e1c1" in identity.lower()
-    assert "wardfinch-landscape.svg" in identity
+    assert "wardfinch.svg" in identity
     assert ":focus-visible" in identity
     for service in ("center", "cloud"):
         src = ROOT / service / "frontend/src"

@@ -32,9 +32,20 @@ def test_offline_kit_contains_only_portable_documents_and_design_assets(tmp_path
         members = set(kit.namelist())
         assert len(members) == len(kit.namelist())
         assert len([p for p in members if p.startswith("WardFinch/images/")]) == 27
-        assert kit.read("WardFinch/brand/wardfinch.svg") == (ROOT / "frontend_shared/wardfinch.svg").read_bytes()
-        assert "WardFinch/brand/wardfinch.png" in members
-        assert "WardFinch/brand/preview.html" in members
+        for name in ("wardfinch", "wardfinch-head", "wardfinch-reverse", "wardfinch-icon"):
+            svg = (ROOT / "frontend_shared" / f"{name}.svg").read_bytes()
+            assert kit.read(f"WardFinch/brand/{name}.svg") == svg
+        for name in ("wardfinch", "wardfinch-art", "wardfinch-head", "wardfinch-reverse"):
+            png = kit.read(f"WardFinch/brand/{name}.png")
+            assert png[:8] == b"\x89PNG\r\n\x1a\n"
+            assert int.from_bytes(png[16:20], "big") == int.from_bytes(png[20:24], "big") >= 1024
+            assert png[25] == 6  # RGBA
+        sheet = kit.read("WardFinch/brand/preview.html").decode()
+        for ext in ("svg", "png"):
+            for name in ("wardfinch", "wardfinch-head", "wardfinch-reverse"):
+                assert f'href="{name}.{ext}" download' in sheet
+        assert 'href="wardfinch-icon.svg" download' in sheet
+        assert "brand/wardfinch-reverse.svg" in kit.read("WardFinch/index.html").decode()
         assert 'data-format="html"' in kit.read("WardFinch/index.html").decode()
         for lang in ("en-US", "zh-CN"):
             for name in PAGES:

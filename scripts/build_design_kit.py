@@ -43,7 +43,7 @@ FLOW = (
 def portable_source(source: str) -> str:
     # Keep the original reference labels, without packaging the source tree or
     # creating broken links to the historical plan and internal implementation.
-    source = source.replace("../../frontend_shared/wardfinch.svg", "../brand/wardfinch.svg")
+    source = source.replace("../../frontend_shared/wardfinch", "../brand/wardfinch")
     source = re.sub(r"\[([^\]]+)\]\((?:\.\./\.\./[^)]+|\.\./agent_architecture\.md)\)", r"\1", source)
     return (
         source.replace("../wardfinch-preview.html", "../index.html")
@@ -83,12 +83,12 @@ def render_page(source: str, lang: str, name: str) -> str:
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'self' file:; base-uri 'none'; form-action 'none'">
 <title>{title}</title>
-<link rel="icon" href="../brand/wardfinch.svg">
+<link rel="icon" href="../brand/wardfinch-icon.svg">
 <link rel="stylesheet" href="../brand/reading.css">
 </head>
 <body>
 <header><nav>
-<a href="../index.html#{lang}/brief"><img src="../brand/wardfinch.svg" alt="" width="28" height="28"> WardFinch · {home}</a>
+<a href="../index.html#{lang}/brief"><img src="../brand/wardfinch-reverse.svg" alt="" width="32" height="32"> WardFinch · {home}</a>
 <a href="{name}.md" download>Markdown ↓</a>
 </nav></header>
 <main><nav>{sections}</nav><article>{body}</article></main>
@@ -108,14 +108,16 @@ def build(output: Path) -> None:
         archive = Path(directory) / "review.zip"
         with ZipFile(archive, "w") as kit:
             home = (DOCS / "wardfinch-preview.html").read_text()
-            home = home.replace("../frontend_shared/wardfinch.svg", "brand/wardfinch.svg")
+            home = home.replace("../frontend_shared/wardfinch", "brand/wardfinch")
             add("index.html", home.replace('data-format="md"', 'data-format="html"'))
             brand = (DOCS / "brand/preview.html").read_text()
-            brand = brand.replace("../../frontend_shared/wardfinch.svg", "wardfinch.svg")
+            brand = brand.replace("../../frontend_shared/wardfinch", "wardfinch")
+            brand = brand.replace("../wardfinch-preview.html", "../index.html")
             add("brand/preview.html", brand.replace("design-review.md", "design-review.html"))
-            add("brand/wardfinch.svg", (ROOT / "frontend_shared/wardfinch.svg").read_bytes())
-            for filename in ("brand/wardfinch.png", "brand/reading.css"):
-                add(filename, (DOCS / filename).read_bytes())
+            for name in ("wardfinch", "wardfinch-head", "wardfinch-reverse", "wardfinch-icon"):
+                add(f"brand/{name}.svg", (ROOT / f"frontend_shared/{name}.svg").read_bytes())
+            for filename in ("wardfinch.png", "wardfinch-art.png", "wardfinch-head.png", "wardfinch-reverse.png", "reading.css"):
+                add(f"brand/{filename}", (DOCS / "brand" / filename).read_bytes())
             for image in sorted((DOCS / "images").glob("wardfinch-*.png")):
                 add(f"images/{image.name}", image.read_bytes())
             for lang in ("zh-CN", "en-US"):

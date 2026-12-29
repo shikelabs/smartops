@@ -14,7 +14,7 @@
 
 品牌决策考虑了三种阶段。尚未推广可直接换名，已有用户需要渐进迁移，内部工程名与商业品牌也可分离。采用第三种策略并按已有用户升级验收。SmartOps 通用且与 [UST SmartOps](https://www.ust.com/en/smartops) 同名，Ops 容易掩盖安全能力，越晚切换渠道成本越高。Sentriq 和 OpsWarden 存在同领域重名，云雀和灵雀有近似技术品牌。玄雀表达敏锐洞察，WardFinch 表达守护。发布前核验目标市场商标、域名和组织账号，`wardfinch.com` 是目标域名，未宣称取得。
 
-统一玄色雀鸟、警觉眼睛和盾形翼，验证 16px 图标、浅深主题、对比度及长英文布局。中文用「玄雀 WardFinch」，英文用 WardFinch。依次更新官网、README、控制台、通知、报告、安装引导和渠道材料。Center、Cloud、Guard 保留职责。仓库、`SMARTOPS_*`、数据库、服务名、签名、授权协议和 `/etc/smartops` 保持兼容。不得要求重装或重新授权。
+玄雀侧身左望，保留金瞳、后掠冠羽和回卷长尾。验证 16px 图标、浅深主题、对比度及长英文布局。中文用「玄雀 WardFinch」，英文用 WardFinch。依次更新官网、README、控制台、通知、报告、安装引导和渠道材料。Center、Cloud、Guard 保留职责。仓库、`SMARTOPS_*`、数据库、服务名、签名、授权协议和 `/etc/smartops` 保持兼容。不得要求重装或重新授权。
 
 ## 2. 产品体验与检测范围
 
@@ -99,7 +99,7 @@ Observation 采集，Detection 用版本化规则生成发现，Supervisor 用�
 1. **架构**　按运行时注册表验证七个逻辑 Agent、四个阶段和三个消费队列。ARTEX 仅作任务组织和覆盖视图参考。当前无直接组件依赖。专项扩展先复用 Detection，不为每条规则启动模型。
 2. **界面**　在 390、768、1080、1440 像素验证双语和管理员、运维人员权限。空状态给出下一步，风险和待审批优先。采集失败、无权限、缺少时间、过期和不适用均不得误报为安全。
 3. **安装**　客户只装 Center，服务商独立部署 Cloud。先预检，再安装和健康检查。试点计时目标是新用户 15 分钟内完成首台授权主机的可解释巡检。升级保留账号、密钥与历史数据。
-4. **标志**　登录、导航和浏览器共用玄雀 SVG。复核 16–128 像素、深浅底、中文组合字标和英文版。独立审核商标与域名。
+4. **标志**　桌面登录使用全身标志，移动登录及深色导航使用金色雀首，浏览器图标跟随系统配色。通过[标志预览](../brand/preview.html)复核 16–128 像素、深浅底和双语字标。独立审核商标与域名。
 
 运行 `python -m pytest tests/test_wardfinch_investigation.py tests/test_wardfinch_coverage.py tests/test_wardfinch_baselines.py tests/test_wardfinch_reviews.py tests/test_wardfinch_analysis.py tests/test_wardfinch_notifications.py tests/test_center_operations_reports.py` 回放合成场景。默认保留 `off`。试点前先升级数据库，经过影子比对，核对 `SMARTOPS_AGENT_RUNTIME_MODE` 和 `SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE` 后才进入 `diagnosis`。撤销授权、重复投递和无可信时间都必须安全降级。
 

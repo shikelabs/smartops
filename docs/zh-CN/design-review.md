@@ -145,7 +145,7 @@ Redis / Dramatiq 的 `default` 由 `center-worker` 消费，`agent-runtime` 由 
 
 ![云授权后台生成本地中心安装命令](../images/wardfinch-install-zh-CN.png)
 
-**识别登录入口。** 本地中心和云授权后台共用标志、山景和薄荷色操作按钮，通过服务名和账号提示区分。登录前即可切换语言。展开帮助可了解首次账号和密码重置方式。小屏改为单栏，键盘可以操作帮助与表单。
+**识别登录入口。** 本地中心和云授权后台共用玄雀标志和薄荷色操作按钮，通过服务名和账号提示区分。登录前即可切换语言。展开帮助可了解首次账号和密码重置方式。小屏改为单栏，键盘可以操作帮助与表单。
 
 ![本地中心登录入口](../images/wardfinch-login-zh-CN.png)
 
@@ -163,8 +163,10 @@ Redis / Dramatiq 的 `default` 由 `center-worker` 消费，`agent-runtime` 由 
 
 ## 3. 标志与品牌使用
 
-<img src="../../frontend_shared/wardfinch.svg" width="96" height="96" alt="玄雀标志">
+玄雀侧身左望，金瞳微垂，冠羽与长尾向相反方向舒展。中文使用「玄雀 WardFinch」，英文使用 WardFinch。文字与图形分开排版。玄色 `#101B32`、冷蓝 `#2A6E8D` 和金色 `#E1B66A` 用于标志。薄荷色 `#70E1C1` 保留给主要操作。
 
-右向玄色雀鸟表示持续观察，盾形翼呼应守护，金色眼睛强调发现。薄荷色底 `#70E1C1`、鸟身 `#092333`、眼睛 `#FFCB47`。中文组合字标为「玄雀 WardFinch」，英文为 WardFinch。图标可独立使用，文字由界面排版。
+- 桌面登录和大幅展示使用[全身标志](../../frontend_shared/wardfinch.svg)或[透明 PNG](../brand/wardfinch.png)。月色属于登录页背景。[原画](../brand/wardfinch-art.png)用于品牌展示。
+- 导航和小屏登录选用[金色雀首](../../frontend_shared/wardfinch-reverse.svg)，浅色背景选用[玄色雀首](../../frontend_shared/wardfinch-head.svg)。
+- 16–24 像素使用[自适应图标](../../frontend_shared/wardfinch-icon.svg)。保留眉心金滴和眼形，告警角标独立显示。
 
-[生产 SVG](../../frontend_shared/wardfinch.svg) 共用于登录页、导航和浏览器图标。[PNG 原稿](../brand/wardfinch.png)用于大尺寸演示。[尺寸和深浅底预览](../brand/preview.html)展示 16、24、32、64、128 像素及双语组合。保持方形比例，四周留出至少图标宽度的四分之一。小尺寸保留轮廓和眼睛，不叠加告警角标。正式推广前单独核验商标、域名和近似图形。
+在[标志与配色](../brand/preview.html)检查 16、24、32、64 和 128 像素的实际效果。保持方形画幅，独立展示时四周至少留出标志宽度的四分之一。正式推广前单独核验商标、域名和近似图形。

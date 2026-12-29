@@ -67,6 +67,25 @@ module.exports = async function reviewPreview(browser) {
         }
       }
     }
+    await page.locator('header .mark').click();
+    await page.waitForURL('**/brand/preview.html');
+    await page.locator('img').evaluateAll((items) => Promise.all(items.map((item) => item.decode())));
+    for (const width of [320, 390, 768, 1440]) {
+      await page.setViewportSize({ width, height: 900 });
+      assert(await page.evaluate(() => document.body.scrollWidth <= innerWidth + 1), 'brand sheet ' + width);
+      if (width === 390 || width === 1440) await screenshot('brand-' + width);
+    }
+    // A file: URL can open in a tab instead of dispatching a download event.
+    // Verify the linked originals decode, including assets without a thumbnail.
+    await page.locator('a[download]').evaluateAll((links) =>
+      Promise.all(
+        links.map((link) => {
+          const original = new Image();
+          original.src = link.href;
+          return original.decode();
+        }),
+      ),
+    );
     if (kit) {
       for (const locale of ['zh-CN', 'en-US']) {
         for (const name of ['design-review', 'implementation-plan', 'quick-start']) {

@@ -145,7 +145,7 @@ Enter the publisher’s independently supplied SHA-256 to check the entire file 
 
 ![Generating a Center installation command in Cloud](../images/wardfinch-install-en-US.png)
 
-**Identify the sign-in destination.** Center and Cloud share the mark, landscape and mint action buttons. Each names the service and account type. Switch language before signing in. Expand the help text for initial account or reset instructions. A single column fits small screens. Both the form and help support keyboard navigation.
+**Identify the sign-in destination.** Center and Cloud share the WardFinch mark and mint action buttons. Each names the service and account type. Switch language before signing in. Expand the help text for initial account or reset instructions. A single column fits small screens. Both the form and help support keyboard navigation.
 
 ![Local Center sign-in](../images/wardfinch-login-en-US.png)
 
@@ -163,8 +163,10 @@ Show one actionable step at a time in the brief. Confirm licensing, connect a re
 
 ## 3. Logo and brand
 
-<img src="../../frontend_shared/wardfinch.svg" width="96" height="96" alt="WardFinch mark">
+The finch looks down to the left. Its swept crest and long tail curve in opposite directions. Set 玄雀 WardFinch in Chinese and WardFinch in English as live text. Use ink `#101B32`, blue `#2A6E8D` and gold `#E1B66A` for the marks. Reserve mint `#70E1C1` for primary actions.
 
-A dark finch looking forward represents observation. Its shield-shaped wing represents protection and the gold eye highlights detection. Use mint `#70E1C1`, dark blue `#092333` and gold `#FFCB47`. Pair the symbol with 玄雀 WardFinch in Chinese and WardFinch in English. Keep visible text separate from the artwork.
+- Use the [full mark](../../frontend_shared/wardfinch.svg) or [transparent PNG](../brand/wardfinch.png) at desktop sign-in and in large formats. The moon belongs to the sign-in background. Use the [artwork](../brand/wardfinch-art.png) for presentations.
+- Use the [gold profile](../../frontend_shared/wardfinch-reverse.svg) in dark navigation and mobile sign-in. Use the [ink profile](../../frontend_shared/wardfinch-head.svg) on light surfaces.
+- At 16–24 pixels use the [adaptive favicon](../../frontend_shared/wardfinch-icon.svg). Preserve the eye and forehead marking. Keep alert badges separate.
 
-Use the [production SVG](../../frontend_shared/wardfinch.svg) for sign-in, navigation and favicons, and the [original PNG](../brand/wardfinch.png) for large presentations. The [size and background preview](../brand/preview.html) covers 16, 24, 32, 64 and 128 pixels and both wordmarks. Keep the square aspect ratio and at least one quarter of the icon width in clear space. Protect the silhouette and eye at small sizes. Keep alert badges separate. Check marks, domains and similar artwork separately before a public launch.
+Check the [brand preview](../brand/preview.html) at 16, 24, 32, 64 and 128 pixels. Keep the canvas square. Allow a quarter of the mark’s width as clear space on each side when used alone. Review trademarks, domains and similar artwork separately before launch.

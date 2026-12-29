@@ -44,7 +44,7 @@
   gap: 52px;
 }
 .brief-top strong { font-size: 20px; letter-spacing: -.6px; }
-.brief-top .brand-mark { width: 28px; height: 28px; }
+.brief-top .brand-mark { width: 34px; height: 34px; }
 .brief-top nav { flex: 1; gap: 30px; }
 .brief-top button { color: var(--brief-sub); }
 .brief-top nav span { padding: 20px 0 18px; border-bottom: 2px solid; color: var(--brief-teal); }
