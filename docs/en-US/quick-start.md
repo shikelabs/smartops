@@ -4,7 +4,7 @@
 
 **Your first goal** is to inspect one authorized Linux host and determine whether its authentication evidence is current. Customers install Center. The service provider runs Cloud separately for licensing and managed AI.
 
-Explore the [offline UI tour](../wardfinch-preview.html#en-US/brief) without starting a service. Open `docs/wardfinch-preview.html` in a browser from the local checkout. Switch languages, step through the screens or open the full-size images. The screenshots use simulated data.
+Explore the [offline UI tour](../wardfinch-preview.html#en-US/brief) without starting a service. Open `docs/wardfinch-preview.html` in a browser from the extracted package or repository. Switch languages, step through the screens or open the full-size images. The screenshots use simulated data.
 
 ## 1. Check prerequisites
 

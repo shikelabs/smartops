@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -62,10 +63,26 @@ def test_single_file_bundle_verifies_and_extracts_platform_payload(tmp_path: Pat
     )
     payload = target / f"smartops-{platform}-1.2.3-test"
     assert (payload / "bundle.env").is_file()
+    tour = (payload / "docs/wardfinch-preview.html").read_text()
+    assert set(re.findall(r'data-guide="([\w-]+)"', tour)) == {"quick-start"}
+    assert "brand/preview.html" not in tour and "frontend_shared" not in tour
+    assert not (payload / "docs/en-US/implementation-plan.md").exists()
+    scenes = re.findall(r"^  \['([a-z-]+)',", tour, re.M)
+    assert {"brief", "review", "approval", "setup", "deliveries"} <= set(scenes)
+    sums = (payload / "SHA256SUMS").read_text()
+    for name in ("icon", "reverse"):
+        assert (payload / f"docs/brand/wardfinch-{name}.svg").is_file()
     for locale in ("zh-CN", "en-US"):
         quick_start = payload / "docs" / locale / "quick-start.md"
         assert "WardFinch" in quick_start.read_text()
         assert (ROOT / "docs" / locale / "quick-start.md").read_bytes() == quick_start.read_bytes()
+        for relative in re.findall(r"\]\((\.\./[^)#]+)", quick_start.read_text()):
+            assert (quick_start.parent / relative).is_file(), relative
+        for scene in scenes:
+            suffix = "" if scene == "sign-in-report" else f"-{locale}"
+            image = f"docs/images/wardfinch-{scene}{suffix}.png"
+            data = (payload / image).read_bytes()
+            assert data.startswith(b"\x89PNG") and f"{hashlib.sha256(data).hexdigest()}  ./{image}" in sums
     assert (payload / "images/images.tar").read_bytes().startswith(b"fixture images")
     assert (payload / "runtime/platformctl.sh").is_file()
     assert (payload / "compose.yaml").is_file()

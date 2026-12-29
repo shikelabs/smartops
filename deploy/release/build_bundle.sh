@@ -37,10 +37,7 @@ cp "$root_dir/scripts/preflight.sh" "$package_root/runtime/preflight.sh"
 cp "$root_dir/deploy/release/runtime/platformctl.sh" "$package_root/runtime/platformctl.sh"
 cp "$root_dir/docs/upgrade_guide.md" "$package_root/docs/upgrade_guide.md"
 cp "$root_dir/docs/split_deployment_guide.md" "$package_root/docs/split_deployment_guide.md"
-for locale in zh-CN en-US; do
-  mkdir -p "$package_root/docs/$locale"
-  cp "$root_dir/docs/$locale/quick-start.md" "$package_root/docs/$locale/quick-start.md"
-done
+python3 "$root_dir/scripts/build_design_kit.py" --install-guides "$package_root/docs"
 chmod 755 "$package_root/runtime/platformctl.sh"
 
 case "$platform" in

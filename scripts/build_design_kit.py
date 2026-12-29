@@ -1,4 +1,4 @@
-"""Build the portable WardFinch review archive with Pandoc, without network access."""
+"""Stage offline installer guides or build the full review archive with Pandoc."""
 
 import argparse
 from html import escape
@@ -99,6 +99,34 @@ def render_page(source: str, lang: str, name: str) -> str:
 """
 
 
+def stage_install_guides(output: Path) -> None:
+    """Include the tour and its linked examples without internal review documents."""
+    tour = (DOCS / "wardfinch-preview.html").read_text()
+    tour = tour.replace("../frontend_shared/wardfinch", "brand/wardfinch")
+    tour = re.sub(r'<a data-guide="(?!quick-start")[\w-]+"></a>', "", tour)
+    tour = tour.replace('<a class="mark" href="brand/preview.html"></a>', "")
+    (output / "brand").mkdir(parents=True)
+    (output / "images").mkdir()
+    (output / "wardfinch-preview.html").write_text(tour)
+    for filename in ("wardfinch-reverse.svg", "wardfinch-icon.svg"):
+        shutil.copyfile(ROOT / "frontend_shared" / filename, output / "brand" / filename)
+
+    scenes = re.findall(r"^  \['([a-z-]+)',", tour, re.M)
+    if not {"brief", "setup"} <= set(scenes):
+        raise ValueError("Missing guided installation screens")
+    images = set()
+    for locale in ("zh-CN", "en-US"):
+        guide = DOCS / locale / "quick-start.md"
+        (output / locale).mkdir()
+        shutil.copyfile(guide, output / locale / guide.name)
+        images.update(re.findall(r"\]\(\.\./images/(wardfinch-[a-zA-Z0-9-]+\.png)\)", guide.read_text()))
+        for scene in scenes:
+            suffix = "" if scene == "sign-in-report" else f"-{locale}"
+            images.add(f"wardfinch-{scene}{suffix}.png")
+    for filename in sorted(images):
+        shutil.copyfile(DOCS / "images" / filename, output / "images" / filename)
+
+
 def build(output: Path) -> None:
     def add(filename: str, data: str | bytes) -> None:
         # Fixed timestamps and file modes keep the archive reproducible.
@@ -134,8 +162,13 @@ def build(output: Path) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, default=ROOT / "dist/WardFinch-Design-Kit.zip")
+    destination = parser.add_mutually_exclusive_group()
+    destination.add_argument("--output", type=Path, default=ROOT / "dist/WardFinch-Design-Kit.zip")
+    destination.add_argument("--install-guides", type=Path, help="Stage customer documentation without Pandoc")
     args = parser.parse_args()
+    if args.install_guides:
+        stage_install_guides(args.install_guides)
+        raise SystemExit(0)
     if not shutil.which("pandoc"):
         parser.error("Install Pandoc to build the offline review archive.")
     if args.output.suffix.lower() != ".zip":

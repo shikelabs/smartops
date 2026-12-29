@@ -23,6 +23,7 @@ usage() {
   sudo ./smartops-center-*.run install --cloud-url https://cloud.example.org [--public-url https://center.example.org]
 安装与管理命令支持 --lang zh-CN|en-US / Installation and management accept --lang zh-CN|en-US.
 离线指南 / Offline guides: docs/zh-CN/quick-start.md · docs/en-US/quick-start.md
+界面预览 / Offline UI tour: docs/wardfinch-preview.html
 EOF
 }
 

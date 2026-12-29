@@ -13,8 +13,11 @@ module.exports = async function reviewPreview(browser) {
     return route.abort();
   });
   const kit = process.env.WARDFINCH_DESIGN_KIT;
+  const installer = process.env.WARDFINCH_BUNDLE_DOCS;
+  const guides = installer ? ['quick-start'] : ['design-review', 'architecture-review', 'implementation-plan', 'quick-start'];
+  assert(!(kit && installer));
   const file = pathToFileURL(
-    kit ? path.resolve(kit, 'index.html') : path.resolve(__dirname, '../../docs/wardfinch-preview.html'),
+    kit ? path.resolve(kit, 'index.html') : path.resolve(installer || path.join(__dirname, '../../docs'), 'wardfinch-preview.html'),
   ).href;
   const image = page.locator('#screen');
   const screenshot = async (name) => {
@@ -30,7 +33,8 @@ module.exports = async function reviewPreview(browser) {
     for (const locale of ['zh-CN', 'en-US']) {
       await page.locator('#language').selectOption(locale);
       assert.equal(await page.locator('html').getAttribute('lang'), locale);
-      for (const name of ['design-review', 'architecture-review', 'implementation-plan', 'quick-start']) {
+      assert.equal(await page.locator('footer a[data-guide]').count(), guides.length);
+      for (const name of guides) {
         const link = page.locator(`footer [data-guide="${name}"]`);
         assert.equal(await link.getAttribute('href'), `${locale}/${name}.${kit ? 'html' : 'md'}`);
       }
@@ -69,6 +73,13 @@ module.exports = async function reviewPreview(browser) {
         }
       }
     }
+    if (installer) {
+      assert.equal(await page.locator('.mark').count(), 0);
+      assert.deepEqual(external, []);
+      assert.deepEqual(errors, []);
+      console.log('Packaged offline tour passed in two languages with 17 views');
+      return;
+    }
     await page.locator('header .mark').click();
     await page.waitForURL('**/brand/preview.html');
     await page.locator('img').evaluateAll((items) => Promise.all(items.map((item) => item.decode())));
@@ -90,7 +101,7 @@ module.exports = async function reviewPreview(browser) {
     );
     if (kit) {
       for (const locale of ['zh-CN', 'en-US']) {
-        for (const name of ['design-review', 'architecture-review', 'implementation-plan', 'quick-start']) {
+        for (const name of guides) {
           await page.goto(file + '#' + locale + '/brief');
           await page.locator(`footer [data-guide="${name}"]`).click();
           await page.waitForURL(`**/${locale}/${name}.html`);

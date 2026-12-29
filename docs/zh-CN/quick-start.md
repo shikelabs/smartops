@@ -4,7 +4,7 @@
 
 **第一次使用的目标**是在本地中心完成一台已授权 Linux 主机的巡检，并能判断认证证据是否足够。客户只需要 Center。提供授权与托管 AI 的服务商单独部署 Cloud。
 
-无需启动服务即可查看[离线界面预览](../wardfinch-preview.html#zh-CN/brief)。在本地仓库中用浏览器打开 `docs/wardfinch-preview.html`，切换语言、翻页或查看原图。截图使用模拟数据。
+无需启动服务即可查看[离线界面预览](../wardfinch-preview.html#zh-CN/brief)。用浏览器打开解压后的安装包或仓库中的 `docs/wardfinch-preview.html`，切换语言、翻页或查看原图。截图使用模拟数据。
 
 ## 1. 准备和预检
 
