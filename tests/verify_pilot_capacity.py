@@ -3,6 +3,8 @@
 Example: python tests/verify_pilot_capacity.py --hosts 100 --width 4 --rounds 24
 The SSH server emits synthetic text for fixed check labels. No shell or customer
 service is used. Set --period 300 for real-time cycles instead of accelerated ones.
+Use --scheduled linux or --scheduled nginx to test the unmodified cron schedule
+and the field acceptance report across 24 complete five-minute UTC windows.
 """
 from __future__ import annotations
 
@@ -26,6 +28,41 @@ from sqlalchemy import event, func, select
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from collection_lab import local_database, local_redis
+
+
+def exercise_schedule(options, stats, broker):
+    """Drive the normal 30-second scheduler tick without editing run times or claims."""
+    from center.backend.app.db.session import SessionLocal
+    from center.backend.app.models import LogEvent
+    from center.backend.app.scheduler.service import _scheduled_collection
+    from center.backend.app.services.collection_capacity import pilot_report
+    from center.backend.app.services.collection_jobs import CollectionJobRepository
+
+    template = options.scheduled
+    with SessionLocal() as session:
+        job = CollectionJobRepository(session).set_enabled(template, True)
+        start = job.next_run_at.replace(tzinfo=timezone.utc)
+    end = start + timedelta(hours=2)
+    print(template, "scheduled UTC", start.isoformat(), end.isoformat(), flush=True)
+    tick = time.monotonic()
+    observed = 0
+    while (remaining := (end - datetime.now(timezone.utc)).total_seconds()) > 0:
+        _scheduled_collection()
+        if stats["connections"] != observed:
+            observed = stats["connections"]
+            print(template, "connections", observed, flush=True)
+        tick += 30
+        time.sleep(max(0, min(remaining, tick - time.monotonic())))
+
+    broker.join("default", timeout=options.timeout * 1000)
+    with SessionLocal() as session:
+        report = pilot_report(session, template, datetime.now(timezone.utc))
+        print(json.dumps(report, sort_keys=True), flush=True)
+        assert report["passed"] and report["from_utc"] == start.isoformat()
+        count = report["ssh_connections"]
+        checks = {"linux": 3, "nginx": 4}[template]
+        assert stats == {"connections": count, "checks": count * checks}
+        assert session.scalar(select(func.count()).select_from(LogEvent)) == count * (checks - 1 + options.lines)
 
 
 def exercise(options, root, port, stats, restart_redis):
@@ -55,6 +92,8 @@ def exercise(options, root, port, stats, restart_redis):
                                encrypted_secret=encrypt_credential_secret("password", {"password": secrets.token_hex(16)})))
         session.flush()
         for template, kind in (("linux", "host_linux"), ("nginx", "nginx")):
+            if options.scheduled and template != options.scheduled:
+                continue
             ids = [f"{template}-{i}" for i in range(options.hosts)]
             session.add_all(Asset(asset_id=key, hostname=key, ip="127.0.0.1", ssh_port=port,
                                   asset_type=kind, credential_id="local") for key in ids)
@@ -73,6 +112,8 @@ def exercise(options, root, port, stats, restart_redis):
     if not options.restart:
         worker.start()
     try:
+        if options.scheduled:
+            return exercise_schedule(options, stats, collection_broker)
         results = {"linux": [], "nginx": []}
         for iteration in range(options.rounds):
             cycle = time.monotonic()
@@ -185,13 +226,19 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--hosts", type=int, default=100)
     parser.add_argument("--width", type=int, choices=(1, 4, 8, 16), default=1)
-    parser.add_argument("--rounds", type=int, default=1)
+    parser.add_argument("--rounds", type=int)
     parser.add_argument("--lines", type=int, default=100)
     parser.add_argument("--delay-ms", type=int, default=20)
     parser.add_argument("--timeout", type=int, default=300)
     parser.add_argument("--restart", action="store_true", help="restart Redis and recover a stranded worker claim")
     parser.add_argument("--period", type=int, default=0)
+    parser.add_argument("--scheduled", choices=("linux", "nginx"),
+                        help="Run the two-hour field gate for one 100-host template on its UTC schedule")
     args = parser.parse_args()
+    if args.scheduled and (args.hosts != 100 or args.restart or args.period or args.rounds is not None):
+        parser.error("--scheduled requires 100 hosts and sets its own rounds, cadence and worker startup")
+    if args.rounds is None:
+        args.rounds = 1
     if not (1 <= args.hosts <= 1000 and 1 <= args.lines <= 1000 and args.rounds > 0):
         parser.error("invalid fixture size")
     asyncio.run(main(args))

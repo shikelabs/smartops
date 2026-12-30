@@ -149,7 +149,7 @@ docker compose --env-file /etc/smartops/center.env -f /opt/smartops/center/curre
 
 **100 台试点验收**　用单个 Linux 或 Nginx 基础巡检任务覆盖 100 台已授权的同类资产，设置 `*/5 * * * *`。运行满 24 个完整周期后，在上述命令末尾加 `--capacity-job JOB_ID`，替换为实际任务编号。每个任务单独检查。保留原有的 `--asset-id` 用于核对一台主机的 SSH 信任记录。
 
-检查只统计最近 24 个已经结束的 UTC 五分钟窗口。每窗应有一个定时批次，全部目标成功且在下一窗口前结束。查看 `missing`、`duplicate`、`late` 和 `incomplete` 排查漏跑、重复、超期和证据不全。`p95_ms` 从应执行时间算起，包含调度和排队。最后一次采样时中心待采集队列应已清空，验收期间不得有执行操作。输出只含汇总数据。
+检查只统计最近 24 个完整的 UTC 五分钟窗口。每窗应有一个定时批次，全部目标成功且在下一窗口前结束。系统逐台核对模板要求的检查项、Worker 回执中的条数，以及每种来源实际入库的记录。查看 `missing`、`duplicate`、`late` 和 `incomplete` 排查漏跑、重复、超期和证据不全。`p95_ms` 从应执行时间算起，包含调度和排队。最后一次采样时中心待采集队列应已清空，验收期间不得有执行操作。输出只含汇总数据。现场另行核实主机身份、时间戳和证据质量。
 
 服务商在 Cloud 容器运行 `python -m scripts.check_release_readiness cloud --public-url https://cloud.example.org`。该工具仅读取本地配置和数据库。现场还要实际核验 TLS 证书、登录、Cookie 属性、签发方公钥及主机身份。
 

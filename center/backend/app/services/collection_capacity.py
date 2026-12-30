@@ -9,12 +9,13 @@ from typing import Any
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
+from center.backend.app.collector.templates import LINUX_BASIC_COLLECT, NGINX_BASIC_COLLECT
 from center.backend.app.models import ActionRun, Asset, CollectionJob, CollectionRun, LogEvent, SystemAuditLog
 
 _HOSTS = 100
 _WINDOWS = 24
 _PERIOD = timedelta(minutes=5)
-_TYPES = {"linux_basic_collect": "host_linux", "nginx_basic_collect": "nginx"}
+_TEMPLATES = {template["id"]: template for template in (LINUX_BASIC_COLLECT, NGINX_BASIC_COLLECT)}
 
 
 def missing_log_source(run_id: Any):
@@ -48,15 +49,42 @@ def _p95(values: list[int]) -> int | None:
     return sorted(values)[ceil(len(values) * .95) - 1] if values else None
 
 
-def _targets(session: Session, job_id: str) -> set[str]:
-    job = session.get(CollectionJob, job_id)
-    if (not job or not job.enabled or job.template_id not in _TYPES or job.schedule.split() != "*/5 * * * *".split()
+def _targets(session: Session, job: CollectionJob) -> set[str]:
+    if (not job.enabled or job.template_id not in _TEMPLATES or job.schedule.split() != "*/5 * * * *".split()
             or not isinstance(job.asset_ids, list) or len(job.asset_ids) != _HOSTS
             or not all(isinstance(key, str) for key in job.asset_ids)):
         return set()
     return set(session.scalars(select(Asset.asset_id).where(
-        Asset.asset_id.in_(job.asset_ids), Asset.asset_type == _TYPES[job.template_id],
+        Asset.asset_id.in_(job.asset_ids), Asset.asset_type.in_(_TEMPLATES[job.template_id]["target_asset_types"]),
     )))
+
+
+def _evidence_counts(session: Session, run_ids: set[str], sources: set[str]) -> dict[str, dict[str, Counter]]:
+    """Check stored attribution without fetching log text or paths into the report."""
+    # Leave room for one malformed batch before treating the whole result as unbounded.
+    limit = (len(run_ids) + 1) * _HOSTS * len(sources)
+    keys = (LogEvent.collection_run_id, LogEvent.asset_id, LogEvent.source_type)
+    query = (select(*keys, func.count()).where(LogEvent.collection_run_id.in_(run_ids))
+             .group_by(*keys).limit(limit + 1))
+    counts = defaultdict(lambda: defaultdict(Counter))
+    for index, (run_id, asset, source, size) in enumerate(session.execute(query)):
+        if index == limit:
+            return {}  # Extra groups make the bounded result ambiguous.
+        counts[run_id][asset][source] = size
+    return counts
+
+
+def _valid_evidence(row: Any, evidence: dict[str, Counter], sources: set[str]) -> bool:
+    if len(evidence) != _HOSTS:
+        return False
+    for item in row.asset_results:
+        counts = evidence.get(item["asset_id"])
+        if not counts or counts.keys() != sources:
+            return False
+        expected = {"command_count": len(sources), "failed_command_count": 0, "event_count": counts.total()}
+        if any(type(item.get(key)) is not int or item[key] != value for key, value in expected.items()):
+            return False
+    return True
 
 
 def _valid_receipt(row: Any) -> bool:
@@ -78,8 +106,8 @@ def pilot_report(session: Session, job_id: str, now: datetime) -> dict[str, Any]
     now = _utc(now)
     end = now.replace(minute=now.minute // 5 * 5, second=0, microsecond=0)
     start = end - _WINDOWS * _PERIOD
-    targets = _targets(session, job_id)
-    if len(targets) != _HOSTS:
+    job = session.get(CollectionJob, job_id)
+    if not job or len(targets := _targets(session, job)) != _HOSTS:
         return {"passed": False, "scope_valid": False}
     # Collection and action timestamps are stored as UTC without a timezone.
     lower, upper = start.replace(tzinfo=None), end.replace(tzinfo=None)
@@ -99,6 +127,8 @@ def pilot_report(session: Session, job_id: str, now: datetime) -> dict[str, Any]
     slots = defaultdict(list)
     for row in rows:
         slots[(_utc(row.created_at) - start) // _PERIOD].append(row)
+    sources = {command["source_type"] for command in _TEMPLATES[job.template_id]["commands"]}
+    evidence = _evidence_counts(session, {row.run_id for row in rows}, sources)
     counts = Counter()
     times, waits, queued = [], [], []
     for index in range(_WINDOWS):
@@ -113,7 +143,8 @@ def pilot_report(session: Session, job_id: str, now: datetime) -> dict[str, Any]
         boundary = start + index * _PERIOD
         if (not row.started_at or not row.ended_at
                 or not _utc(row.created_at) <= _utc(row.started_at) <= _utc(row.ended_at)
-                or not all_targets_succeeded(row, targets) or not _valid_receipt(row)):
+                or not all_targets_succeeded(row, targets) or not _valid_receipt(row)
+                or not _valid_evidence(row, evidence.get(row.run_id, {}), sources)):
             counts["incomplete"] += 1
             continue
         elapsed = _utc(row.ended_at) - boundary

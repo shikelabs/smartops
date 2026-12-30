@@ -4,7 +4,7 @@ import json
 import sys
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, insert, select
 
 from center.backend.app.models import ActionRun, Asset, CollectionJob, CollectionRun, LogEvent, SystemAuditLog
 from center.backend.app.services.audit import record_audit
@@ -17,14 +17,22 @@ HOSTS = [f"private-host-{i}" for i in range(100)]
 
 
 @pytest.fixture
-def pilot(wardfinch_sessions):
+def pilot(wardfinch_sessions, request):
+    template = getattr(request, "param", "linux_basic_collect")
+    if template == "nginx_basic_collect":
+        kind = "nginx"
+        sources = ("nginx_error_log", "nginx_access_5xx", "nginx_service_status", "nginx_config_status")
+    else:
+        kind = "host_linux"
+        sources = ("auth_log", "system_log", "host_status")
     with wardfinch_sessions() as session:
-        session.add_all(Asset(asset_id=name, hostname=name, ip=f"192.0.2.{i}", asset_type="host_linux")
+        session.add_all(Asset(asset_id=name, hostname=name, ip=f"192.0.2.{i}", asset_type=kind)
                         for i, name in enumerate(HOSTS, 1))
         session.add(CollectionJob(
-            job_id=JOB, name=JOB, template_id="linux_basic_collect", enabled=True,
+            job_id=JOB, name=JOB, template_id=template, enabled=True,
             asset_ids=HOSTS, schedule="*/5 * * * *", next_run_at=END,
         ))
+        evidence = []
         for i in range(24):
             boundary = START + timedelta(minutes=i * 5)
             run = CollectionRun(
@@ -32,14 +40,23 @@ def pilot(wardfinch_sessions):
                 created_at=boundary + timedelta(seconds=5), started_at=boundary + timedelta(seconds=6),
                 ended_at=boundary + timedelta(seconds=9 + i), status="success",
                 total_assets=100, success_assets=100,
-                asset_results=[{"asset_id": name, "status": "success", "failed_command_count": 0}
+                asset_results=[{"asset_id": name, "status": "success", "failed_command_count": 0,
+                                "command_count": len(sources), "event_count": len(sources)}
                                for name in HOSTS],
             )
             session.add(run)
+            evidence.extend(
+                {"event_id": f"{i}-{host}-{source}", "collection_run_id": run.run_id, "asset_id": host,
+                 "source_type": source, "timestamp": run.started_at, "message": "private-entry",
+                 "severity": "info", "fingerprint": "private-fingerprint"}
+                for host in HOSTS for source in sources
+            )
             record_audit(session, "collection_capacity", {
                 "run_id": run.run_id, "asset_count": 100, "queued_count": 0,
                 "queue_wait_ms": 1000, "duration_ms": (3 + i) * 1000, "ssh_connection_count": 100,
             }, source="worker", result="success", object_type="collection_run", object_id=run.run_id)
+        session.flush()
+        session.execute(insert(LogEvent), evidence)
         session.commit()
         yield session
 
@@ -73,12 +90,10 @@ def test_an_excess_of_audits_cannot_hide_later_windows_or_produce_bogus_metrics(
     }
 
 
+@pytest.mark.parametrize("pilot", ["nginx_basic_collect"], indirect=True)
 def test_nginx_pilot_allows_a_transient_queue_that_drains(pilot):
     from center.backend.app.services.collection_capacity import pilot_report
 
-    pilot.get(CollectionJob, JOB).template_id = "nginx_basic_collect"
-    for asset in pilot.scalars(select(Asset)):
-        asset.asset_type = "nginx"
     first = pilot.scalar(select(SystemAuditLog).where(SystemAuditLog.object_id == "private-run-0"))
     first.payload = {**first.payload, "queued_count": 2}
     pilot.commit()
@@ -117,9 +132,7 @@ def test_incomplete_or_ambiguous_window_never_passes(pilot, problem):
     elif problem == "duration":
         audit.payload = {**audit.payload, "duration_ms": 300_000}
     elif problem == "missing_log":
-        pilot.add(LogEvent(event_id="private-event", collection_run_id=run.run_id, asset_id=HOSTS[0],
-                           source_type="auth_log", timestamp=run.started_at, severity="info",
-                           message="SMARTOPS_NO_LOG_SOURCE:private-source", fingerprint="private-fingerprint"))
+        pilot.get(LogEvent, f"23-{HOSTS[0]}-auth_log").message = "SMARTOPS_NO_LOG_SOURCE:private-source"
     elif problem == "connections":
         audit.payload = {**audit.payload, "ssh_connection_count": 101}
     elif problem == "backlog":
@@ -130,6 +143,7 @@ def test_incomplete_or_ambiguous_window_never_passes(pilot, problem):
     elif problem == "cadence":
         pilot.get(CollectionJob, JOB).schedule = "*/10 * * * *"
     elif problem == "deleted":
+        pilot.execute(delete(LogEvent).where(LogEvent.asset_id == HOSTS[-1]))
         pilot.delete(pilot.get(Asset, HOSTS[-1]))
     elif problem == "duplicate_receipt":
         record_audit(pilot, "collection_capacity", audit.payload, object_type="collection_run",
@@ -141,6 +155,35 @@ def test_incomplete_or_ambiguous_window_never_passes(pilot, problem):
         assert report[problem] == 1 and report["completed"] == 23
     if problem == "action":
         assert report["actions"] == 1
+
+
+@pytest.mark.parametrize("problem", [
+    "missing_row", "different_asset", "wrong_source", "count_mismatch", "missing_failure_count", "no_commands",
+])
+def test_worker_success_cannot_replace_per_asset_evidence(pilot, problem):
+    from center.backend.app.services.collection_capacity import pilot_report
+
+    event = pilot.get(LogEvent, f"23-{HOSTS[0]}-auth_log")
+    if problem == "missing_row":
+        pilot.delete(event)
+    elif problem == "different_asset":
+        event.asset_id = HOSTS[1]
+    elif problem == "wrong_source":
+        event.source_type = "unrelated"
+    else:
+        run = pilot.get(CollectionRun, "private-run-23")
+        item = dict(run.asset_results[0])
+        if problem == "count_mismatch":
+            item["event_count"] += 1
+        elif problem == "no_commands":
+            item["command_count"] = 0
+        else:
+            del item["failed_command_count"]
+        run.asset_results = [item, *run.asset_results[1:]]
+    pilot.commit()
+    result = pilot_report(pilot, JOB, END)
+    assert not result["passed"] and result["incomplete"] == 1 and result["completed"] == 23
+    assert "private-" not in json.dumps(result)
 
 
 @pytest.mark.parametrize("locale", ["zh-CN", "en-US"])

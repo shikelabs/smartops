@@ -149,7 +149,7 @@ docker compose --env-file /etc/smartops/center.env -f /opt/smartops/center/curre
 
 **100-host pilot**　Schedule one Linux or Nginx basic inspection on 100 authorized assets of that type using `*/5 * * * *`. After 24 complete cycles, append `--capacity-job JOB_ID` to the command above with the actual job ID. Check each job separately. Keep `--asset-id` to verify the SSH trust record for one host.
 
-The check uses the last 24 fully elapsed five-minute UTC windows. Each needs one scheduled batch with all targets successful before the next boundary. Check `missing`, `duplicate`, `late` and `incomplete` for gaps. The `p95_ms` figure includes scheduling and queue delays from the planned start. The Center collection queue must drain by the last sample and no action may overlap the trial. Only aggregate results are printed.
+The check covers the last 24 complete five-minute UTC windows. Each window needs exactly one scheduled batch with all targets successful before the next boundary. For each host it compares the worker’s check and event counts with the stored rows for every source in the template. Check `missing`, `duplicate`, `late` and `incomplete` for gaps. The `p95_ms` figure includes scheduling and queue delays from the planned start. The Center collection queue must drain by the last sample and no action may overlap the trial. Only aggregates are printed. Verify host identity, timestamps and evidence quality separately.
 
 Providers run `python -m scripts.check_release_readiness cloud --public-url https://cloud.example.org --lang en-US` inside the Cloud backend. This tool checks only local settings and records. Verify live TLS certificates, sign-in, cookie attributes, issuer key and host identity separately.
 
