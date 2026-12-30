@@ -82,7 +82,8 @@ async function inspection(browser, operator = false) {
   let approved = false, preview = null, failSearch = false;
   const software = { status: 'incomplete', package_status: 'current', total: 1, observed_at: now,
     reboot_observed_at: now, platform: { distro: 'ubuntu', release: '22.04', kernel: '5.15.0', arch: 'x86_64', boot_epoch: 1700000000, reboot: 'required' },
-    components: [{ id: 'nginx', installed: '1.24.0-2', active: true, running: '1.22.0', state: 'mismatch', sources: ['package', 'process', 'declaration'] }],
+    components: [{ id: 'nginx', installed: '1.24.0-2', active: true, running: '1.22.0', state: 'mismatch', sources: ['package', 'process', 'declaration'] },
+      { id: 'nodejs', installed: null, active: false, running: null, state: 'unverified', sources: [] }],
     items: [{ name: 'libssl3', version: '3.0.2-1', manager: 'deb', arch: 'amd64', source: 'openssl', source_version: '3.0.2-1' }],
     changes: [{ name: 'nginx', kind: 'changed', before: ['1.22.0'], after: ['1.24.0-2'], arch: 'amd64' }], change_count: 1, changed_at: now };
   await page.route('**/api/**', async route => {
@@ -190,6 +191,11 @@ async function inspection(browser, operator = false) {
     await text('libssl3');
     await text('1.22.0');
     await text('Declared running version');
+    await text('Nginx');
+    const other = page.locator('details.fleet-unobserved');
+    await other.getByText('1 component without evidence', { exact: true }).click({ timeout: 6000 });
+    await other.getByText('Node.js', { exact: true }).waitFor();
+    await other.locator('summary').click();
     await text('Reboot check time');
     await widths('software');
     if (!operator) {

@@ -9,6 +9,10 @@ Use these optional schedules to answer two questions. Is each host healthy? Whic
 3. Check the scope and select **Enable profile** within 15 minutes. Each profile can contain up to 500 Linux assets. A host can have only one profile per schedule. Replacing the host or changing its address or SSH port requires a new review.
 4. In **Profiles**, select **Run now** for each enabled schedule. In **Hosts**, open the host and inspect its checks. Allow a second sample for CPU, I/O wait and log continuity. An administrator must confirm a baseline before WardFinch can report drift.
 
+In this example, both test hosts have fresh evidence from every schedule. Open the two findings to check what needs attention.
+
+![Two sample Linux hosts with complete coverage and two open findings](../images/wardfinch-inspections-en-US.png)
+
 ## What runs
 
 | Schedule | Reads per host | Evidence |
@@ -28,6 +32,10 @@ CPU, memory, swap and I/O wait require three consecutive high readings. Disk and
 
 WardFinch groups the kernel, OpenSSH, OpenSSL, Nginx, Caddy, Apache, MySQL, MariaDB, PostgreSQL, Redis, Docker, Java, Python, Node.js and PHP. A process name alone cannot prove its version. Selected Java, Node.js and Python metadata files can identify installations outside the package manager.
 
+Expand **components without evidence** to see which components still need verification. A component may be installed even when no evidence was collected.
+
+![Software inventory comparing installed and declared Nginx versions on a sample host](../images/wardfinch-inventory-en-US.png)
+
 Optionally maintain a trusted, read-only `/etc/wardfinch/software.tsv` on the host for unmanaged installations. Use four tab-separated fields per line with no header. The first field is `present` or `active`, followed by the component ID, package name or `-`, and version or `-`. For example,
 
 ```text
@@ -40,6 +48,8 @@ Use the same version convention as the installed package. Keep declarations curr
 Set up [signed advisory updates](security-updates.md) before interpreting **Advisories**. Center matches release, architecture and vendor package versions locally, including backported fixes. Review the source and maintenance branch before acting. An expired catalog, unmatched package or unverified version leaves a coverage gap. No production feed is preconfigured.
 
 In **Advisories**, search by package name, source package, advisory ID or CVE. **Affected** lists matching notices that require attention, ordered by severity. **Needs review** shows inconclusive matches. **Unmatched** lists installed package versions without an applicable notice. The counts above the list cover the whole host. One package can match several notices.
+
+![Example advisory catalog with one affected package and two packages without a matching notice](../images/wardfinch-advisories-en-US.png)
 
 ## Investigate missing evidence
 

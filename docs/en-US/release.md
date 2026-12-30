@@ -6,7 +6,9 @@ Use a controlled Linux amd64 builder with Docker, OpenSSL, Git, Python 3.11+, Py
 
 ## Verify the catalog
 
-From the repository root run `python3 -m scripts.sign_catalog`. Verification covers the six shipped playbooks and three static rule files. The 11 built-in runtime rules have a separate Python implementation.
+From the repository root run `python3 -m scripts.sign_catalog`. Verification covers the six shipped playbooks and three static rule files. Center implements the 11 template rules and 38 host inspection rules in Python.
+
+Keep [host advisory updates](security-updates.md) separate. The OSV snapshot below checks the release itself. To evaluate packages on enrolled hosts, provision a separate trusted publisher key and signed distribution catalog on Center. Never ship the local test catalog to customers.
 
 The branch contains a development publisher pin. Before production, provision an independent offline Ed25519 PKCS8 key outside the checkout with owner-only access. For initial production enrollment or an approved publisher change, run the following in a reviewed release checkout.
 

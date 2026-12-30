@@ -111,6 +111,15 @@
 }
 .fleet-host { grid-template-columns: 1.4fr repeat(4, 1fr) 18px; }
 .fleet-component { grid-template-columns: .8fr 1fr 1fr 1fr; }
+.fleet-unobserved { border-top: 1px solid var(--ops-border); padding: 10px 4px; }
+.fleet-unobserved ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(128px, 100%), 1fr));
+  gap: 6px 16px;
+  padding: 0;
+  margin: 8px 0 0;
+  list-style: none;
+}
 .fleet-row, button.fleet-row { padding: 10px 0; width: 100%; }
 .fleet-host, .fleet-finding, .fleet-row, .fleet-component { border-top: 1px solid var(--ops-border); }
 .fleet-host svg, .fleet-row svg, .fleet-finding svg { color: var(--ops-muted); vertical-align: middle; }

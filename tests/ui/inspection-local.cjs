@@ -15,6 +15,7 @@ async function exercise(browser, port, bundle) {
   const capture = async name => {
     if (!output) return;
     fs.mkdirSync(output, { recursive: true });
+    await page.mouse.move(1, 1);
     await page.screenshot({ path: path.join(output, 'live-' + name + '.png'), animations: 'disabled' });
   };
   page.setDefaultTimeout(15000);
@@ -92,10 +93,20 @@ async function exercise(browser, port, bundle) {
     await page.locator('.fleet-host').first().click();
     await button('Software').click();
     await text('1.22.1-1');
+    await text('OpenSSH');
+    await text('12 components without evidence');
     await capture('inventory-en');
+    await page.locator('.language-switch').selectOption('zh-CN');
+    await text('Linux 内核');
+    await capture('inventory-zh');
+    await page.locator('.language-switch').selectOption('en-US');
     await button('Advisories').click();
     await text('FIXTURE-0');
     await capture('advisories-en');
+    await page.locator('.language-switch').selectOption('zh-CN');
+    await button('未匹配 (2)').waitFor();
+    await capture('advisories-zh');
+    await page.locator('.language-switch').selectOption('en-US');
     await button('Unmatched (2)').click();
     await text('nginx');
     await text('openssh-server');
@@ -121,6 +132,18 @@ async function exercise(browser, port, bundle) {
     assert.equal(csv.split('\r\n').length, 11);
     assert(!/linux-|FIXTURE-|sample-|127\.0\.0\.1/.test(csv));
     await capture('report-en');
+    await page.getByRole('tab', { name: 'Detection rules', exact: true }).click();
+    await text('Host inspection rules · 38');
+    await page.locator('.fleet-rule-groups').getByRole('button', { name: /Software inventory/ }).click();
+    await text('Vendor advisory match');
+    await text('Enabled on 2 of 2 hosts');
+    await capture('rules-en');
+    await page.locator('.language-switch').selectOption('zh-CN');
+    await text('主机巡检规则 · 38 条');
+    await text('匹配厂商安全公告');
+    await capture('rules-zh');
+    await page.locator('.language-switch').selectOption('en-US');
+    await button('Host inspections').click();
     await button('Profiles').click();
     await button('Disable profile').click();
     await page.locator('.ant-popconfirm').getByRole('button', { name: 'Disable profile' }).click();

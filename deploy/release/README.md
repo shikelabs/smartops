@@ -20,6 +20,8 @@ python3 -m scripts.sign_catalog
 
 复核公钥与签名后记录交付版本。后续内容更新只用 `--sign-with`。发布方、安装包和 Cloud 许可签发分别管理密钥。校验通过仅证明内容与当前公钥匹配，发布时还要核对公钥归属。
 
+Center 用 Python 实现 11 条采集模板规则与 38 条主机巡检规则。下文的 OSV 快照用于检查发布包自身依赖。核对客户主机上的软件包时，请按[主机安全公告更新指南](../../docs/zh-CN/security-updates.md)在 Center 单独配置信任的发布方公钥和已签名的发行版公告库。禁止向客户分发本地测试公告库。
+
 ## 固定构建输入
 
 仅在受控构建机上更新依赖时，用 uv 运行 `sh deploy/release/lock_backends.sh`，审核两份锁文件和基础镜像摘要。Python 3.11 的 Linux amd64 镜像只接受哈希匹配的二进制包。构建工具使用 Syft 1.58、OSV-Scanner 2.8、Cosign 3.1 或另行验证的兼容版本。运行中的 Agent 不下载这些工具。

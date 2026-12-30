@@ -30,7 +30,8 @@ module.exports = async function reviewPreview(browser) {
     await page.goto(file);
     assert.equal(await page.locator('html').getAttribute('lang'), 'zh-CN');
     const scenes = page.locator('#sections a');
-    assert.equal(await scenes.count(), 17);
+    const count = await scenes.count();
+    assert.equal(count, 20);
     for (const locale of ['zh-CN', 'en-US']) {
       await page.locator('#language').selectOption(locale);
       assert.equal(await page.locator('html').getAttribute('lang'), locale);
@@ -39,7 +40,7 @@ module.exports = async function reviewPreview(browser) {
         const link = page.locator(`footer [data-guide="${name}"]`);
         assert.equal(await link.getAttribute('href'), `${locale}/${name}.${kit ? 'html' : 'md'}`);
       }
-      for (let i = 0; i < 17; i++) {
+      for (let i = 0; i < count; i++) {
         await scenes.nth(i).click();
         await image.evaluate((item) => item.decode());
         const current = await image.getAttribute('src');
@@ -78,7 +79,7 @@ module.exports = async function reviewPreview(browser) {
       assert.equal(await page.locator('.mark').count(), 0);
       assert.deepEqual(external, []);
       assert.deepEqual(errors, []);
-      console.log('Packaged offline tour passed in two languages with 17 views');
+      console.log('Packaged offline tour passed in two languages with 20 views');
       return;
     }
     await page.locator('header .mark').click();
@@ -122,7 +123,7 @@ module.exports = async function reviewPreview(browser) {
     }
     assert.deepEqual(external, []);
     assert.deepEqual(errors, []);
-    console.log('Offline design preview passed in two languages with 17 views');
+    console.log('Offline design preview passed in two languages with 20 views');
   } finally {
     await page.close();
   }

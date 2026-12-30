@@ -144,6 +144,33 @@ function Checks(props: Panel) {
 }
 
 
+function Components({ items }: { items: Component[] }) {
+  const { t } = useTranslation('inspection');
+  const observed: Component[] = [];
+  const missing: Component[] = [];
+  for (const item of items) {
+    if (item.active || item.installed || item.running || item.sources?.length) observed.push(item);
+    else missing.push(item);
+  }
+  const name = (id: string) => t('component_' + id, { defaultValue: id });
+  return <section>
+    <h4>{t('components')}</h4>
+    <small>{t('componentHint')}</small>
+    {observed.map(item => <div className="fleet-component" key={item.id}>
+      <b>{name(item.id)}</b>
+      <span><small>{t('installed')}</small><span>{item.installed || '—'}</span></span>
+      <span><small>{t(item.sources?.includes('declaration') ? 'declaredVersion' : 'running')}</small>
+        <span>{item.running || (item.active ? t('status_unverified') : '—')}</span></span>
+      <Status value={item.state} />
+    </div>)}
+    {missing.length > 0 && <details className="fleet-unobserved">
+      <summary>{t('noComponentEvidence', { n: missing.length, count: missing.length })}</summary>
+      <small>{t('missingComponentHint')}</small>
+      <ul>{missing.map(item => <li key={item.id}>{name(item.id)}</li>)}</ul>
+    </details>}
+  </section>;
+}
+
 function Software({ base, request, revision }: Panel) {
   const { t } = useTranslation('inspection');
   const [page, setPage] = useState(1);
@@ -158,14 +185,7 @@ function Software({ base, request, revision }: Panel) {
       <div className="fleet-toolbar"><Status value={data.status} /><small>{t('since')} · {formatChinaTime(data.observed_at)}</small></div>
       {data.status === 'unassigned' ? <p>{t('disabledHost')}</p> : <>
         <Evidence data={data.reboot_observed_at ? { ...data.platform, reboot_observed_at: data.reboot_observed_at } : data.platform} />
-        {!search && data.components.length > 0 && <section><h4>{t('components')}</h4>
-          <small>{t('componentHint')}</small>
-          {data.components.map(item => <div className="fleet-component" key={item.id}>
-            <b>{item.id}</b><span><small>{t('installed')}</small><span>{item.installed || '—'}</span></span>
-            <span><small>{t(item.sources?.includes('declaration') ? 'declaredVersion' : 'running')}</small><span>{item.running || (item.active ? t('status_unverified') : '—')}</span></span>
-            <Status value={item.state} />
-          </div>)}
-        </section>}
+        {!search && data.components.length > 0 && <Components items={data.components} />}
         {!search && data.changes.length > 0 && <details className="fleet-block">
           <summary>{t('packageChanges')} · {t('changeCount', { n: data.change_count ?? data.changes.length, count: data.change_count ?? data.changes.length })}</summary>
           <small>{formatChinaTime(data.changed_at)}</small>

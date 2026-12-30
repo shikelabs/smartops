@@ -121,9 +121,11 @@ The [template](../../center/backend/app/collector/listeners.py) uses Linux [ss](
 
 ![Security Center comparing adjacent TCP listener counts](../images/wardfinch-listeners-en-US.png)
 
-**Inspect rule coverage by template.** The read-only `GET /api/security/rules` lists 11 rule versions with default severity, evidence sources and open incident counts. Count each applicable asset once per template across enabled schedules. Exclude manual jobs and removed assets. Check execution results and evidence freshness separately. Start an inspection from the selected template.
+**Review coverage by schedule and template.** [Host inspections](host-inspections.md) groups 38 distinct rules under 14 read-only checks. Select a schedule to see which checks run and how many Linux hosts are enrolled. Open the host to verify the evidence and its age.
 
-![Detection rules and scheduled assets](../images/wardfinch-rules-en-US.png)
+**Collection templates.** The read-only `GET /api/security/rules` lists 11 rule versions with default severity, evidence sources and open incident counts. Count each applicable asset once per template across enabled schedules. Exclude manual jobs and removed assets. Check execution results and evidence freshness separately. Start an inspection from the selected template.
+
+![Host inspection rules by schedule and collection rules by template](../images/wardfinch-rules-en-US.png)
 
 **An administrator confirms host baselines.** The brief links file changes, first observations and gaps directly to **Host baselines**. Choose an unassigned host to prefill an inspection. The review dialog lists the host, run, time, versions and file paths. Check the source before confirming. Conflicting reviews require fresh evidence on screen. Restoring a reference appends a version and leaves the host untouched.
 

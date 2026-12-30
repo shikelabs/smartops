@@ -17,6 +17,13 @@ def test_preview_gives_mobile_and_desktop_access_to_all_documents():
     footer = source.split("<footer>", 1)[1].split("</footer>")[0]
     for name in PAGES:
         assert f'data-guide="{name}"' in footer
+    for scene in ("inspections", "inventory", "advisories"):
+        assert f"['{scene}'," in source
+        for locale in ("en-US", "zh-CN"):
+            image = f"wardfinch-{scene}-{locale}.png"
+            assert (ROOT / "docs/images" / image).is_file()
+            guide = (ROOT / "docs" / locale / "host-inspections.md").read_text()
+            assert f"](../images/{image})" in guide
 
 
 @pytest.mark.skipif(not shutil.which("pandoc"), reason="Building the offline documentation requires Pandoc")

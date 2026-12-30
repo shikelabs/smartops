@@ -146,6 +146,8 @@ def test_coverage_current_targets_only_and_evidence_ages_out(fleet, tmp_path):
 
 
 def test_rule_catalog_includes_fleet_inputs_but_no_commands(fleet):
+    from center.backend.app.inspection.software import NAMES
+
     admin, operator, _ = fleet
     enroll(admin, tiers=["security", "fast"])
     response = operator.get("/api/security/rules")
@@ -159,6 +161,7 @@ def test_rule_catalog_includes_fleet_inputs_but_no_commands(fleet):
     for locale in ("en-US", "zh-CN"):
         path = Path(__file__).resolve().parents[1] / "center/frontend/src/locales" / locale / "inspection.json"
         labels = json.loads(path.read_text(encoding="utf-8"))
+        assert all(labels["component_" + name] for name in NAMES)
         for tier, spec in tiers.items():
             assert labels[f"tier_{tier}"] and labels[f"cadence_{tier}"]
             for check, rules in spec["rules"].items():

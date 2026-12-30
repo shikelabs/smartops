@@ -115,9 +115,12 @@
 const sections = [
   ['brief','管家简报','Operations Brief','先看运行状态和安全风险。选择优先事项，查看依据或进入调查。','Check operational health and security risks together. Open the priority item to review its evidence.'],
   ['coverage','身份安全','Identity security','先看哪些主机有近期认证记录，再核对批次之间能否衔接。两项信息分别显示。','See which hosts have recent authentication records and where consecutive samples might have gaps.'],
+  ['inspections','主机巡检','Host inspections','示例中两台主机的四档证据齐全，仍有两项风险待处理。打开风险查看相关主机和证据。','Both sample hosts have fresh evidence from all four schedules. Open the two outstanding findings to review the hosts and evidence.'],
+  ['inventory','软件清单','Software inventory','核对 Nginx 已安装版本和申报的运行版本。展开另外 12 个组件，查看哪些软件仍缺少证据。','Compare the installed Nginx package with the declared running version. Expand the list of 12 components with no evidence yet.'],
+  ['advisories','安全公告','Advisories','示例公告标记了一个受影响的软件包。另有两个软件包未匹配到适用公告，安全状态仍未知。','The sample catalog flags one affected package. Two others have no matching advisory and their security status remains unknown.'],
   ['baseline','主机基线','Host baselines','管理员核对文件指纹后发布比对标准。回退只改变参照版本，主机文件保持原样。','Administrators review file fingerprints before publishing a baseline. Restoring a reference leaves host files untouched.'],
   ['listeners','网络监听','Network listeners','查看同一主机、同一任务的 TCP 监听数量变化。全地址监听增加时，先核对服务发布和防火墙策略。','Compare TCP listener counts from one job on the same host. Review service and firewall changes if wildcard listeners increased.'],
-  ['rules','检测规则','Detection rules','查看 11 条内置规则各自需要的证据和计划覆盖。调度成功后仍需核对采集结果。','Review the evidence sources for 11 built-in rules. Check actual results separately from scheduled coverage.'],
+  ['rules','检测规则','Detection rules','按频率查看 38 条主机巡检规则，按模板查看 11 条采集规则。另行核对每台主机的采集结果。','Explore 38 host inspection rules by schedule and 11 collection rules by template. Check the evidence collected for each host.'],
   ['review','登录调查','Sign-in investigation','核对登录时间线和同批次授权资产的记录，再查文件和监听变化。缺少可比证据时保留疑问。','Review sign-ins across authorized hosts in the same run. Check file and listener changes and flag gaps in the comparison.'],
   ['analysis','AI 分析','AI analysis','模型调用预算用尽时仍可查看本地证据。缺少有效的最终结论时，审批入口保持关闭。','Local evidence remains visible when the model budget runs out. Approval requires a current final analysis.'],
   ['risk','风险复核','Risk review','记录复核依据和期限。到期或证据变化时，风险重新进入待调查状态。','Record a reason and an expiry. A changed finding or expired exception returns the risk to investigation.'],
