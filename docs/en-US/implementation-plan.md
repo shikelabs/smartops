@@ -219,3 +219,53 @@ Start each phase with failing tests. Run focused tests, invariants, full pytest,
 Require 100% translation key parity, deterministic fixture replay and traceable risk evidence. Require zero unauthorized executions, credential leaks, duplicate writes per key, unsupported closures, permission failures reported as passes and duplicate investigations at the same revision. Exercise long text, empty states, report escaping, unavailable models, stale evidence, concurrency, lease loss, redelivery, failed verification and recovery.
 
 Monitor backlog, duplicate alerts, coverage gaps, model spend and uncertain outcomes. Pause new domains on regressions, revert to shadow or off and retain audit and isolated leases. Never restore a version that permits legacy writes without snapshots. Prefer additive compatible migrations. If necessary, stop writes and restore a verified backup with matching keys. Check login, licenses, history, approvals and service health before resuming scheduling.
+
+## 7. V2.1 host inspection backlog
+
+On `wardfinch`, deliver DET-01 through DET-17 first. Reuse WF-01 through WF-09 and WF-11/12 for evidence, authorization, baseline, review, budget and release controls. Keep earlier pilot records separate. Check support on Debian, Ubuntu and RHEL installations using read-only SSH without installing software. Validate each distribution's advisory coverage independently.
+
+| ID | Priority | Status | Check and acceptance target |
+|---|---|---|---|
+| DET-01 | P0 | partial | Platform. Distinguish distribution, running kernel, boot time, support dates and asset generation. |
+| DET-02 | P0 | planned | Packages. Reconcile dpkg and RPM versions, architecture, origin and changes. |
+| DET-03 | P0 | planned | Key services. Separate installed, running and unverified versions. |
+| DET-04 | P0 | planned | Patches. Check distribution advisories, CVEs, fixes and pending restarts. |
+| DET-05 | P0 | planned | System logs. Identify OOM, I/O, kernel, crash, reboot and service events. |
+| DET-06 | P0 | partial | Performance. Check sustained CPU, memory, swap, disk, inode and I/O wait. |
+| DET-07 | P0 | planned | Services. Review stops, restarts, process load and changes. |
+| DET-08 | P0 | partial | Identity. Check accounts, privilege, SSH authorization and sign-ins. |
+| DET-09 | P0 | partial | Baselines. Check file digests, permissions and SSH policy. |
+| DET-10 | P0 | partial | Network. Compare bind scope, policy summaries and connection counts. |
+| DET-11 | P0 | partial | Continuity. Exercise rotation, skew, truncation, replay and gaps. |
+| DET-12 | P0 | partial | Coverage. Separate unassigned, inapplicable, partial, denied and stale checks. |
+| DET-13 | P0 | partial | Investigation. Relate authorized login, change, service and resource evidence. |
+| DET-14 | P0 | partial | Governance. Verify grouping, maintenance, expiring exceptions, trends and recovery. |
+| DET-15 | P0 | partial | Reports. Batch high-risk reminders and retain individual details, daily and weekly views. |
+| DET-16 | P0 | planned | Updates. Test signed online and offline bundles, fallback and controlled rollback. |
+| DET-17 | P0 | partial | Capacity. Verify 24 consecutive five-minute windows of mixed checks on 100 hosts without gaps, duplication or backlog. |
+| DET-18 | P1 | partial | Web. Check requests, settings, upstreams and recovery on Nginx, Caddy and Apache. |
+| DET-19 | P1 | planned | Certificates. Check expiry, trust chain, host names and renewal. |
+| DET-20 | P1 | planned | MySQL and MariaDB. Check connections, replication, slow query summaries, access and backups. |
+| DET-21 | P1 | planned | PostgreSQL. Measure connections, long transactions, lock waits, replication and backups. |
+| DET-22 | P1 | planned | Redis. Review memory, persistence, replication, connections, settings and logs. |
+| DET-23 | P1 | planned | Docker. Review health, exits, privileges, mounts and existing image reports. |
+| DET-24 | P1 | planned | Application dependencies. Import authorized Java, Python, Node.js and PHP inventories. |
+| DET-25 | P1 | planned | Backup. Verify age, errors, capacity, retention and restore rehearsals. |
+| DET-26 | P1 | planned | Storage. Review drive health, RAID, mounts and hardware alerts. |
+| DET-27 | P1 | planned | Infrastructure. Verify registered DNS, time, gateway and business services. |
+| DET-28 | P1 | planned | Continuity. Verify declared dependencies and change impact. |
+| DET-29 | P2 | partial | Windows Server. Check events, services, packages, updates, access and baselines. |
+| DET-30 | P2 | planned | Additional Linux distributions. Qualify openEuler, Kylin and UOS with their own advisories. |
+| DET-31 | P2 | planned | Kubernetes. Review workloads, resources, permissions and existing reports. |
+| DET-32 | P2 | partial | Network devices. Check authorized RouterOS settings, versions and state. |
+| DET-33 | P2 | planned | Middleware. Check Tomcat, Kafka, RabbitMQ and Elasticsearch health. |
+| DET-34 | P2 | planned | Trends. Compare historical patterns, seasonal anomalies and capacity forecasts. |
+| DET-35 | P2 | partial | Investigation quality. Test alternative explanations, counterevidence and blind comparisons. |
+| DET-36 | P2 | planned | Governance. Verify compliance, custom rules and authorized provider reporting. |
+
+### Design and delivery order
+
+1. Preview the exact Linux targets, required access, cost and schedule before administrator activation. Pin each new assignment to the asset generation and endpoint. Never extend an older assignment.
+2. Check health and log continuity every five minutes, access and policy every 30 minutes, software every six hours and reconciliation daily. Stagger heavier work. Compare versioned evidence on Center. No model or outbound upload is required for local rules.
+3. Use signed, dated vendor data. Keep distributions separate, including backports. A stale snapshot, absent source or unverified version leaves coverage incomplete. Investigate unsupported entries locally.
+4. Group high-risk findings by run, destination and language. Keep decisions in the console. Require fresh positive evidence before reporting recovery. Verify both languages, restored PostgreSQL, offline deployment and mixed capacity before release.

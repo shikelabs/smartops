@@ -1185,3 +1185,164 @@ class AgentToolCall(Base):
     duration_ms: Mapped[int | None] = mapped_column(Integer)
     audit_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("system_audit_logs.audit_id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_agent_utcnow)
+
+
+# V2.1 read-only inspections. Keep historical evidence after removing a profile.
+class InspectionProfile(Base):
+    __tablename__ = "inspection_profiles"
+
+    profile_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    config: Mapped[dict] = mapped_column(JSON)
+    jobs: Mapped[dict] = mapped_column(JSON)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_by: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class InspectionAssignment(Base):
+    """Uniqueness also protects against simultaneous overlapping preview commits."""
+    __tablename__ = "inspection_assignments"
+
+    asset_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    tier: Mapped[str] = mapped_column(String(24), primary_key=True)
+    profile_id: Mapped[str] = mapped_column(ForeignKey("inspection_profiles.profile_id"), index=True)
+    job_id: Mapped[str] = mapped_column(ForeignKey("collection_jobs.job_id"), index=True)
+    target_id: Mapped[str] = mapped_column(String(64))
+
+
+class InspectionCheckResult(Base):
+    __tablename__ = "inspection_check_results"
+    __table_args__ = (
+        Index("ix_inspection_check_history", "target_id", "check_id", "observed_at"),
+        Index("ix_inspection_job_time", "job_id", "observed_at"),
+    )
+
+    run_id: Mapped[str] = mapped_column(ForeignKey("collection_runs.run_id"), primary_key=True)
+    asset_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    check_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    job_id: Mapped[str] = mapped_column(String(64))
+    target_id: Mapped[str] = mapped_column(String(64))
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    observed_at: Mapped[datetime] = mapped_column(DateTime)
+    status: Mapped[str] = mapped_column(String(32))
+    details: Mapped[dict] = mapped_column(JSON)
+
+
+class SoftwareInventory(Base):
+    """One current snapshot per target. Identical lists are not stored on every run."""
+    __tablename__ = "software_inventory"
+
+    target_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    asset_id: Mapped[str] = mapped_column(String(64), index=True)
+    job_id: Mapped[str] = mapped_column(String(64))
+    run_id: Mapped[str] = mapped_column(String(64))
+    observed_at: Mapped[datetime] = mapped_column(DateTime)
+    platform: Mapped[dict] = mapped_column(JSON)
+    packages: Mapped[list] = mapped_column(JSON)
+    components: Mapped[list] = mapped_column(JSON)
+    digest: Mapped[str] = mapped_column(String(64))
+
+
+class SoftwareInventoryChange(Base):
+    __tablename__ = "software_inventory_changes"
+    __table_args__ = (Index("ix_sw_change_time", "target_id", "observed_at"),)
+
+    target_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    run_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    observed_at: Mapped[datetime] = mapped_column(DateTime)
+    changes: Mapped[list] = mapped_column(JSON)
+
+
+class HostMetricSample(Base):
+    __tablename__ = "host_metric_samples"
+    __table_args__ = (Index("ix_metric_target_time", "target_id", "observed_at"),)
+
+    target_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    run_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    job_id: Mapped[str] = mapped_column(String(64))
+    observed_at: Mapped[datetime] = mapped_column(DateTime)
+    values_json: Mapped[dict] = mapped_column(JSON)
+
+
+class LogSourceCheckpoint(Base):
+    __tablename__ = "log_source_checkpoints"
+
+    target_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    job_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    source: Mapped[str] = mapped_column(String(32), primary_key=True)
+    run_id: Mapped[str] = mapped_column(String(64))
+    observed_at: Mapped[datetime] = mapped_column(DateTime)
+    state: Mapped[dict] = mapped_column(JSON)
+
+
+class SecurityUpdateSnapshot(Base):
+    __tablename__ = "security_update_snapshots"
+
+    version: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    issued_at: Mapped[datetime] = mapped_column(DateTime)
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+    installed_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    digest: Mapped[str] = mapped_column(String(64))
+    source: Mapped[str] = mapped_column(String(24))
+    manifest: Mapped[dict] = mapped_column(JSON)
+    signature: Mapped[str] = mapped_column(String(128))
+
+
+class SecurityAdvisory(Base):
+    __tablename__ = "security_advisories"
+
+    version: Mapped[int] = mapped_column(ForeignKey("security_update_snapshots.version"), primary_key=True,
+                                         autoincrement=False)
+    distro: Mapped[str] = mapped_column(String(32), primary_key=True)
+    release: Mapped[str] = mapped_column(String(32), primary_key=True)
+    package: Mapped[str] = mapped_column(String(192), primary_key=True)
+    notices: Mapped[list] = mapped_column(JSON)
+
+
+class SoftwareAdvisoryMatch(Base):
+    __tablename__ = "software_advisory_matches"
+
+    target_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    run_id: Mapped[str] = mapped_column(String(64))
+    version: Mapped[int] = mapped_column(Integer)
+    assessed_at: Mapped[datetime] = mapped_column(DateTime)
+    matches: Mapped[list] = mapped_column(JSON)
+
+
+class DetectionFinding(Base):
+    __tablename__ = "detection_findings"
+    __table_args__ = (
+        Index("ix_finding_target_time", "target_id", "updated_at"),
+        Index("ix_finding_run", "run_id"),
+    )
+
+    finding_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    asset_id: Mapped[str] = mapped_column(String(64))
+    target_id: Mapped[str] = mapped_column(String(64))
+    rule_id: Mapped[str] = mapped_column(String(64))
+    subject: Mapped[str] = mapped_column(String(256))
+    severity: Mapped[str] = mapped_column(String(16))
+    state: Mapped[str] = mapped_column(String(24))
+    revision: Mapped[int] = mapped_column(Integer)
+    run_id: Mapped[str] = mapped_column(String(64))
+    evidence: Mapped[dict] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime)
+    until: Mapped[datetime | None] = mapped_column(DateTime)
+    reviewed_by: Mapped[int | None] = mapped_column(Integer)
+
+
+class InspectionDigest(Base):
+    __tablename__ = "inspection_digests"
+
+    run_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    findings: Mapped[dict] = mapped_column(JSON)
+
+
+class InspectionPreview(Base):
+    __tablename__ = "inspection_previews"
+
+    preview_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    created_by: Mapped[int] = mapped_column(Integer)
+    expires_at: Mapped[datetime] = mapped_column(DateTime)

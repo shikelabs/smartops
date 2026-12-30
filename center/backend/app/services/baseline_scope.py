@@ -8,10 +8,11 @@ from sqlalchemy.orm import Session
 
 from aiops_common.crypto import canonical_json, sha256_hex
 from center.backend.app.collector import integrity, listeners
+from center.backend.app.inspection.catalog import FLEET
 from center.backend.app.models import Asset, CollectionJob
 
 
-EXPLICIT_TEMPLATES = frozenset({integrity.TEMPLATE_ID, listeners.TEMPLATE_ID})
+EXPLICIT_TEMPLATES = frozenset({integrity.TEMPLATE_ID, listeners.TEMPLATE_ID, *FLEET})
 
 
 class InvalidBaselineTargets(ValueError):

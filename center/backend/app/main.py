@@ -20,6 +20,8 @@ from sqlalchemy.orm import Session
 from aiops_common.license import LicenseClaims, LicenseTokenError, verify_license_token
 
 from center.backend.app.agents.api import router as agent_runtime_router
+from center.backend.app.inspection.api import router as inspection_router
+from center.backend.app.inspection.catalog import FLEET
 from center.backend.app.agents.observation import create_manual_observation_task
 from center.backend.app.agents.mcp_adapter import SmartOpsMCPGateway
 from center.backend.app.agents.mcp_capability import MCPCapabilityError, verify_mcp_capability
@@ -190,6 +192,7 @@ from center.backend.app.worker.collection import (
 
 app = FastAPI(title="WardFinch Center", version="0.1.0", dependencies=[Depends(require_center_access)])
 app.include_router(agent_runtime_router)
+app.include_router(inspection_router)
 
 
 @app.exception_handler(RequestValidationError)
@@ -1623,6 +1626,8 @@ def create_execution_task(
 @app.post("/api/collection/jobs", status_code=status.HTTP_201_CREATED)
 def create_collection_job(payload: CollectionJobCreate, session: Session = Depends(get_session)) -> dict[str, object]:
     _require_capability("collection", session)
+    if payload.template_id in FLEET:
+        raise HTTPException(422, "inspection_preview_required")
     repository = CollectionJobRepository(session)
     missing_assets = repository.missing_asset_ids(payload.asset_ids)
     if missing_assets:
@@ -1646,6 +1651,7 @@ def disable_collection_job(job_id: str, session: Session = Depends(get_session))
 @app.post("/api/collection/jobs/{job_id}/run", status_code=status.HTTP_202_ACCEPTED)
 def run_collection_job(
     job_id: str,
+    request: Request,
     session: Session = Depends(get_session),
     enqueue_agent=Depends(get_agent_task_enqueuer),
     enqueue_collection=Depends(get_collection_run_enqueuer),
@@ -1657,6 +1663,10 @@ def run_collection_job(
     if job is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"collection job not found: {job_id}")
 
+    if job.template_id in FLEET:
+        _require_system_admin(request, session)
+        if not job.enabled:
+            raise HTTPException(409, "inspection_profile_disabled")
     normalized_mode = normalize_agent_runtime_mode(runtime_mode)
     if normalized_mode == "off":
         runs = CollectionRunRepository(session)
@@ -1749,7 +1759,11 @@ def _audit_collection_enqueue_failure(
 
 def _set_collection_job_enabled(job_id: str, enabled: bool, session: Session) -> dict[str, object]:
     _require_capability("collection", session)
-    job = CollectionJobRepository(session).set_enabled(job_id, enabled)
+    jobs = CollectionJobRepository(session)
+    current = jobs.get(job_id)
+    if current and current.template_id in FLEET:
+        raise HTTPException(409, "inspection_profile_managed")
+    job = jobs.set_enabled(job_id, enabled)
     if job is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"collection job not found: {job_id}")
     return collection_job_to_dict(job)
