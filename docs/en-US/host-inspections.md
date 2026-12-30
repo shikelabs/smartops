@@ -48,8 +48,8 @@ Set up [signed advisory updates](security-updates.md) before interpreting **Advi
 
 ## Follow up
 
-Open **Risks** to review the host, timestamps, evidence, gaps and related observations within 30 minutes in the same profile. Related activity alone cannot establish cause. High-risk reminders group new findings by batch, destination and language. Sign in to review them. Notifications cannot approve actions.
+Open **Findings** to review the host, timestamps, evidence, gaps and related observations within 30 minutes in the same profile. Related activity alone cannot establish cause. High-risk reminders group new findings by batch, destination and language. Sign in to review them. Notifications cannot approve actions.
 
-Administrators can record a time-limited decision with a reason, up to seven days for maintenance and 30 days for other exceptions. After remediation, request verification, run the relevant schedule and review fresh evidence before resolving. Missing evidence cannot close a finding. Daily and seven-day reports use UTC calendar days and export aggregate CSV data.
+Administrators can record a time-limited decision with a reason, up to seven days for maintenance and 30 days for other exceptions. After remediation, request verification, run the relevant schedule and review fresh evidence before resolving. For packages with multiple installed versions, each version needs a matching vendor verdict of fixed or unaffected. Missing evidence cannot close a finding. Daily and seven-day reports use UTC calendar days and export aggregate CSV data.
 
 To stop reads, disable the profile. This withdraws its scope and stops all associated schedules. It does not undo host changes or delete historical audit records.

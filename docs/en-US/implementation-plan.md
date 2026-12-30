@@ -226,22 +226,22 @@ On `wardfinch`, deliver DET-01 through DET-17 first. Reuse WF-01 through WF-09 a
 
 | ID | Priority | Status | Check and acceptance target |
 |---|---|---|---|
-| DET-01 | P0 | partial | Platform. Distinguish distribution, running kernel, boot time, support dates and asset generation. |
-| DET-02 | P0 | planned | Packages. Reconcile dpkg and RPM versions, architecture, origin and changes. |
-| DET-03 | P0 | planned | Key services. Separate installed, running and unverified versions. |
-| DET-04 | P0 | planned | Patches. Check distribution advisories, CVEs, fixes and pending restarts. |
-| DET-05 | P0 | planned | System logs. Identify OOM, I/O, kernel, crash, reboot and service events. |
-| DET-06 | P0 | partial | Performance. Check sustained CPU, memory, swap, disk, inode and I/O wait. |
-| DET-07 | P0 | planned | Services. Review stops, restarts, process load and changes. |
+| DET-01 | P0 | verified | Platform. Distinguish distribution, running kernel, boot time, support dates and asset generation. |
+| DET-02 | P0 | verified | Packages. Reconcile dpkg and RPM versions, architecture, origin and changes. |
+| DET-03 | P0 | verified | Key services. Separate installed, running and unverified versions. |
+| DET-04 | P0 | partial | Patches. Check distribution advisories, CVEs, fixes and pending restarts. |
+| DET-05 | P0 | verified | System logs. Identify OOM, I/O, kernel, crash, reboot and service events. |
+| DET-06 | P0 | verified | Performance. Check sustained CPU, memory, swap, disk, inode and I/O wait. |
+| DET-07 | P0 | verified | Services. Review stops, restarts, process load and changes. |
 | DET-08 | P0 | partial | Identity. Check accounts, privilege, SSH authorization and sign-ins. |
 | DET-09 | P0 | partial | Baselines. Check file digests, permissions and SSH policy. |
-| DET-10 | P0 | partial | Network. Compare bind scope, policy summaries and connection counts. |
-| DET-11 | P0 | partial | Continuity. Exercise rotation, skew, truncation, replay and gaps. |
-| DET-12 | P0 | partial | Coverage. Separate unassigned, inapplicable, partial, denied and stale checks. |
+| DET-10 | P0 | verified | Network. Compare bind scope, policy summaries and connection counts. |
+| DET-11 | P0 | verified | Continuity. Exercise rotation, skew, truncation, replay and gaps. |
+| DET-12 | P0 | verified | Coverage. Separate unassigned, inapplicable, partial, denied and stale checks. |
 | DET-13 | P0 | partial | Investigation. Relate authorized login, change, service and resource evidence. |
-| DET-14 | P0 | partial | Governance. Verify grouping, maintenance, expiring exceptions, trends and recovery. |
-| DET-15 | P0 | partial | Reports. Batch high-risk reminders and retain individual details, daily and weekly views. |
-| DET-16 | P0 | planned | Updates. Test signed online and offline bundles, fallback and controlled rollback. |
+| DET-14 | P0 | verified | Governance. Verify grouping, maintenance, expiring exceptions, trends and recovery. |
+| DET-15 | P0 | verified | Reports. Batch high-risk reminders and retain individual details, daily and weekly views. |
+| DET-16 | P0 | verified | Updates. Test signed online and offline bundles, fallback and controlled rollback. |
 | DET-17 | P0 | partial | Capacity. Verify 24 consecutive five-minute windows of mixed checks on 100 hosts without gaps, duplication or backlog. |
 | DET-18 | P1 | partial | Web. Check requests, settings, upstreams and recovery on Nginx, Caddy and Apache. |
 | DET-19 | P1 | planned | Certificates. Check expiry, trust chain, host names and renewal. |
@@ -269,3 +269,27 @@ On `wardfinch`, deliver DET-01 through DET-17 first. Reuse WF-01 through WF-09 a
 2. Check health and log continuity every five minutes, access and policy every 30 minutes, software every six hours and reconciliation daily. Stagger heavier work. Compare versioned evidence on Center. No model or outbound upload is required for local rules.
 3. Use signed, dated vendor data. Keep distributions separate, including backports. A stale snapshot, absent source or unverified version leaves coverage incomplete. Investigate unsupported entries locally.
 4. Group high-risk findings by run, destination and language. Keep decisions in the console. Require fresh positive evidence before reporting recovery. Verify both languages, restored PostgreSQL, offline deployment and mixed capacity before release.
+
+### V2.1 implementation and remaining checks
+
+For this backlog, `verified` means the documented scope passed local regression tests. Field acceptance still requires an authorized pilot for each distribution. DET-18 through DET-36 remain in the backlog.
+
+- Open [Host inspections](host-inspections.md) to enable four schedules. They share 14 read-only checks and 38 distinct rules. The original 11 rules and existing jobs retain their scope. Center migration `38a4d80f72b1` links alerts to the real collection run.
+- Budget for 1,456 check receipts per fully enrolled host per day, or 145,600 for 100 hosts, plus metric samples and inventory changes. Before expanding, measure database growth, backup duration and restore time. Disabling a profile retains history.
+- **DET-04** requires a trusted publisher, verified public key and current [distribution catalogs](security-updates.md). Test fixtures use invented notices. Verify release, source package, architecture, backports, co-installed versions and support dates against approved real data before reporting field coverage.
+- **DET-08/09** cover local account and privilege summaries, the collector’s authorized keys, selected files and static SSH settings. Verify other accounts, includes and conditional settings separately.
+- **DET-13** shows related findings within 30 minutes in the same authorized profile. Validate timing and counterevidence with operators before inferring a shared cause.
+
+### Reproduce locally
+
+Build Center and install the browser test dependencies. Use Chrome, a non-root account, PostgreSQL 16 tools, Redis and Center dependencies. The HTTPS and console tests use loopback. The Linux test needs a cached Docker image. No customer endpoint or production key is required.
+
+```sh
+python -m pytest tests/test_inspection_*.py tests/verify_inspection_https.py
+python -m tests.verify_inspection_linux
+python tests/verify_inspection_console.py
+python tests/verify_inspection_capacity.py --scheduled --hosts 100 --width 4 --with-advisories
+python tests/verify_postgres_restore.py
+```
+
+The console exercise signs in, imports a signed catalog, enrolls two synthetic hosts, checks six runs and 54 receipts, confirms a finding, verifies a weekly CSV and withdraws access. The two-hour schedule checks each host and check ID. It labels manual runs for slower tiers whose next trigger falls outside the window. A short burst cannot satisfy DET-17.

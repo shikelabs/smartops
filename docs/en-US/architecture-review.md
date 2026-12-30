@@ -16,6 +16,12 @@ Center keeps credentials, original evidence, policy and audit records in the cus
 | [Python enforcement](../../center/backend/app/license/guard_client.py) and [Rust Guard](../../guard/src/main.rs) | Guard currently reports startup status. Keep one online authority. Require policy parity, safe failure and rollback tests before relying on any new enforcement service. |
 | Activation and review | Public decision links are retired. Center requires an administrator or local installer input for activation. Cloud administrators replace legacy activation codes. Rotation alone does not revoke issued tokens. Reactivation requires fresh approvals. |
 
+### V2.1 host inspections
+
+[Host inspections](host-inspections.md) use the same three queues. The existing collection worker runs four approved schedules. The [inspection engine](../../center/backend/app/inspection/engine.py) stores each batch of normalized check results and local findings in the worker transaction. The agent runtime can track this work through Observation. No model is required. Interrupted batches invalidate prior coverage.
+
+The Center backend and scheduler can import [signed advisory data](security-updates.md). Other workers read the approved snapshot from Center. The publisher receives no host inventory. A finding review grants no execution rights. Disabling a profile withdraws its assignments and leaves the audit trail intact.
+
 ### Notifications
 
 [Interaction](../../center/backend/app/agents/interaction.py) formats one-way reminders for DingTalk, WeCom, Lark / Feishu and Telegram. It uses no model. Incidents, optional single-group approval reminders and verified recoveries share a transactional outbox. It records one delivery per incident revision, reason and destination, keeping distinct approval requests separate. Retries use the original language. The worker rechecks evidence before reporting recovery and skips stale approvals. Legacy queued chats end without work or replies.

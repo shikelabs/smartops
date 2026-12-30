@@ -57,11 +57,19 @@ def enroll(admin, **args):
 
 
 def test_inspection_plans_track_the_same_det_tasks():
+    tasks = []
     for lang in ("zh-CN", "en-US"):
-        data = (Path("docs") / lang / "implementation-plan.md").read_text()
-        assert re.findall(r"^\| (DET-\d+) \| P[012] \| (?:planned|partial|verified) \|", data, re.M) == [
-            f"DET-{index:02d}" for index in range(1, 37)
-        ]
+        root = Path("docs") / lang
+        data = (root / "implementation-plan.md").read_text()
+        rows = re.findall(r"^\| (DET-\d+) \| (P[012]) \| (planned|partial|verified) \|", data, re.M)
+        assert [task for task, _, _ in rows] == [f"DET-{index:02d}" for index in range(1, 37)]
+        tasks.append(rows)
+        for page in ("host-inspections.md", "security-updates.md"):
+            assert f"]({page})" in data and (root / page).is_file()
+        assert "python -m tests.verify_inspection_linux" in data
+        for gate in ("console", "capacity", "https"):
+            assert f"tests/verify_inspection_{gate}.py" in data
+    assert tasks[0] == tasks[1]
 
 
 def test_migration_adds_empty_tables_preserving_legacy_jobs(tmp_path):
