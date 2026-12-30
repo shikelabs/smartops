@@ -6,7 +6,7 @@ from typing import Any
 
 from sqlalchemy import select
 
-from center.backend.app.inspection import software
+from center.backend.app.inspection import advisories, software
 from center.backend.app.inspection.catalog import FLEET, TIERS, VERSION
 from center.backend.app.models import (
     Asset, InspectionAssignment, InspectionCheckResult, SoftwareInventory, SoftwareInventoryChange,
@@ -73,6 +73,8 @@ def persist(db, job, run, result):
     data = {name: d for name, (s, d) in result.inspections.items() if s == "ok"}
     if tier in {"software", "daily"}:
         inventory = software.reconcile(db, asset, target, job, run, observed, data)
+        if inventory is not None:
+            advisories.remember(db, inventory, observed)
         if "packages" in data:
             data["packages"] = {"count": len(data["packages"]["items"])}
             if inventory is None:

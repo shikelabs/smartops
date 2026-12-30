@@ -32,6 +32,7 @@ services:
     volumes:
       - "${SMARTOPS_CONFIG_DIR:-./.wardfinch}/trust:/etc/wardfinch/trust:ro"
     environment:
+      SMARTOPS_SECURITY_UPDATE_URL: ${SMARTOPS_SECURITY_UPDATE_URL:-}
       SMARTOPS_LICENSE_PUBLIC_KEY_FILE: /etc/wardfinch/trust/license-public.pem
       SMARTOPS_SSH_KNOWN_HOSTS: /etc/wardfinch/trust/known_hosts
       SMARTOPS_REMOTE_WRITES_ENABLED: ${SMARTOPS_REMOTE_WRITES_ENABLED:-0}
@@ -222,6 +223,7 @@ services:
     volumes:
       - "${SMARTOPS_CONFIG_DIR:-./.wardfinch}/trust:/etc/wardfinch/trust:ro"
     environment:
+      SMARTOPS_SECURITY_UPDATE_URL: ${SMARTOPS_SECURITY_UPDATE_URL:-}
       SMARTOPS_LICENSE_PUBLIC_KEY_FILE: /etc/wardfinch/trust/license-public.pem
       SMARTOPS_SSH_KNOWN_HOSTS: /etc/wardfinch/trust/known_hosts
       SMARTOPS_REMOTE_WRITES_ENABLED: ${SMARTOPS_REMOTE_WRITES_ENABLED:-0}

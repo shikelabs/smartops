@@ -202,6 +202,24 @@ def _scheduled_weekly_report() -> None:
         return
 
 
+def _scheduled_security_updates() -> None:
+    from center.backend.app.inspection import updates
+    from center.backend.app.license.guard_client import GuardClient
+
+    if not os.getenv("SMARTOPS_SECURITY_UPDATE_URL"):
+        return
+    with SessionLocal() as session:
+        if not GuardClient().check_persisted_feature(session, "collection"):
+            return
+        try:
+            updates.sync(session, "scheduled")
+        except Exception as exc:
+            session.rollback()
+            record_audit(session, "inspection_update_failed", {"error_type": type(exc).__name__},
+                         result="failed", source="scheduler")
+            session.commit()
+
+
 def main() -> None:
     interval_seconds = max(60, int(os.getenv("SMARTOPS_HEARTBEAT_INTERVAL_SECONDS", "900")))
     scheduler = BlockingScheduler(timezone="UTC")
@@ -270,6 +288,11 @@ def main() -> None:
         max_instances=1,
         coalesce=True,
     )
+    if os.getenv("SMARTOPS_SECURITY_UPDATE_URL"):
+        scheduler.add_job(
+            _scheduled_security_updates, "interval", hours=24, id="wardfinch-security-updates",
+            max_instances=1, coalesce=True, next_run_time=datetime.now(timezone.utc),
+        )
     scheduler.start()
 
 

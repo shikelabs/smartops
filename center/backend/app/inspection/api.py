@@ -1,5 +1,6 @@
 """Authenticated Center endpoints. No inventory leaves the local installation."""
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from starlette.concurrency import run_in_threadpool
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -9,6 +10,7 @@ from center.backend.app.inspection.profiles import CommitProfile, ProfileRequest
 from center.backend.app.license.guard_client import GuardClient
 from center.backend.app.models import Asset, InspectionProfile
 from center.backend.app.inspection.engine import inventory_response
+from center.backend.app.inspection import advisories, updates
 
 
 def _private(response: Response):
@@ -62,3 +64,41 @@ def _host(db: Session, asset_id: str) -> Asset:
 def software_inventory(asset_id: str, db: Session = Depends(get_session), q: str = Query("", max_length=192),
                        offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=500)) -> dict:
     return inventory_response(db, _host(db, asset_id), q, offset, limit)
+
+
+@router.get("/assets/{asset_id}/advisories")
+def software_advisories(asset_id: str, db: Session = Depends(get_session), offset: int = Query(0, ge=0),
+                        limit: int = Query(50, ge=1, le=500)) -> dict:
+    host = _host(db, asset_id)
+    return advisories.response(db, host, inventory_response(db, host, "", 0, 1), offset, limit)
+
+
+@router.get("/security/updates")
+def update_status(db: Session = Depends(get_session)) -> dict:
+    return updates.info(db)
+
+
+@router.post("/security/updates/import")
+async def import_updates(request: Request, actor: int = Depends(_administrator),
+                         db: Session = Depends(get_session)) -> dict:
+    buffer = bytearray()
+    async for block in request.stream():
+        if len(buffer) + len(block) > updates.MAX_BYTES:
+            raise HTTPException(413, "snapshot_too_large")
+        buffer.extend(block)
+    try:
+        return await run_in_threadpool(updates.install, db, bytes(buffer), "offline")
+    except updates.UpdateRejected as exc:
+        raise HTTPException(exc.status, exc.reason) from None
+
+
+@router.post("/security/updates/sync")
+async def sync_updates(request: Request, actor: int = Depends(_administrator),
+                       db: Session = Depends(get_session)) -> dict:
+    async for block in request.stream():
+        if block:
+            raise HTTPException(422, "update_no_parameters")
+    try:
+        return await run_in_threadpool(updates.sync, db)
+    except updates.UpdateRejected as exc:
+        raise HTTPException(exc.status, exc.reason) from None
