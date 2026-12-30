@@ -364,5 +364,10 @@
   "countHosts_one": "{{n}} host",
   "changeCount_one": "{{n}} change",
   "sampleCount_one": "Only {{n}} valid sample",
-  "uncovered_one": "{{n}} package has no applicable advisory match. Its security status is unknown."
+  "uncovered_one": "{{n}} package has no applicable advisory match. Its security status is unknown.",
+  "catalog": "Host inspection rules · {{n}}",
+  "openWorkspace": "Host inspections",
+  "templateRules": "Collection template rules · {{n}}",
+  "catalogScope": "Select a schedule to see its checks. Shared rules count once. Review the host evidence to confirm successful collection.",
+  "catalogCount": "Enabled on {{enabled}} of {{total}} hosts"
 }

@@ -1,4 +1,4 @@
-import { translate, useLanguage } from '../i18n';
+import { inspectionTierLabel, translate, useLanguage } from '../i18n';
 import { useState } from 'react';
 import { Button, Card, Descriptions, Drawer, Space, Statistic, Switch, Table, Tag, Tooltip, Typography } from 'antd';
 import { Play, Plus } from 'lucide-react';
@@ -44,7 +44,7 @@ export function inspectionTemplateLabel(id: string) {
     case 'caddy_basic_collect': return translate('caddyInspection');
     case 'linux_file_integrity': return translate('fileInspection');
     case 'linux_tcp_listeners': return translate('listenerInspection');
-    default: return id;
+    default: return id.startsWith('linux_fleet_') ? inspectionTierLabel(id) : id;
   }
 }
 
@@ -134,7 +134,8 @@ export function InspectionManagement({ jobs, runs, templates, healthPercent, rol
     <section className="workbench">
       <Card title={translate('inspectionsLabel')} size="small" loading={loading}>
         <Table rowKey="job_id" size="small" pagination={false} dataSource={jobs} columns={[
-          { title: translate('task'), dataIndex: 'name' },
+          { title: translate('task'), dataIndex: 'name', render: (name: string, row: CollectionJobRow) =>
+            row.template_id.startsWith('linux_fleet_') ? <Tooltip title={row.job_id}>WardFinch · {inspectionTierLabel(row.template_id)}</Tooltip> : name },
           { title: translate('template'), dataIndex: 'template_id', render: inspectionTemplateLabel },
           { title: translate('assetCount'), dataIndex: 'asset_ids', render: (value: string[]) => value.length },
           { title: translate('schedule'), dataIndex: 'schedule', render: scheduleLabel },

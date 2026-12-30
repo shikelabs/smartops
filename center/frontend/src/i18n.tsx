@@ -34,6 +34,11 @@ export function translate(key: keyof typeof zhConsole, values?: Record<string, u
   return i18n.t(key, { ns: 'console', replace: values });
 }
 
+export function inspectionTierLabel(id: string) {
+  const key = 'tier_' + id.replace(/^linux_fleet_/, '');
+  return i18n.t(key, { ns: 'inspection', defaultValue: id });
+}
+
 export function signedIn(username: string, restored: boolean) {
   void i18n.changeLanguage(settings.signedIn(username, restored));
 }

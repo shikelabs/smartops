@@ -3,7 +3,7 @@ const path = require('path');
 const assert = require('node:assert/strict');
 // Use synthetic API records only. No Center, Cloud, SSH or Docker service is contacted.
 const root = path.resolve(__dirname, '../..');
-async function mockServices(page, service) {
+async function mockServices(page, service, options = {}) {
   const now = '2026-12-28T14:36:44Z';
   const review = {
     finding: 'privilege_change_after_login',
@@ -360,6 +360,7 @@ async function mockServices(page, service) {
         provider_label: '中文',
       },
       '/api/security/rules': {
+        inspection: options.inspection,
         templates: [
           {
             template_id: 'linux_basic_collect',

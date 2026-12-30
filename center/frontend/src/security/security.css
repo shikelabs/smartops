@@ -99,3 +99,21 @@
 .rule-groups button[aria-pressed="true"] strong { color: var(--ops-primary); }
 .rule-groups button span:last-child { grid-column: 1 / -1; }
 .rule-table { margin-top: 16px; }
+
+.fleet-rule-groups { grid-template-columns: repeat(auto-fit, minmax(min(253px, 100%), 1fr)); }
+.fleet-rule-groups button { grid-template-columns: auto; }
+.fleet-rule-list { margin: 18px 0 0; }
+.fleet-rule-list > div {
+  display: grid;
+  grid-template-columns: minmax(156px, 23%) 1fr;
+  align-items: baseline;
+  gap: 8px 16px;
+  padding: 12px 0;
+  border-top: 1px solid var(--ops-divider);
+}
+.fleet-rule-list dt { font-weight: 600; }
+.fleet-rule-list dd { margin: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.fleet-rule-list dd .ant-tag { white-space: normal; margin: 0; }
+@media (max-width: 700px) {
+  .fleet-rule-list > div { grid-template-columns: 1fr; }
+}

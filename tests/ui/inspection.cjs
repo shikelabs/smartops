@@ -5,8 +5,6 @@ const { mockServices } = require('./fixtures.cjs');
 
 async function inspection(browser, operator = false) {
   const page = await browser.newPage({ viewport: { width: 1440, height: 970 }, serviceWorkers: 'block' });
-  const { errors, now, brief } = await mockServices(page, 'center');
-  page.setDefaultTimeout(30000);
   const output = process.env.WARDFINCH_SCREENSHOTS;
   const screen = async (name) => {
     if (!output) return;
@@ -34,6 +32,29 @@ async function inspection(browser, operator = false) {
     ['software', 360, ['platform', 'packages', 'components'], ['os_release', 'dpkg_or_rpm', 'procfs']],
     ['daily', 1440, ['platform', 'packages', 'components', 'reboot'], ['os_release', 'dpkg_or_rpm', 'procfs']],
   ].map(([tier, interval_minutes, checks, requires]) => ({ tier, interval_minutes, checks, requires }));
+  const rules = {
+    resources: ['cpu_high', 'memory_high', 'iowait_high', 'swap_high', 'disk_high', 'inode_high', 'host_restart'],
+    services: ['service_down', 'service_restarts', 'service_change'],
+    processes: ['process_high'],
+    system_events: ['log_oom', 'log_io', 'log_readonly', 'log_kernel', 'log_crash', 'log_service', 'log_clock', 'log_restart'],
+    authentication: ['auth_failure', 'auth_root', 'auth_privilege'],
+    accounts: ['account_change', 'privilege_change', 'authorized_keys_change', 'extra_uid_zero', 'file_writable'],
+    file_policy: ['file_change', 'file_writable'],
+    ssh_policy: ['ssh_root', 'ssh_empty', 'ssh_config_change'],
+    network_policy: ['connection_surge', 'firewall_change'],
+    bindings: ['listener_change'],
+    platform: ['platform_eol'],
+    packages: ['vendor_advisory'],
+    components: ['component_mismatch'],
+    reboot: ['reboot_required'],
+  };
+  const { errors, now, brief } = await mockServices(page, 'center', {
+    inspection: tiers.map((entry, index) => ({
+      ...entry, version: 1, applicable: 4, assigned: Math.max(0, 2 - index),
+      rules: Object.fromEntries(entry.checks.map(key => [key, rules[key]])),
+    })),
+  });
+  page.setDefaultTimeout(30000);
   const facts = { inode: 76, disk: 94, cpu: 22, memory: 67, swap: 4, iowait: 2, load: [1, 0.9, 0.7] };
   const host = 'gateway-01';
   const finding = {
@@ -201,6 +222,22 @@ async function inspection(browser, operator = false) {
     await widths('weekly-zh');
     await button('风险').click();
     await text('磁盘使用率过高');
+    await page.getByRole('tab', { name: '检测规则', exact: true }).click();
+    await text('主机巡检规则 · 38 条');
+    const groups = page.locator('.fleet-rule-groups');
+    await groups.getByRole('button', { name: /软件清单/ }).click();
+    await text('匹配厂商安全公告');
+    await page.locator('.language-switch').selectOption('en-US');
+    await text('Host inspection rules · 38');
+    await text('Vendor advisory match');
+    await groups.getByRole('button', { name: /Daily reconciliation/ }).click();
+    await text('System requests reboot');
+    await text('Every 6 hours');
+    await text('Enabled on 2 of 4 hosts');
+    await text('Collection template rules · 11');
+    if (!operator) await screen('rules');
+    await button('Host inspections').click();
+    await text('Linux host inspections');
     if (operator) assert.deepEqual(writes, []);
     assert.deepEqual(errors, []);
     console.log('Inspection workflows passed', operator ? 'operator' : 'administrator');

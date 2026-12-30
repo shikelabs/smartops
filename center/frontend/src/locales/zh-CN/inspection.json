@@ -364,5 +364,10 @@
   "countHosts_one": "{{n}} 台主机",
   "changeCount_one": "{{n}} 项变化",
   "sampleCount_one": "仅有 {{n}} 次有效采样",
-  "uncovered_one": "{{n}} 个软件包没有匹配到适用公告，安全状态未知。"
+  "uncovered_one": "{{n}} 个软件包没有匹配到适用公告，安全状态未知。",
+  "catalog": "主机巡检规则 · {{n}} 条",
+  "openWorkspace": "主机巡检",
+  "templateRules": "采集模板规则 · {{n}} 条",
+  "catalogScope": "选择巡检频率查看检查项。重复规则只计一次。已启用的主机仍需在巡检页核对采集结果。",
+  "catalogCount": "已启用 {{enabled}} / {{total}} 台主机"
 }

@@ -1,6 +1,7 @@
 """Identity and configuration evidence is tied to an explicit, licensed target generation."""
 from datetime import datetime, timedelta
 import json
+from pathlib import Path
 
 import pytest
 from sqlalchemy import select
@@ -155,6 +156,13 @@ def test_rule_catalog_includes_fleet_inputs_but_no_commands(fleet):
     assert "auth_failure" in tiers["security"]["rules"]["authentication"]
     assert "service_down" in tiers["fast"]["rules"]["services"]
     assert "vendor_advisory" in tiers["software"]["rules"]["packages"]
+    for locale in ("en-US", "zh-CN"):
+        path = Path(__file__).resolve().parents[1] / "center/frontend/src/locales" / locale / "inspection.json"
+        labels = json.loads(path.read_text(encoding="utf-8"))
+        for tier, spec in tiers.items():
+            assert labels[f"tier_{tier}"] and labels[f"cadence_{tier}"]
+            for check, rules in spec["rules"].items():
+                assert labels[f"check_{check}"] and all(labels[f"rule_{rule}"] for rule in rules)
 
 
 def test_component_command_distinguishes_missing_process_tool_and_read_failure():
