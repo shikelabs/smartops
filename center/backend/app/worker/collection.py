@@ -31,6 +31,7 @@ from center.backend.app.services.notification_outbox import (
     publish_notification_deliveries,
 )
 from center.backend.app.ssh.executor import AsyncSSHRemoteRunner, DatabaseSSHCommandExecutor
+from center.backend.app.worker import queue_handler
 
 try:
     import dramatiq
@@ -250,8 +251,8 @@ from center.backend.app.worker.notifications import send_incident_notification_t
 
 
 if dramatiq is not None:
-    run_collection_job_task = dramatiq.actor(execute_collection_run_message)
-    run_asset_discovery_task = dramatiq.actor(execute_asset_discovery_message)
+    run_collection_job_task = dramatiq.actor(queue_handler(execute_collection_run_message))
+    run_asset_discovery_task = dramatiq.actor(queue_handler(execute_asset_discovery_message))
 else:
     run_collection_job_task = execute_collection_run_message
     run_asset_discovery_task = execute_asset_discovery_message

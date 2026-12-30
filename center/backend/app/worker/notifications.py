@@ -20,6 +20,7 @@ from center.backend.app.models import (
 from center.backend.app.services.audit import record_audit
 from center.backend.app.services.notification_outbox import MAX_ATTEMPTS, safe_failure
 from center.backend.app.services.im_channels import open_signing_secret, open_webhook_url
+from center.backend.app.worker import queue_handler
 
 try:
     import dramatiq
@@ -178,7 +179,7 @@ if dramatiq is not None:
         max_retries=3,
         min_backoff=1_000,
         max_backoff=10_000,
-    )(execute_incident_notification_message)
+    )(queue_handler(execute_incident_notification_message))
 else:
     send_incident_notification_task = execute_incident_notification_message
 

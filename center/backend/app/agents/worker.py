@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from center.backend.app.agents.repository import AgentRuntimeRepository
 from center.backend.app.agents.runtime import AgentDispatchResult, AgentDispatcher
 from center.backend.app.db.session import SessionLocal
+from center.backend.app.worker import queue_handler
 
 try:
     import dramatiq
@@ -345,7 +346,7 @@ agent_broker = configure_agent_broker()
 
 if dramatiq is not None:
     run_agent_task_message = dramatiq.actor(
-        execute_agent_task_message,
+        queue_handler(execute_agent_task_message),
         queue_name="agent-runtime",
         max_retries=0,
     )

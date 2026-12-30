@@ -40,6 +40,7 @@ from center.backend.app.models import (
 )
 from center.backend.app.services.audit import record_audit
 from center.backend.app.ssh.executor import AsyncSSHRemoteRunner, DatabaseSSHCommandExecutor
+from center.backend.app.worker import queue_handler
 
 try:
     import dramatiq
@@ -566,7 +567,7 @@ action_broker = configure_action_broker()
 
 if dramatiq is not None:
     run_action_task_message = dramatiq.actor(
-        execute_action_task_message,
+        queue_handler(execute_action_task_message),
         queue_name="agent-actions",
         max_retries=0,  # 写操作禁止自动重试
     )
