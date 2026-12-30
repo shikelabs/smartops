@@ -286,3 +286,21 @@ def test_vendor_update_rejects_ambiguous_or_noncanonical_notices(fleet, issuer, 
         catalog["notices"][0]["cves"] *= 2
     assert admin.post(URL + "/import", json=signed(issuer, payload)).status_code == 422
     assert admin.get(URL).json()["status"] == "missing"
+
+
+def test_interrupted_https_feed_does_not_expose_transport_errors_or_replace_current_data(fleet, issuer, monkeypatch):
+    from http.client import BadStatusLine, IncompleteRead
+    from unittest.mock import Mock
+    from center.backend.app.inspection import updates
+
+    admin, _, _ = fleet
+    assert admin.post(URL + "/import", json=signed(issuer, manifest())).is_success
+    monkeypatch.setenv("SMARTOPS_SECURITY_UPDATE_URL", "https://mirror.example.org/snapshot")
+    for failure in (BadStatusLine("untrusted-content"), IncompleteRead(b"untrusted-content")):
+        opener = Mock()
+        opener.open.side_effect = failure
+        monkeypatch.setattr(updates, "build_opener", lambda handler: opener)
+        reply = admin.post(URL + "/sync")
+        assert reply.status_code == 502
+        assert reply.json() == {"detail": "update_fetch_failed"}
+        assert admin.get(URL).json()["version"] == 7

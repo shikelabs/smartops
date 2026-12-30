@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -232,7 +233,7 @@ def download(url: str) -> bytes:
     try:
         with build_opener(_NoRedirect).open(Request(url, headers={"Accept": "application/json"}), timeout=15) as resp:
             return resp.read(MAX_BYTES + 1)
-    except (OSError, URLError, ValueError):
+    except (HTTPException, OSError, URLError, ValueError):
         raise UpdateRejected("update_fetch_failed", 502) from None
 
 
