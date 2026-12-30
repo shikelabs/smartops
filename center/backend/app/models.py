@@ -621,10 +621,15 @@ class NotificationOutboxEvent(Base):
     __table_args__ = (
         UniqueConstraint("approval_request_id", name="uq_notification_approval"),
         Index("ix_notification_source_run", "source_run_id"),
+        CheckConstraint(
+            "(event_kind = 'inspection' AND incident_id IS NULL AND source_run_id IS NOT NULL "
+            "AND approval_request_id IS NULL) OR (event_kind <> 'inspection' AND incident_id IS NOT NULL)",
+            name="ck_notification_source",
+        ),
     )
 
     event_id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    incident_id: Mapped[str] = mapped_column(String(64), ForeignKey("incidents.incident_id"), nullable=False)
+    incident_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("incidents.incident_id"))
     source_run_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("collection_runs.run_id"))
     evidence_revision: Mapped[int | None] = mapped_column(Integer)
     approval_request_id: Mapped[str | None] = mapped_column(

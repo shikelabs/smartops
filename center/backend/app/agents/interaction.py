@@ -36,6 +36,17 @@ class InteractionAgent:
     """The default queue and console call the same deterministic, non-model projection."""
 
     @staticmethod
+    def inspection_reminder(*, locale: str, severity: str, findings: int, hosts: int) -> dict[str, str]:
+        if not 1 <= hosts <= findings or severity not in {"critical", "high"}:
+            raise ValueError("invalid inspection summary")
+        english = locale == "en-US"
+        title = (f"WardFinch · {findings} finding{'s' if findings != 1 else ''} on "
+                 f"{hosts} host{'s' if hosts != 1 else ''}") if english else (
+            f"玄雀 WardFinch · {hosts} 台主机发现 {findings} 项风险")
+        return {"locale": "en-US" if english else "zh-CN", "title": title, "risk_level": severity,
+                "console_url": _console_url(os.getenv("SMARTOPS_PUBLIC_BASE_URL", ""), "security")}
+
+    @staticmethod
     def reminder(
         kind: Literal["incident", "approval", "recovery", "test"], *, locale: str, risk_level: str = "",
         public_base_url: str | None = None,

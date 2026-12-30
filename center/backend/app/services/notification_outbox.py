@@ -13,6 +13,7 @@ from center.backend.app.models import (
     ApprovalRequest,
     IMChannel,
     Incident,
+    InspectionDigest,
     NotificationOutboxDelivery,
     NotificationOutboxEvent,
 )
@@ -22,7 +23,7 @@ from center.backend.app.services.audit import record_audit
 DeliveryPublisher = Callable[[str], None]
 PUBLISHABLE_DELIVERY_STATUSES = ("pending", "retryable")
 MAX_ATTEMPTS = 4
-_REASONS = {"new", "severity_upgrade", "approval", "recovery"}
+_REASONS = {"new", "severity_upgrade", "approval", "recovery", "inspection"}
 _STATUSES = {"pending", "queued", "sending", "retryable", "failed", "delivered", "superseded"}
 _ERRORS = {
     "DeliveryTargetUnavailable": "target_unavailable",
@@ -125,6 +126,10 @@ def _record_event(
         event_kind=kind, severity=severity,
     ))
     session.flush()
+    return _deliveries(session, event_id, channels)
+
+
+def _deliveries(session: Session, event_id, channels):
     delivery_ids = []
     for channel_id, locale in channels:
         delivery_id = _stable_id("nod", event_id, channel_id)
@@ -135,6 +140,45 @@ def _record_event(
     if delivery_ids:
         session.flush()
     return delivery_ids
+
+
+def create_inspection_digest(session: Session, run_id: str) -> list[str]:
+    """Freeze the batch and language in the same transaction as the findings."""
+    from center.backend.app.models import DetectionFinding
+    from center.backend.app.services.im_channels import open_webhook_url
+
+    event_id = _stable_id("noe", "inspection", run_id)
+    session.flush()
+    if session.get(InspectionDigest, run_id) is not None:
+        return _existing_deliveries(session, event_id)
+    rows = list(session.scalars(select(DetectionFinding).where(
+        DetectionFinding.run_id == run_id, DetectionFinding.severity.in_(("high", "critical")),
+        DetectionFinding.state == "open", DetectionFinding.evidence["revision_run"].as_string() == run_id,
+    )))
+    if not rows:
+        return []
+    session.add(InspectionDigest(run_id=run_id, findings={r.finding_id: r.revision for r in rows}))
+    session.add(NotificationOutboxEvent(
+        event_id=event_id, incident_id=None, source_run_id=run_id, event_kind="inspection",
+        severity="critical" if any(r.severity == "critical" for r in rows) else "high",
+    ))
+    session.flush()
+    channels = []
+    seen = set()
+    for channel in session.scalars(select(IMChannel).where(
+        IMChannel.enabled.is_(True), IMChannel.channel_type.in_(PROVIDERS)
+    ).order_by(IMChannel.channel_id)):
+        # The ephemeral equality key is neither persisted nor returned. An invalid
+        # channel must not prevent the local inspection from completing.
+        try:
+            key = sha256_hex(open_webhook_url(channel.webhook_url_encrypted))
+        except Exception:
+            key = "invalid-" + channel.channel_id
+        identity = (channel.channel_type, channel.locale, key)
+        if identity not in seen:
+            seen.add(identity)
+            channels.append((channel.channel_id, channel.locale))
+    return _deliveries(session, event_id, channels)
 
 
 def publish_approval_reminder(session: Session, approval_id: str) -> None:

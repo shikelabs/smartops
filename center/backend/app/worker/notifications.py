@@ -73,6 +73,29 @@ def _current_kind(session: Session, event: NotificationOutboxEvent, incident: In
     return "approval"
 
 
+def _inspection_message(session, event, locale):
+    from center.backend.app.inspection.governance import scope, visible
+    from center.backend.app.models import CollectionRun, DetectionFinding, InspectionDigest
+
+    batch = session.get(InspectionDigest, event.source_run_id)
+    run = session.get(CollectionRun, event.source_run_id)
+    if not batch or not run or run.status not in {"success", "partial_failure"}:
+        return None
+    eligible = visible(scope(session)).where(
+        DetectionFinding.finding_id.in_(batch.findings.keys()),
+        DetectionFinding.state.in_(("open", "confirmed", "planned", "remediating", "verifying")),
+        DetectionFinding.severity.in_(("critical", "high")),
+    )
+    active = [r for r in session.scalars(eligible) if batch.findings.get(r.finding_id) == r.revision
+              and r.evidence.get("revision_run") == event.source_run_id]
+    if not active:
+        return None
+    return InteractionAgent.inspection_reminder(
+        locale=locale, severity="critical" if any(r.severity == "critical" for r in active) else "high",
+        findings=len(active), hosts=len({r.asset_id for r in active}),
+    )
+
+
 def _finish(
     session: Session, delivery_id: str, attempt: int, status: str, *,
     fields: dict[str, str | None], error: str | None = None,
@@ -133,21 +156,26 @@ def send_incident_notification(
             return {"delivery_id": delivery_id, "status": "ignored"}
         event = session.get(NotificationOutboxEvent, delivery.event_id)
         channel = session.get(IMChannel, delivery.channel_id)
-        incident = session.get(Incident, event.incident_id) if event else None
+        incident = session.get(Incident, event.incident_id) if event and event.incident_id else None
         fields = {
             "delivery_id": delivery_id, "channel_id": channel.channel_id if channel else None,
             "channel_type": channel.channel_type if channel and channel.channel_type in PROVIDERS else None,
             "incident_id": incident.incident_id if incident else None,
         }
-        if not event or not channel or not incident or not channel.enabled or channel.channel_type not in PROVIDERS:
+        is_inspection = event is not None and event.event_kind == "inspection"
+        if (not event or not channel or (not is_inspection and not incident)
+                or not channel.enabled or channel.channel_type not in PROVIDERS):
             return _finish(session, delivery_id, attempt, "failed", fields=fields, error="DeliveryTargetUnavailable")
-        kind = _current_kind(session, event, incident, channel)
-        if kind is None:
+        if is_inspection:
+            message = _inspection_message(session, event, delivery.locale)
+        else:
+            kind = _current_kind(session, event, incident, channel)
+            message = InteractionAgent.reminder(kind, locale=delivery.locale, risk_level=event.severity) if kind else None
+        if message is None:
             return _finish(session, delivery_id, attempt, "superseded", fields=fields, error="ReminderSuperseded")
 
         provider = channel.channel_type
         endpoint, signing_key = channel.webhook_url_encrypted, channel.signing_secret_encrypted
-        message = InteractionAgent.reminder(kind, locale=delivery.locale, risk_level=event.severity)
         # Release the database connection before external I/O. A replacement
         # worker can complete while this attempt is waiting on the provider.
         session.commit()

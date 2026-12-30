@@ -157,6 +157,12 @@ def run_collection_job_worker(
                 executor,
                 heartbeat=(lambda: heartbeat(run_id, lease_token)) if heartbeat is not None else None,
             )
+        from center.backend.app.inspection.catalog import FLEET
+        from center.backend.app.services.notification_outbox import create_inspection_digest
+
+        job = session.get(CollectionJob, claimed_run.job_id)
+        if job and job.template_id in FLEET:
+            create_inspection_digest(session, run_id)
         status = _aggregate_status(results)
         success_assets = sum(1 for result in results if result.status == "success")
         failed_assets = len(results) - success_assets
