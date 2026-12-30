@@ -79,6 +79,22 @@ pytest -q tests/test_release_bundles.py tests/test_release_supply_chain.py tests
 python .agents/skills/smartops-development/scripts/check_agent_invariants.py
 ```
 
+## 首次巡检演练
+
+在已载入构建镜像的专用本地 Docker 环境运行，使用本次构建的代码和包含 AsyncSSH 的 Python 依赖。先按上节验证两个完整安装包。脚本将包内模板与当前代码比较，并从清单核对本地镜像 ID。发布方身份仍需独立验证。
+
+```sh
+lab="$(mktemp -d)" || exit 1
+for service in cloud center; do
+  "./dist/smartops-$service-linux-amd64-$SMARTOPS_BUNDLE_VERSION.run" extract --target "$lab" || exit 1
+done
+python tests/verify_first_inspection.py \
+  --cloud "$lab/smartops-cloud-$SMARTOPS_BUNDLE_VERSION" \
+  --center "$lab/smartops-center-$SMARTOPS_BUNDLE_VERSION"
+```
+
+脚本在内部网络创建两个临时 Compose 项目，不发布主机端口。演练覆盖 100 台临时许可的签发、激活与心跳，一台合成 Linux 主机的 SSH 身份核对、首次巡检、首页证据，以及两个后端重启后的复查。退出时清理本次项目和卷，复核后可移除解包副本。计时不含验包、安装、TLS 配置和用户操作。另按[试点复核](../../docs/zh-CN/architecture-review.md)安排首次使用者计时。
+
 客户安装和运维命令见
 [`docs/single_package_deployment_guide.md`](../../docs/single_package_deployment_guide.md)。
 

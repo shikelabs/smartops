@@ -61,3 +61,19 @@ python .agents/skills/smartops-development/scripts/check_agent_invariants.py
 ```
 
 Publish the complete installer digests through an independent trusted channel. Verify fresh installation, license migration, offline package availability, backup restoration and rollback in isolation. Keep production signing material and customer data outside build contexts.
+
+## Rehearse the first inspection
+
+Use the same checkout, Python dependencies including AsyncSSH, and a dedicated local Docker engine with the built images loaded. First verify both whole files as above. The rehearsal compares package templates with this checkout and checks local image IDs against each package. It cannot verify publisher identity.
+
+```sh
+lab="$(mktemp -d)" || exit 1
+for service in cloud center; do
+  "./dist/smartops-$service-linux-amd64-$SMARTOPS_BUNDLE_VERSION.run" extract --target "$lab" || exit 1
+done
+python tests/verify_first_inspection.py \
+  --cloud "$lab/smartops-cloud-$SMARTOPS_BUNDLE_VERSION" \
+  --center "$lab/smartops-center-$SMARTOPS_BUNDLE_VERSION"
+```
+
+The script creates two temporary Compose projects on internal networks with no host ports. It tests a temporary 100-host license, activation, heartbeat, pinned SSH to one synthetic Linux host, dashboard evidence and recovery after both backends restart. It removes its projects and volumes on exit. Remove the extracted copies after review. This timing excludes package verification, installation, TLS and user decisions. Time a first-time user separately as described in the [pilot review](architecture-review.md).
