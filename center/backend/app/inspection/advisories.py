@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
 
 from sqlalchemy import select
 
 from center.backend.app.inspection import updates
+from center.backend.app.inspection.signals import LEVELS
 from center.backend.app.inspection.versions import compare
 from center.backend.app.models import SecurityAdvisory, SoftwareAdvisoryMatch, SoftwareInventory
 from center.backend.app.services.baseline_scope import target_id
@@ -67,7 +69,42 @@ def remember(db, inventory, observed):
     return matches
 
 
-def response(db, asset, inventory_view, offset, limit):
+Scope = Literal["all", "affected", "review", "unmatched"]
+_AFFECTED = {"affected", "fix_available"}
+
+
+def _page(packages, matches, scope: Scope, query: str, offset: int, limit: int) -> dict:
+    # Count package versions only once for coverage. A single package can match
+    # multiple notices. Keep totals independent of the current filter and page.
+    covered = {(m["package"], m["arch"], m["version"]) for m in matches}
+    counts = {
+        "all": len(matches),
+        "affected": sum(m["state"] in _AFFECTED for m in matches),
+        "review": sum(m["state"] == "review" for m in matches),
+        "unmatched": len(packages) - len(covered),
+    }
+    term = query.strip().lower()
+    if scope == "unmatched":
+        selected = [p for p in packages if (p["name"], p["arch"], p["version"]) not in covered
+                    and (not term or term in p["name"].lower() or term in p["source"].lower())]
+        items = [{"package": p["name"], "arch": p["arch"], "version": p["version"], "source": p["source"],
+                  "state": "unmatched", "advisory_id": None, "severity": None, "cves": [], "fix": None,
+                  "compared_version": None} for p in selected[offset:offset + limit]]
+    else:
+        selected = [m for m in matches
+                    if (scope == "all" or (scope == "affected" and m["state"] in _AFFECTED)
+                        or (scope == "review" and m["state"] == "review"))
+                    and (not term or any(term in v.lower()
+                                        for v in (m["package"], m["source"], m["advisory_id"], *m["cves"])))]
+        # Sort a copy. Search and paging must never change the persisted match order.
+        selected.sort(key=lambda m: (m["state"] not in _AFFECTED, m["state"] != "review",
+                                     -LEVELS.index(m["severity"]), m["package"], m["advisory_id"],
+                                     m["arch"], m["version"]))
+        items = selected[offset:offset + limit]
+    return {"counts": counts, "uncovered": counts["unmatched"], "items": items, "total": len(selected)}
+
+
+def response(db, asset, inventory_view, offset, limit, *, scope: Scope = "all", q: str = ""):
     snap = updates.latest(db)
     status = updates.freshness(snap)
     result = {"status": status, "items": [], "total": 0, "uncovered": inventory_view["total"],
@@ -91,9 +128,7 @@ def response(db, asset, inventory_view, offset, limit):
         # A new import takes effect immediately without a host request or a
         # write from this read-only endpoint. Scheduled collections refresh the cache.
         rows = evaluate(db, snap, inventory)
-    covered = len({(r["package"], r["arch"], r["version"]) for r in rows})
-    return result | {
-        "items": rows[offset:offset + limit], "total": len(rows), "uncovered": len(inventory.packages) - covered,
+    return result | _page(inventory.packages, rows, scope, q, offset, limit) | {
         "source": catalog["source"], "support_end": catalog["support_end"], "run_id": inventory.run_id,
         "issued_at": snap.issued_at.isoformat() + "Z", "expires_at": snap.expires_at.isoformat() + "Z",
     }
@@ -116,7 +151,7 @@ def signals_for(db, inventory, observed):
             "distro": catalog["distro"], "release": catalog["release"], "support_end": catalog["support_end"],
         }))
     for row in remember(db, inventory, observed):
-        if row["state"] not in {"affected", "fix_available"}:
+        if row["state"] not in _AFFECTED:
             continue
         key = f"{row['advisory_id']}:{row['package']}:{row['arch']}"
         result.append(Signal("vendor_advisory", "packages", row["severity"], row,

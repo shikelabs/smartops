@@ -374,5 +374,13 @@
   "unverified_active": "运行版本未核实的组件数",
   "declaredVersion": "申报的运行版本",
   "partialSoftware": "软件包数据有效，其他软件检查有缺项。",
-  "window_minutes": "统计窗口（分钟）"
+  "window_minutes": "统计窗口（分钟）",
+  "findNotice": "包名、公告编号或 CVE",
+  "noticeFilters": "按公告判定筛选",
+  "notices_all": "全部匹配 ({{n}})",
+  "notices_affected": "受影响 ({{n}})",
+  "notices_review": "待核实 ({{n}})",
+  "notices_unmatched": "未匹配 ({{n}})",
+  "noFilteredNotices": "没有符合筛选条件的记录。",
+  "status_ambiguous": "日志衔接位置不唯一"
 }

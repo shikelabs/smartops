@@ -304,3 +304,43 @@ def test_interrupted_https_feed_does_not_expose_transport_errors_or_replace_curr
         assert reply.status_code == 502
         assert reply.json() == {"detail": "update_fetch_failed"}
         assert admin.get(URL).json()["version"] == 7
+
+
+def test_advisory_filters_preserve_host_coverage_and_paginate_after_matching(fleet, issuer, tmp_path):
+    admin, operator, sessions = fleet
+    profile = enroll(admin, tiers=["software"])
+    extras = ("deb\tcustom-a\t1.0\tarm64\tlocal-build\t1.0\n"
+              "deb\tcustom-b\t1.0\tamd64\tlocal-build\t1.0\n"
+              "deb\tlibssl3\t2.0\tarm64\topenssl\t2.0\n")
+    collect(sessions, tmp_path, profile["jobs"]["software"], INVENTORY | {"packages": INVENTORY["packages"] + extras})
+    assert operator.get(STATUS, params={"scope": "unmatched"}).json()["items"] == []
+    catalog = manifest()
+    notices = catalog["catalogs"][0]["notices"]
+    notices[0]["arch"] = "amd64"
+    # Two records for one installed package, with different assessment priorities.
+    notices.append({"advisory_id": "WF-CRITICAL", "cves": [], "severity": "critical",
+                    "status": "affected", "package": "nginx"})
+    assert admin.post(URL + "/import", json=signed(issuer, catalog)).is_success
+    groups = {"all": 4, "affected": 2, "review": 1, "unmatched": 3}
+    for scope, query, offset, count, name in [
+        ("all", "", 0, 4, "nginx"),
+        ("affected", "", 1, 2, "libssl3"),
+        ("all", " CVe-2099-12345 ", 0, 1, "libssl3"),
+        ("affected", "wf-critical", 0, 1, "nginx"),
+        ("review", "OPENSSH", 0, 1, "openssh-server"),
+        ("unmatched", "LOCAL-build", 1, 2, "custom-b"),
+        ("unmatched", "libssl", 0, 1, "libssl3"),
+    ]:
+        report = operator.get(STATUS, params={"scope": scope, "q": query, "offset": offset, "limit": 1}).json()
+        assert report["counts"] == groups and report["uncovered"] == 3
+        assert report["total"] == count
+        [item] = report["items"]
+        assert item["package"] == name
+        if scope == "unmatched":
+            assert item["state"] == "unmatched" and not item["advisory_id"] and not item["severity"]
+    assert operator.get(STATUS, params={"scope": "review", "q": "nginx"}).json()["total"] == 0
+    assert operator.get(STATUS, params={"scope": "unsupported"}).status_code == 422
+    assert operator.get(STATUS, params={"q": "a" * 193}).status_code == 422
+    assert admin.post("/api/inspection/profiles/" + profile["profile_id"] + "/disable").is_success
+    hidden = operator.get(STATUS, params={"scope": "unmatched"}).json()
+    assert hidden["items"] == [] and not hidden.get("counts")

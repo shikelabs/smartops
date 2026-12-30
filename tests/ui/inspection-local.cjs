@@ -96,6 +96,18 @@ async function exercise(browser, port, bundle) {
     await button('Advisories').click();
     await text('FIXTURE-0');
     await capture('advisories-en');
+    await button('Unmatched (2)').click();
+    await text('nginx');
+    await text('openssh-server');
+    await capture('unmatched-en');
+    await button('Affected (1)').click();
+    await text('FIXTURE-0');
+    const query = page.getByPlaceholder('Package, advisory ID or CVE');
+    await query.fill('FIXTURE-3');
+    await query.press('Enter');
+    await text('No results for these filters.');
+    await button('All matches (48)').click();
+    await text('FIXTURE-3');
     await page.locator('.ant-drawer-close').last().click();
     await button('Reports').click();
     await button('Last 7 days').click();

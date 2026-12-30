@@ -187,6 +187,12 @@
   .fleet-columns, .fleet-options { grid-template-columns: minmax(0, 1fr); }
   .fleet-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .fleet-switch button { padding: 7px 8px; font-size: 13px; }
+  .fleet-host-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+  .fleet-host-toolbar .fleet-switch, .fleet-notice-scopes {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: stretch;
+  }
   .fleet-controls > :is(.ant-select, .ant-input-affix-wrapper) { flex-basis: 120px; }
   .fleet-finding { grid-template-columns: minmax(0, 1fr) auto; align-items: start; }
   .fleet-finding > span:nth-child(2), .fleet-finding > small { grid-column: 1 / -1; }

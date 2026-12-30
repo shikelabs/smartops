@@ -257,3 +257,38 @@ def test_undated_authentication_records_are_never_a_confirmed_timed_burst(fleet,
     assert finding.severity == "medium" and finding.evidence["facts"]["unknown_time"] == 5
     assert "window_minutes" not in finding.evidence["facts"]
     assert get_check(operator, "authentication")["status"] == "incomplete"
+
+
+def test_failed_read_breaks_the_authentication_window_even_if_the_next_file_overlaps(fleet, tmp_path):
+    admin, _, sessions = fleet
+    job = enroll(admin, tiers=["security"])["jobs"]["security"]
+    messages = ["Failed password for synthetic"] * 5
+    for read in (events(*messages[:3], source="auth"), CommandOutput("", "", 43),
+                 events(*messages, source="auth", size=2100)):
+        collect(sessions, tmp_path, job, SECURITY | {"authentication": read})
+    item = get_check(admin, "authentication")
+    assert item["status"] == "incomplete" and item["details"]["continuity"] == "interrupted"
+    assert item["details"]["count"] == 2
+    assert "auth_failure" not in findings(sessions)
+    collect(sessions, tmp_path, job, SECURITY | {"authentication": events(*messages, "later", source="auth", size=2200)})
+    item = get_check(admin, "authentication")
+    assert item["status"] == "ok" and item["details"]["count"] == 1
+
+
+def test_repeated_journal_boundary_is_ambiguous_until_a_new_unique_anchor(fleet, tmp_path):
+    admin, _, sessions = fleet
+    job = enroll(admin, tiers=["security"])["jobs"]["security"]
+    same = events("Failed password for synthetic", source="journal").splitlines()[1]
+    distinct = events("distinct event", source="journal", start=1).splitlines()[1]
+
+    def read(lines):
+        raw = "journal\t40\t0\n" + "\n".join(lines) + "\nWF_END\n"
+        collect(sessions, tmp_path, job, SECURITY | {"authentication": raw})
+        return get_check(admin, "authentication")
+
+    read([same])
+    result = read([same, same, distinct])
+    assert result["status"] == "incomplete"
+    assert result["details"]["continuity"] == "ambiguous"
+    assert result["details"]["count"] == 1 and "auth_failure" not in findings(sessions)
+    assert read([same, same, distinct])["status"] == "ok"

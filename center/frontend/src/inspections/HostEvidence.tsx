@@ -19,11 +19,16 @@ type Inventory = List<Package> & {
   changes: { name: string; kind: string; arch: string; before: string[]; after: string[] }[];
   change_count?: number; changed_at?: string;
 };
+const scopes = ['all', 'affected', 'review', 'unmatched'] as const;
+type Scope = typeof scopes[number];
 type Notice = {
-  package: string; arch: string; state: string; version: string; severity: string; advisory_id: string;
-  cves: string[]; fix: string | null; source: string; compared_version: string;
+  package: string; arch: string; state: string; version: string; severity: string | null; advisory_id: string | null;
+  cves: string[]; fix: string | null; source: string; compared_version: string | null;
 };
-type Notices = List<Notice> & { inventory_status?: string; uncovered: number; support: string; support_end?: string; version?: number };
+type Notices = List<Notice> & {
+  inventory_status?: string; uncovered: number; support: string; support_end?: string; version?: number;
+  counts?: Record<Scope, number>;
+};
 type Check = {
   check_id: string; run_id: string | null; status: string; observed_at: string | null;
   details: Record<string, unknown> & {
@@ -185,25 +190,43 @@ function Software({ base, request, revision }: Panel) {
 function Advisories({ base, request, revision }: Panel) {
   const { t } = useTranslation('inspection');
   const [page, setPage] = useState(1);
-  const read = useRead<Notices>(request, base + '/advisories?limit=' + pageSize + '&offset=' + (page - 1) * pageSize, revision);
+  const [scope, setScope] = useState<Scope>('all');
+  const [query, setQuery] = useState('');
+  const params = new URLSearchParams({ scope, q: query, limit: String(pageSize), offset: String((page - 1) * pageSize) });
+  const read = useRead<Notices>(request, base + '/advisories?' + params, revision);
   const data = read.data;
-  if (!data) return <Wait read={read} />;
+  const counts = data?.counts;
   return <>
-    <div className="fleet-toolbar"><span>{t('advisoryData')} <Status value={data.status} /></span>
-      {data.version && <small>v{data.version}</small>}</div>
-    <div>{t('support')} <Status value={data.support} /> {data.support_end}</div>
-    <small>{t('advisoryNotice')}</small>
-    {data.status === 'current' && data.inventory_status === 'incomplete' &&
-      <Alert type="info" showIcon message={t('partialSoftware')} />}
-    {data.uncovered > 0 && <Alert type="warning" showIcon message={t('uncovered', { n: data.uncovered, count: data.uncovered })} />}
-    {!data.items.length && <Empty description={t('noAdvisories')} />}
-    {data.items.map(row => <article key={[row.package, row.arch, row.version, row.advisory_id].join(':')} className="fleet-block">
-      <div className="fleet-toolbar"><b>{row.advisory_id}</b><span><Status value={row.severity} /><Status value={row.state} /></span></div>
-      {!!row.cves.length && <p>{row.cves.join(', ')}</p>}
-      <Evidence data={{ package: row.package, version: row.version, arch: row.arch, source: row.source,
-        compared_version: row.compared_version, fix: row.fix }} />
-    </article>)}
-    <Pages total={data.total} page={page} select={setPage} />
+    <Input.Search allowClear enterButton maxLength={192} aria-label={t('findNotice')} placeholder={t('findNotice')}
+      onSearch={q => { setPage(1); setQuery(q.trim()); }} />
+    {!data ? <Wait read={read} /> : <>
+      <div className="fleet-toolbar"><span>{t('advisoryData')} <Status value={data.status} /></span>
+        {data.version && <small>v{data.version}</small>}</div>
+      <div>{t('support')} <Status value={data.support} /> {data.support_end}</div>
+      <small>{t('advisoryNotice')}</small>
+      {data.status === 'current' && data.inventory_status === 'incomplete' &&
+        <Alert type="info" showIcon message={t('partialSoftware')} />}
+      {data.uncovered > 0 && <Alert type="warning" showIcon message={t('uncovered', { n: data.uncovered, count: data.uncovered })} />}
+      {counts && <div className="fleet-switch fleet-notice-scopes" role="group" aria-label={t('noticeFilters')}>
+        {scopes.map(key => <button key={key} type="button" aria-pressed={scope === key}
+          onClick={() => { setScope(key); setPage(1); }}>{t('notices_' + key, { n: counts[key] })}</button>)}
+      </div>}
+      {!data.items.length && <Empty description={t(counts && (scope !== 'all' || query) ? 'noFilteredNotices' : 'noAdvisories')} />}
+      {data.items.map(row => row.advisory_id === null ?
+        <div key={[row.package, row.arch, row.version].join(':')} className="fleet-row">
+          <span><b>{row.package}</b><small>{t('source')} · {row.source}</small></span>
+          <span>{row.version}<small>{row.arch}</small></span>
+        </div> :
+        <article key={[row.package, row.arch, row.version, row.advisory_id].join(':')} className="fleet-block">
+          <div className="fleet-toolbar"><b>{row.advisory_id}</b>
+            <span>{row.severity && <Status value={row.severity} />}<Status value={row.state} /></span>
+          </div>
+          {!!row.cves.length && <p>{row.cves.join(', ')}</p>}
+          <Evidence data={{ package: row.package, version: row.version, arch: row.arch, source: row.source,
+            compared_version: row.compared_version, fix: row.fix }} />
+        </article>)}
+      <Pages total={data.total} page={page} select={setPage} />
+    </>}
   </>;
 }
 
@@ -215,7 +238,7 @@ export function HostEvidence({ assetId, ...access }: HostProps) {
   const [revision, setRevision] = useState(0);
   const View = views[mode as keyof typeof views];
   return <div className="fleet-stack">
-    <div className="fleet-toolbar">
+    <div className="fleet-toolbar fleet-host-toolbar">
       <Switcher items={Object.keys(views)} current={mode} select={setMode} />
       <Button type="text" icon={<RefreshCw size={16} />} aria-label={t('refresh')} onClick={() => setRevision(x => x + 1)} />
     </div>

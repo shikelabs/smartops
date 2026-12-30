@@ -21,6 +21,12 @@ async function inspection(browser, operator = false) {
   const widths = async (name) => {
     for (const width of [390, 768, 1080, 1440]) {
       await page.setViewportSize({ width, height: 970 });
+      if (name === 'unmatched' && width === 390) {
+        const positions = await page.getByRole('group', { name: 'Filter by advisory assessment' })
+          .locator('button').evaluateAll(nodes => nodes.map(node => Math.round(node.getBoundingClientRect().top)));
+        assert.equal(positions.length, 4);
+        assert(positions[0] === positions[1] && positions[1] < positions[2] && positions[2] === positions[3]);
+      }
       assert(await page.evaluate(() => document.body.scrollWidth <= window.innerWidth + 1), name + ' overflow ' + width);
       if (!operator && [390, 1440].includes(width)) await screen(name + '-' + width);
     }
@@ -112,9 +118,18 @@ async function inspection(browser, operator = false) {
     }
     if (p === '/api/assets/' + host + '/metrics') return reply({ status: 'current', total: 30,
       items: Array.from({ length: 30 }, (_, i) => ({ ...facts, cpu: i % 2 ? 32 + i : 12 + i, observed_at: new Date(Date.parse(now) - 300000 * i).toISOString() })) });
-    if (p === '/api/assets/' + host + '/advisories') return reply({ status: 'current', inventory_status: 'incomplete', support: 'in_support',
-      items: [{ package: 'libssl3', advisory_id: 'USN-999999-1', arch: 'amd64', severity: 'high', version: '3.0.2-1',
-        state: 'fix_available', fix: '3.0.2-2', cves: ['CVE-2099-12345'], source: 'openssl' }], version: 7, total: 1, uncovered: 3 });
+    if (p === '/api/assets/' + host + '/advisories') {
+      const view = url.searchParams.get('scope');
+      const term = url.searchParams.get('q');
+      const items = view === 'unmatched' ? ['local-utils', 'auxlibs', 'custom-app'].filter(name => name.includes(term || ''))
+        .map(name => ({ package: name, arch: 'amd64', version: '2.0', source: name, state: 'unmatched', cves: [],
+          compared_version: '2.0', advisory_id: null, fix: null, severity: null })) :
+        view === 'review' || term && term !== 'CVE-2099-12345' ? [] :
+          [{ package: 'libssl3', advisory_id: 'USN-999999-1', arch: 'amd64', severity: 'high', version: '3.0.2-1',
+            state: 'fix_available', fix: '3.0.2-2', cves: ['CVE-2099-12345'], source: 'openssl' }];
+      return reply({ status: 'current', inventory_status: 'incomplete', support: 'in_support', items,
+        counts: { all: 1, affected: 1, review: 0, unmatched: 3 }, version: 7, total: items.length, uncovered: 3 });
+    }
     if (req.method() === 'POST' && !p.startsWith('/api/auth')) {
       writes.push(p);
       if (p.endsWith('/review')) {
@@ -189,6 +204,22 @@ async function inspection(browser, operator = false) {
     await text('USN-999999-1');
     await text('CVE-2099-12345');
     await text('Package data is current. Other software checks have gaps.');
+    await button('Unmatched (3)').click();
+    await text('local-utils');
+    await text('custom-app');
+    assert.equal(await page.getByText('USN-999999-1').count(), 0);
+    await widths('unmatched');
+    const lookup = page.getByPlaceholder('Package, advisory ID or CVE');
+    await lookup.fill('custom-app');
+    await lookup.press('Enter');
+    await text('custom-app');
+    assert.equal(await page.getByText('local-utils').count(), 0);
+    await button('Needs review (0)').click();
+    await text('No results for these filters.');
+    await lookup.fill('CVE-2099-12345');
+    await lookup.press('Enter');
+    await button('Affected (1)').click();
+    await text('USN-999999-1');
     await page.locator('.ant-drawer-close').last().click();
     await button('Profiles').click();
     if (operator) {
@@ -199,6 +230,7 @@ async function inspection(browser, operator = false) {
       await button('Preview reads').click();
       await text('Review collection scope');
       assert.equal(preview.asset_ids.length, 4);
+      await button('Enable profile').waitFor();
       await widths('preview');
       await button('Enable profile').click();
       await text('Inspection profile enabled');

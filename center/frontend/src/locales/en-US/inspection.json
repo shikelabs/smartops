@@ -374,5 +374,13 @@
   "unverified_active": "Active components with unknown versions",
   "declaredVersion": "Declared running version",
   "partialSoftware": "Package data is current. Other software checks have gaps.",
-  "window_minutes": "Window in minutes"
+  "window_minutes": "Window in minutes",
+  "findNotice": "Package, advisory ID or CVE",
+  "noticeFilters": "Filter by advisory assessment",
+  "notices_all": "All matches ({{n}})",
+  "notices_affected": "Affected ({{n}})",
+  "notices_review": "Needs review ({{n}})",
+  "notices_unmatched": "Unmatched ({{n}})",
+  "noFilteredNotices": "No results for these filters.",
+  "status_ambiguous": "Ambiguous log overlap"
 }

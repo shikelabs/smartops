@@ -61,7 +61,7 @@ export function Status({ value }: { value: string }) {
   const tone = ['high', 'critical', 'failed', 'drift', 'affected', 'fix_available', 'invalid'].includes(value)
     ? 'red' : ['ok', 'current', 'in_support', 'match', 'fixed', 'active', 'resolved', 'continuous'].includes(value)
     ? 'green' : ['incomplete', 'medium', 'open', 'stale', 'expired', 'mismatch', 'denied', 'required',
-      'interrupted', 'candidate', 'review', 'gap', 'rotated', 'truncated'].includes(value)
+      'interrupted', 'candidate', 'review', 'gap', 'ambiguous', 'rotated', 'truncated'].includes(value)
     ? 'gold' : ['confirmed', 'approved', 'verifying', 'maintenance', 'planned', 'remediating'].includes(value)
     ? 'blue' : 'default';
   return <Tag color={tone}>{t('status_' + value, { defaultValue: t('status_unknown') })}</Tag>;

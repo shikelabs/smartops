@@ -139,13 +139,20 @@ def advance(db, assignment, run_id, now, check, data):
             continuity, start = "continuous", previous["lines"]
         else:
             continuity = "gap"
+            # A bounded tail may contain the same journal entry more than once.
+            # Count only the suffix after the last possible boundary. Multiple
+            # candidates cannot prove continuity or support a cross-read burst.
             for end in range(len(fingerprints), 0, -1):
                 n = min(len(anchor), end)
                 if n and fingerprints[end - n:end] == anchor[-n:]:
+                    if start:
+                        continuity = "ambiguous"
+                        break
                     continuity, start = "continuous", end
-                    break
-        if (continuity == "continuous" and
-                now - checkpoint.observed_at > timedelta(minutes=60 if check == "authentication" else 10)):
+        if continuity == "continuous" and (
+            checkpoint.run_id != assignment.last_run_id or
+            now - checkpoint.observed_at > timedelta(minutes=60 if check == "authentication" else 10)
+        ):
             continuity = "interrupted"
     if not checkpoint:
         checkpoint = LogSourceCheckpoint(target_id=key[0], job_id=key[1], source=check)

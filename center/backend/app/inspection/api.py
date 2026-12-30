@@ -89,10 +89,11 @@ def software_inventory(asset_id: str, db: Session = Depends(get_session), q: str
 
 
 @router.get("/assets/{asset_id}/advisories")
-def software_advisories(asset_id: str, db: Session = Depends(get_session), offset: int = Query(0, ge=0),
+def software_advisories(asset_id: str, db: Session = Depends(get_session), scope: advisories.Scope = "all",
+                        q: str = Query("", max_length=192), offset: int = Query(0, ge=0),
                         limit: int = Query(50, ge=1, le=500)) -> dict:
     host = _host(db, asset_id)
-    return advisories.response(db, host, inventory_response(db, host, "", 0, 1), offset, limit)
+    return advisories.response(db, host, inventory_response(db, host, "", 0, 1), offset, limit, scope=scope, q=q)
 
 
 @router.get("/security/updates")

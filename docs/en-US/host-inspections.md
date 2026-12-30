@@ -39,10 +39,12 @@ Use the same version convention as the installed package. Keep declarations curr
 
 Set up [signed advisory updates](security-updates.md) before interpreting **Advisories**. Center matches release, architecture and vendor package versions locally, including backported fixes. Review the source and maintenance branch before acting. An expired catalog, unmatched package or unverified version leaves a coverage gap. No production feed is preconfigured.
 
+In **Advisories**, search by package name, source package, advisory ID or CVE. **Affected** lists matching notices that require attention, ordered by severity. **Needs review** shows inconclusive matches. **Unmatched** lists installed package versions without an applicable notice. The counts above the list cover the whole host. One package can match several notices.
+
 ## Investigate missing evidence
 
 - Check **Hosts → Checks** for missing tools, denied reads, partial data or stale results. Evidence older than two schedule intervals is stale. Confirm the host clock and connection before rerunning.
-- System logs can flag OOM kills, disk errors, read-only filesystems, kernel faults, crashes, service failures, clock changes and restarts. WardFinch checks bounded tails of the journal or standard system and authentication logs, up to 301 lines and 640 KiB per read. Inspect the original host logs after rotation, truncation or an overlap gap. Center retains categories, counts, times and continuity fingerprints for these checks.
+- System logs can flag OOM kills, disk errors, read-only filesystems, kernel faults, crashes, service failures, clock changes and restarts. WardFinch checks bounded tails of the journal or standard system and authentication logs, up to 301 lines and 640 KiB per read. Inspect the original host logs after rotation, truncation or an overlap gap. A failed read or ambiguous overlap breaks the sequence. WardFinch needs another continuous read before combining authentication counts. Center retains categories, counts, times and continuity fingerprints for these checks.
 - Five failures on one host within 30 minutes trigger an authentication finding. Overlapping reads can contribute when the log remains continuous. Repeated failures without reliable times get a separate medium-risk indication. Check the original clock and events before assigning a cause.
 - Account checks cover local accounts, sudo/wheel membership and the collecting account's authorized keys. Review SSH includes and conditional settings separately. Network checks use local summaries. Review unavailable evidence with the host administrator before changing permissions.
 
