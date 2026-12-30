@@ -80,6 +80,8 @@ async function inspection(browser, operator = false) {
   const profile = { profile_id: 'p1', enabled: true, asset_ids: [host, 'gateway-02'], tiers: tiers.map(t => t.tier),
     jobs: Object.fromEntries(tiers.map(t => [t.tier, 'wf_p1_' + t.tier])) };
   let approved = false, preview = null, failSearch = false;
+  let releasePreview;
+  const pendingPreview = new Promise(resolve => { releasePreview = resolve; });
   const software = { status: 'incomplete', package_status: 'current', total: 1, observed_at: now,
     reboot_observed_at: now, platform: { distro: 'ubuntu', release: '22.04', kernel: '5.15.0', arch: 'x86_64', boot_epoch: 1700000000, reboot: 'required' },
     components: [{ id: 'nginx', installed: '1.24.0-2', active: true, running: '1.22.0', state: 'mismatch', sources: ['package', 'process', 'declaration'] },
@@ -142,6 +144,7 @@ async function inspection(browser, operator = false) {
       }
       if (p.endsWith('/profiles/preview')) {
         preview = req.postDataJSON();
+        await pendingPreview;
         return reply({ preview_id: 'p2', asset_count: preview.asset_ids.length, expires_at: '2099-01-01T00:00:00Z', version: 1,
           tiers: tiers.filter(t => preview.tiers.includes(t.tier)).map(t => ({ ...t, reads_per_run: t.checks.length * preview.asset_ids.length })) });
       }
@@ -233,10 +236,22 @@ async function inspection(browser, operator = false) {
     } else {
       await button('New profile').click();
       await button('Select available hosts').click();
+      const requested = page.waitForRequest(r => r.url().endsWith('/profiles/preview') && r.method() === 'POST');
       await button('Preview reads').click();
+      await requested;
+      try {
+        const next = page.locator('.ant-drawer-footer button.ant-btn-primary');
+        await next.locator('.ant-btn-loading-icon').waitFor({ timeout: 5000 });
+        assert.equal(await button('Preview reads').count(), 1, 'Loading must preserve the accessible name');
+        assert(await next.isDisabled(), 'Do not submit the same preview twice');
+        assert.equal(await next.getAttribute('aria-busy'), 'true');
+        assert.equal(await button('Enable profile').count(), 0);
+      } finally { releasePreview(); }
       await text('Review collection scope');
       assert.equal(preview.asset_ids.length, 4);
       await button('Enable profile').waitFor();
+      assert(await button('Enable profile').isEnabled());
+      assert.equal(await button('Enable profile').getAttribute('aria-busy'), 'false');
       await widths('preview');
       await button('Enable profile').click();
       await text('Inspection profile enabled');

@@ -32,6 +32,7 @@ export function ProfileEditor({ hosts, profiles, request, onClose, onChange }: P
   const names = new Map(hosts.map(h => [h.asset_id, h.hostname]));
   const payload = { asset_ids: targets, tiers: enabled,
     ...Object.fromEntries(Object.entries(values).map(([k, v]) => [k + '_percent', v])) };
+  const actionLabel = t(preview ? 'enable' : 'preview');
   const apply = async () => {
     setBusy(true);
     setError('');
@@ -53,8 +54,9 @@ export function ProfileEditor({ hosts, profiles, request, onClose, onChange }: P
     closable={!busy} maskClosable={!busy} keyboard={!busy}
     footer={<div className="fleet-toolbar">
       <Button disabled={busy} onClick={preview ? () => setPreview(undefined) : onClose}>{t(preview ? 'back' : 'cancel')}</Button>
-      <Button type="primary" disabled={!enabled.length || !targets.length || targets.length > 500}
-        loading={busy} onClick={apply}>{t(preview ? 'enable' : 'preview')}</Button>
+      <Button key={preview ? 'enable' : 'preview'} type="primary" aria-label={actionLabel} aria-busy={busy}
+        disabled={busy || !enabled.length || !targets.length || targets.length > 500}
+        loading={busy} onClick={apply}>{actionLabel}</Button>
     </div>}>
     <div className="fleet-stack">
       {error && <Alert type="warning" showIcon message={t(error)} />}
