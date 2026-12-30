@@ -334,6 +334,15 @@ class CollectionRunRepository:
         if finished_run_id is None:
             self.session.rollback()
             return None
+        if status == "failed" and not asset_results:
+            # The owning lease has won the terminal update. Record the gap in
+            # the same commit, including when a worker rolls back a partial batch.
+            run = self.session.get(CollectionRun, finished_run_id)
+            job = self.session.get(CollectionJob, run.job_id)
+            if job and job.template_id in FLEET:
+                from center.backend.app.inspection.engine import interrupted
+
+                interrupted(self.session, job, run)
         self.session.commit()
         return self.session.get(CollectionRun, finished_run_id)
 

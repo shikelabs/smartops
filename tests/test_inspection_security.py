@@ -171,3 +171,38 @@ def test_component_command_distinguishes_missing_process_tool_and_read_failure()
 
     result = subprocess.run(["/bin/sh", "-c", COMPONENTS], env={"PATH": "/nonexistent"}, capture_output=True)
     assert result.returncode == 44
+
+
+def test_aborted_batch_cannot_leave_prior_evidence_reviewable(fleet, tmp_path):
+    from center.backend.app.models import CollectionRun
+    from center.backend.app.services.collection_jobs import CollectionRunRepository
+
+    admin, operator, sessions = fleet
+    job = enroll(admin, asset_ids=["host", "node"], tiers=["security"])["jobs"]["security"]
+    collect(sessions, tmp_path, job, SECURITY)
+    previous = get_check(admin, "accounts")
+    assert previous["status"] == "ok"
+
+    def fail_second(asset_id, command):
+        if asset_id == "node":
+            raise RuntimeError("synthetic-private-error")
+        return SECURITY["accounts"]
+
+    with pytest.raises(RuntimeError, match="synthetic-private-error"):
+        collect(sessions, tmp_path, job, SECURITY | {"accounts": fail_second})
+    with sessions() as db:
+        failed = db.scalar(select(CollectionRun).where(CollectionRun.job_id == job, CollectionRun.status == "failed"))
+        interrupted = db.scalars(select(InspectionCheckResult).where(InspectionCheckResult.run_id == failed.run_id)).all()
+        assert len(interrupted) == 2 * len(SECURITY)
+        assert all(row.status == "interrupted" and not row.details for row in interrupted)
+        assert "synthetic-private-error" not in str(failed.error_summary)
+        assert not CollectionRunRepository(db).finish(
+            failed.run_id, status="failed", total_assets=2, success_assets=0, failed_assets=2, lease_token="old",
+        )
+    for name in ("host", "node"):
+        row = get_check(operator, "accounts", f"/api/assets/{name}/inspection")
+        assert row["status"] == "interrupted" and not row["details"]
+        assert not row["baseline"].get("review_id")
+    assert review(admin, "accounts", previous).status_code == 409
+    collect(sessions, tmp_path, job, SECURITY)
+    assert get_check(admin, "accounts")["status"] == "ok"

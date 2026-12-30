@@ -113,6 +113,25 @@ def persist(db, job, run, result):
     result.inspections.clear()
 
 
+def interrupted(db, job, run):
+    """Invalidate prior successes after a batch rollback. Never invent an observation."""
+    tier = FLEET[job.template_id]
+    active = db.execute(select(InspectionAssignment, Asset).join(
+        Asset, Asset.asset_id == InspectionAssignment.asset_id
+    ).where(InspectionAssignment.job_id == job.job_id, InspectionAssignment.tier == tier)
+        .order_by(InspectionAssignment.asset_id).with_for_update(of=InspectionAssignment))
+    now = datetime.utcnow()
+    for assignment, host in active:
+        if (not authorized_target(job, host) or assignment.target_id != target_id(host)
+                or assignment.last_run_id == run.run_id):
+            continue
+        assignment.last_run_id = run.run_id
+        db.add_all(InspectionCheckResult(
+            run_id=run.run_id, asset_id=host.asset_id, check_id=check, version=VERSION,
+            target_id=assignment.target_id, observed_at=now, status="interrupted", job_id=job.job_id, details={},
+        ) for check in TIERS[tier].checks)
+
+
 def current_jobs(db, asset: Asset) -> dict[str, str]:
     return {a.tier: a.job_id for a in coverage.assignments(db, [asset]).values()}
 

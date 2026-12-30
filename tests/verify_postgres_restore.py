@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 from importlib import import_module
 from pathlib import Path
 import secrets
@@ -20,7 +21,7 @@ from unittest.mock import patch
 from cryptography.hazmat.primitives.hashes import SHA1
 from cryptography.hazmat.primitives.twofactor.totp import TOTP
 from fastapi import HTTPException
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,7 +30,7 @@ sys.path.insert(0, str(ROOT))
 from aiops_common import mfa
 from aiops_common.auth import hash_password
 from aiops_common.secret_envelope import SecretEnvelopeError, generate_secret_key
-from center.backend.app.models import Credential, User
+from center.backend.app.models import Asset, Credential, User
 from center.backend.app.services.credentials import decrypt_secret_ref, encrypt_secret_ref
 from cloud.backend.app.models import AIModel, CloudAdminUser
 from cloud.backend.app.services.model_catalog import ModelCatalogError, decrypt_api_key, encrypt_api_key
@@ -45,6 +46,64 @@ compose() {
 }
 wardfinch_pg_dump "$1" "$2"
 """
+
+
+def seed_inspection(db: Session, root: Path, actor_id: int) -> str:
+    from aiops_common.license import LicenseClaims
+    from tests.license_support import create_test_keys, install_signed_license
+    from center.backend.app.collector.runner import CommandOutput, FileRawLogStore
+    from center.backend.app.inspection.profiles import CommitProfile, ProfileRequest, create_profile, preview
+    from center.backend.app.license.guard_client import GuardClient
+    from center.backend.app.services.collection_jobs import CollectionRunRepository
+    from center.backend.app.worker.collection import run_collection_job_worker
+
+    private, public = create_test_keys(root)
+    os.environ.update(SMARTOPS_LICENSE_SIGNING_KEY_FILE=str(private), SMARTOPS_LICENSE_PUBLIC_KEY_FILE=str(public))
+    now = datetime.now(UTC)
+    install_signed_license(db, LicenseClaims(
+        license_id="restore", customer_id="restore", partner_id="restore", installation_id="restore",
+        max_assets=10, enabled_features=["collection"], allowed_modes=["active"],
+        issued_at=now - timedelta(minutes=1), expires_at=now + timedelta(hours=1), grace_period_days=0,
+    ), "active", now)
+    db.add(Asset(asset_id="restore-host", hostname="restore-host", ip="192.0.2.41", asset_type="host_linux"))
+    db.commit()
+    assert GuardClient().check_persisted_feature(db, "collection")
+    request = ProfileRequest(asset_ids=["restore-host"], tiers=["software"])
+    config = CommitProfile(**request.model_dump(), preview_id=preview(db, request, actor_id)["preview_id"])
+    job = create_profile(db, config, actor_id)["jobs"]["software"]
+    run = CollectionRunRepository(db).create_queued(job, "manual")
+    replies = {
+        "platform": "os\tdebian\t12\t6.1.0-10-amd64\tx86_64\t1700000000",
+        "packages": "deb\tnginx\t1.24.0-1\tamd64\tnginx\t1.24.0-1",
+        "components": "active\tnginx\tnginx\t1.20.0-1",
+    }
+
+    def synthetic(asset_id, command, timeout):
+        assert asset_id == "restore-host" and command.startswith("# wardfinch ")
+        return CommandOutput(replies[command.splitlines()[0].split()[-1]], "", 0)
+
+    with patch.dict(os.environ, {"SMARTOPS_AGENT_RUNTIME_MODE": "off"}):
+        result = run_collection_job_worker(db, run.run_id, FileRawLogStore(root), synthetic)
+    assert result["status"] == "success"
+    return result["run_id"]
+
+
+def verify_inspection(db: Session, run_id: str, root: Path) -> None:
+    from center.backend.app.inspection import coverage, engine, governance
+    from center.backend.app.license.guard_client import GuardClient
+
+    with patch.dict(os.environ, {"SMARTOPS_LICENSE_PUBLIC_KEY_FILE": str(root / "license-public.pem")}):
+        assert GuardClient().check_persisted_feature(db, "collection")
+
+    host = db.get(Asset, "restore-host")
+    checks = next(t["checks"] for t in coverage.describe(db, host)["tiers"] if t["tier"] == "software")
+    assert len(checks) == 3 and all(c["run_id"] == run_id and c["status"] == "ok" for c in checks)
+    inventory = engine.inventory_response(db, host, "nginx", 0, 10)
+    assert inventory["run_id"] == run_id and inventory["items"][0]["version"] == "1.24.0-1"
+    [finding] = governance.list_findings(db, host.asset_id, None, "open", 10, 0)["items"]
+    assert finding["rule_id"] == "component_mismatch" and finding["run_id"] == run_id
+    assert governance.detail(db, finding["finding_id"])["facts"]["running"] == "1.20.0-1"
+    print("center · inspection scope, package inventory, receipts and finding history verified")
 
 
 def exercise(service: str, root: Path, env: dict[str, str]) -> None:
@@ -73,7 +132,11 @@ def exercise(service: str, root: Path, env: dict[str, str]) -> None:
         f"SMARTOPS_{service.upper()}_ADMIN_PASSWORD": login["password"],
     }
     version_query = text(f"SELECT version_num FROM {service}_alembic_version")
-    source = create_engine(url, hide_parameters=True)
+    # Use the service's production connection options. Center stores legacy
+    # heartbeat times in UTC, including on PostgreSQL hosts in other zones.
+    open_database = import_module(f"{service}.backend.app.db.session").create_engine_for_url
+    source = open_database(url)
+    source.hide_parameters = True
     try:
         with Session(source) as session, patch.dict(os.environ, {key_name: key, **admin}):
             head = session.scalar(version_query)
@@ -99,8 +162,11 @@ def exercise(service: str, root: Path, env: dict[str, str]) -> None:
                     )
                 )
             account = User if center else CloudAdminUser
-            session.add(account(username=login["username"], password_hash=hash_password(login["password"])))
+            user = account(username=login["username"], password_hash=hash_password(login["password"]))
+            session.add(user)
             session.commit()
+            if center:
+                run_id = seed_inspection(session, root, user.id)
             with patch.object(mfa, "_now", return_value=binding_time):
                 mfa.configure(
                     session,
@@ -125,7 +191,8 @@ def exercise(service: str, root: Path, env: dict[str, str]) -> None:
         check=True,
         env=env,
     )
-    target = create_engine(f"postgresql+psycopg:///{restored}{suffix}", hide_parameters=True)
+    target = open_database(f"postgresql+psycopg:///{restored}{suffix}")
+    target.hide_parameters = True
     try:
         with Session(target) as session:
             assert head and session.scalar(version_query) == head
@@ -145,6 +212,8 @@ def exercise(service: str, root: Path, env: dict[str, str]) -> None:
                     raise AssertionError("Decryption should fail without the corresponding key")
             with patch.dict(os.environ, {key_name: key}):
                 assert decrypt(encrypted) == value
+                if center:
+                    verify_inspection(session, run_id, root)
         authenticate = auth_service.authenticate
         challenge_time = binding_time + 30
         request = mfa.LoginRequest(**login, otp=authenticator.generate(challenge_time).decode())
