@@ -78,3 +78,24 @@ def test_advisory_lab_requires_one_shared_digest_for_two_software_tiers(fleet, t
         digest.findings = dict(list(digest.findings.items())[:1])
         db.flush()
         assert not review_matches(db, names, 50)["catalog_ok"]
+
+
+def test_capacity_requires_usable_evidence_even_after_all_tasks_succeeded(fleet, tmp_path):
+    from tests.test_inspection_inventory import collect
+    from tests.test_inspection_health import stats
+    from tests.verify_inspection_capacity import review_coverage, replies, sample
+
+    admin, _, sessions = fleet
+    names = ["host", "node"]
+    jobs = enroll(admin, asset_ids=names)["jobs"]
+    answers = replies(50)
+    for i, tier in enumerate(("fast", "security", "software", "daily", "fast", "security")):
+        answers.update({key: sample(key, answers) for key in ("system_events", "authentication")})
+        answers["resources"] = stats(i, memory=500)
+        assert collect(sessions, tmp_path, jobs[tier], answers)["status"] == "success"
+        if tier == "daily":
+            with sessions() as db:
+                assert review_coverage(db, names)["complete_hosts"] == 0
+    with sessions() as db:
+        assert review_coverage(db, names) == {"complete_hosts": 2, "coverage_ok": True}
+        assert not review_coverage(db, ["host", "unexpected"])["coverage_ok"]

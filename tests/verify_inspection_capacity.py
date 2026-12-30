@@ -133,6 +133,15 @@ def install_catalog(db, root, count):
         updates.install(db, signed, "offline")
 
 
+def review_coverage(db, names):
+    from center.backend.app.inspection.coverage import summary
+
+    report = summary(db)
+    complete = {r["asset_id"] for r in report["assets"] if r["status"] == "ok"}
+    return {"complete_hosts": len(complete),
+            "coverage_ok": report["applicable"] == report["assigned"] == len(names) and complete == set(names)}
+
+
 def review_matches(db, names, count):
     from sqlalchemy import func, select
     from center.backend.app.models import DetectionFinding, InspectionDigest, SoftwareAdvisoryMatch, SoftwareInventory
@@ -273,7 +282,7 @@ def scheduled(jobs, stats):
 
 def exercise(options, root, port, stats):
     import dramatiq
-    from sqlalchemy import event, func, select
+    from sqlalchemy import event, func, select, text
     from center.backend.app.db.session import engine, SessionLocal
     from center.backend.app.models import ActionRun, CollectionRun, NotificationOutboxDelivery, SoftwareInventory
     from center.backend.app.worker.collection import collection_broker
@@ -289,6 +298,9 @@ def exercise(options, root, port, stats):
         print("Enrolling in", round(delay, 1), "seconds", flush=True)
         time.sleep(delay)
     names, jobs = provision(options, root, port)
+    size_query = text("SELECT pg_database_size(current_database())")
+    with SessionLocal() as db:
+        start_size = db.scalar(size_query)
     query_count = 0
 
     @event.listens_for(engine, "before_cursor_execute")
@@ -317,10 +329,13 @@ def exercise(options, root, port, stats):
             packages = db.scalar(select(func.count()).select_from(SoftwareInventory))
             deliveries = db.scalar(select(func.count()).select_from(NotificationOutboxDelivery))
             catalog = review_matches(db, names, options.packages) if options.with_advisories else {}
+            # First samples in a short smoke test cannot demonstrate continuity.
+            evidence = review_coverage(db, names) if options.scheduled else {}
+            growth = db.scalar(size_query) - start_size
         for row in rows:
             print(json.dumps(row, default=str), flush=True)
         peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-        correct = (catalog.get("catalog_ok", True)
+        correct = (catalog.get("catalog_ok", True) and evidence.get("coverage_ok", True)
                    and all(r["complete"] and r["ssh_connections"] == options.hosts for r in rows)
                    and not deliveries and not pending and not actions and packages == options.hosts
                    and stats["connections"] == len(rows) * options.hosts
@@ -330,7 +345,8 @@ def exercise(options, root, port, stats):
         result.update(passed=bool(result["passed"] and correct), sql=query_count, width=options.width,
                       packages_per_host=options.packages, delay_ms=options.delay_ms, hosts=options.hosts,
                       peak_mib=round(peak / (1048576 if sys.platform == "darwin" else 1024), 1),
-                      cpu_seconds=round(time.process_time() - cpu, 3), workers=1, **stats, **catalog)
+                      cpu_seconds=round(time.process_time() - cpu, 3), workers=1, **stats, **catalog,
+                      database_growth_bytes=growth, **evidence)
         print(json.dumps(result, sort_keys=True), flush=True)
         if not result["passed"]:
             raise RuntimeError("inspection gate failed")
