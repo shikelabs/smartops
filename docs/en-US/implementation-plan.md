@@ -134,24 +134,42 @@ The [second review](architecture-review.md) retains one independent reviewer, se
 
 ### Read-only pilot for 100 hosts · second review delivery
 
+The [third review](architecture-review.md) records first-use timing, isolated startup, advisory results and field acceptance criteria. Continue read-only pilot preparation. Hold distribution and remote changes until verified.
+
 Deliver collection, packaging, investigation and notifications in order. Require 24 consecutive cycles on 100 authorized hosts, each under five minutes. Reserve 500 and 1,000 hosts for stress tests. Review installation, capacity, diagnosis quality, recovery and pilot readiness after delivery. Keep Python, seven roles and three queues. Remote writes stay off by default.
 
 - **Collection**　Reuse one SSH connection per asset per read-only inspection. Recheck target, credential, license and lease for every check. Each concurrent reader has its own database session. Commit results in assignment order as one unit. Each worker process allows up to eight concurrent handshakes. Set `SMARTOPS_COLLECTION_CONCURRENCY=1` for serial operation, or measure 4, 8 and 16. The limit applies per run. Account for worker processes and overlapping jobs. Schedules are unchanged.
 - **Rehearsal**　With PostgreSQL 16 tools, Redis, AsyncSSH and Center dependencies installed, run `python tests/verify_pilot_capacity.py --hosts 100 --width 1 --rounds 24 --restart` as a non-root user. Cycles are accelerated by default. Add `--period 300` for five-minute intervals. Disposable stores and a loopback SSH fixture exercise Linux and Nginx separately, duplicate messages, a Redis restart and a stale claim. Measure full-cycle p95, queue wait, SQL statements, connection attempts, CPU and peak process memory. Customer hardware and networks need separate acceptance.
+- **Scheduled rehearsal**　Run `python tests/verify_pilot_capacity.py --scheduled linux` and `python tests/verify_pilot_capacity.py --scheduled nginx` separately. Each run enables one 100-host job in an isolated database. The production scheduler runs every 30 seconds and computes each next due time. Wait for the next UTC five-minute boundary and 24 full windows. The same `pilot_report` used on site evaluates the receipts. Allow about two hours per template.
 - **Rollout**　Require no growing backlog, misattributed evidence, duplicate ingestion or unauthorized writes. Choose the lowest measured concurrency that meets the window. The `collection_capacity` audit event records queue wait, processing time, connection attempts and pending count.
-- **Field acceptance**　Follow [Quick start](quick-start.md) with `--capacity-job JOB_ID`. Check 100 targets, per-host results and worker receipts for 24 complete five-minute UTC windows. Manual reruns cannot fill a gap. Investigate missing metrics, outstanding work at the last sample or action records during the trial. Retain aggregate output and review host identity, evidence attribution and permissions separately.
+- **Field acceptance**　Follow [Quick start](quick-start.md) with `--capacity-job JOB_ID`. Check 100 targets, worker receipts and per-host check counts, stored event totals and sources for 24 complete five-minute UTC windows. Manual reruns cannot fill a gap. Investigate missing metrics, outstanding work at the last sample or actions during the trial. Retain aggregates and separately check host identity, timestamps, permissions and evidence quality.
 
 ### Local results · collection and delivery
 
 | Size | Linux | Nginx | Measurement |
 |---|---:|---:|---|
-| 100 hosts | 21.207 s | 23.098 s | Serial default, p95 across 24 cycles per template |
-| 500 hosts | 131.366 s | 62.850 s | Concurrency 16, one stress cycle per template |
-| 1,000 hosts | 424.269 s | 128.391 s | Concurrency 16, one stress cycle per template |
+| 100 hosts | 21.207 → 19.488 s | 23.098 → 22.726 s | Serial default, p95 across 24 accelerated cycles before and after the ingestion change |
+| 100 hosts | 22.363 s | 24.828 s | Earlier serial baseline, p95 across 24 cycles dispatched every 300 seconds |
+| 100 hosts | 46.165 s | 54.655 s | Final serial scheduled run, 15 complete windows. Nearest-rank p95 equals the maximum |
+| 500 hosts | 131.366 → 50.475 → 44.187 s | 62.850 → 60.884 → 51.890 s | 16 readers, initial run and two runs after ingestion changes |
+| 1,000 hosts | 424.269 → 100.895 → 126.978 s | 128.391 → 120.877 → 122.840 s | 16 readers, initial run and two runs after ingestion changes |
 
-PostgreSQL 16, Redis and one loopback SSH fixture. Each host generated 100 sample log lines with 20–24 ms added per check. Accelerated cycles included duplicate messages. The 100-host run included restart recovery, peaked at 27.223 seconds, drained the queue and created no action runs. Other workloads shared the machine during the stress tests. Linux exceeded five minutes at 1,000 hosts. Profile database and transport wait separately before expanding. These figures do not guarantee production capacity.
+We used PostgreSQL 16, Redis and one loopback SSH fixture. Each host generated 100 sample log lines with 20–24 ms added per check. Each explicitly dispatched cycle included duplicate delivery. The shared test machine cannot establish customer capacity.
+
+The accelerated test covered Redis restart and stale lease rejection. After the ingestion change each template completed 24 cycles, with 4,800 SSH connections in total. Queue wait p95 was 80 ms for Linux and 99 ms for Nginx. The slowest cycle took 23.411 s and process memory peaked at 108.8 MiB. Every cycle ended with an empty queue and no action records.
+
+In the interval test, Linux and Nginx ran sequentially with 100 separate asset records per template. Each made 100 connections per cycle. Queue wait p95 was 105 and 81 ms respectively. The sum of both times had a p95 of 44.615 seconds and a maximum of 47.050 seconds. Process memory peaked at 105.6 MiB. Each cycle drained the queue and no actions were created. These timings start at dispatch. The scheduled rehearsal also includes time from the due boundary to dispatch.
+
+**Early stop**　At the cutoff on December 30, 2026 at 15:13:30 UTC, each template had 15 complete windows from 13:55 through 15:10 UTC in its own environment. Timing began at each due boundary. Queue wait p95 was 708 ms for Linux and 704 ms for Nginx. The two jobs stored 153,000 and 154,500 events. Across 3,000 host inspections there were no gaps, duplicates, late or incomplete runs, queued work at sampling or actions. Each job finished another 100 hosts in the still-open window, excluded here. Baseline runs before the queue warning fix covered 18 overlapping windows each. The scheduled 24-window requirement remains open.
+
+**Missed deadline**　A repeat of the first 1,000-host Linux test still took 398.157 seconds. On a fresh database, duplicate checks read 50,949,000 rows via sequential scans during ingestion of 102,000 log events. Using PostgreSQL primary keys and looking up conflicts only reduced that count to zero. A conflicting identity rolls back all chunks of that result. Completed replays preserve the original citations. Use `--hosts 1000 --width 16 --timeout 900` to reproduce. The target remains five minutes.
+
+Three further cycles on 100 hosts at each of 4, 8 and 16 readers had median Linux times of 10.380, 9.767 and 10.446 seconds. Nginx medians were 11.825, 11.340 and 12.563 seconds. This small sample showed no consistent benefit at 16 readers. Keep serial collection by default and increase one step at a time if field queueing or deadlines warrant it.
+
+On a ten-CPU Docker host, we sampled each idle worker separately with a two-CPU quota and a 1,800 MiB limit. Collection, runtime and action workers used 713, 653.2 and 703.3 MiB under the old defaults. With one worker process and two task threads per container they used 88.69, 81.21 and 86.54 MiB. Both Center deployments use the latter settings. A single idle sample cannot predict peak usage or total deployment memory.
 
 - **Delivery**　Install hash-locked backend dependencies. Check image identities and per-image SBOMs against a frozen local advisory database at build time. Verify the whole installer independently. Check previous release integrity, platform and authorization compatibility before rollback. See [release verification](release.md). Customer installation timing, production keys and field rollback remain pending.
+- **Packaged rehearsal**　Run `python tests/verify_first_inspection.py --help` for the isolated test setup. The first inspection reached the dashboard in 51.81 s. The [third review](architecture-review.md) lists timing boundaries and advisory findings. With compression enabled, Cloud sent 381,941 bytes of scripts instead of 1,214,754. Center continued to send 509,013 bytes. Both builds still warn about large JavaScript chunks.
 
 ### Sign-in investigation and paired evaluation
 

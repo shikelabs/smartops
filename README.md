@@ -78,10 +78,12 @@ For the full acceptance checklist and legacy online package, see the [deployment
 
 ## Roadmap
 
+The [100-host pilot](docs/en-US/implementation-plan.md) uses read-only inspections. The [third review](docs/en-US/architecture-review.md) records local results and the remaining checks for customer networks, first-time users, investigation accuracy and release signing. Remote changes stay disabled by default.
+
 | Stage | Scope |
 | --- | --- |
 | Available | Operations brief, scheduled collection, shared detection agent, licensed AI diagnosis, human approval, controlled execution, verification, and reporting |
-| Branch preview | Install command generator, preflight, guided first inspection, Linux identity coverage and file baselines, cross-run sign-in investigation, evidence timelines, bilingual notifications and reports. |
+| Branch preview | Installer preflight, guided first inspection, Linux identity and file checks, cross-host sign-in review with file and listener evidence, bilingual alerts, delivery history and reports. |
 | Design proposal | Nine specialist detectors under the existing detection agent. Start with identity and host security, followed by network and log analysis. Later domains include containers, patch management, databases, web services and performance. |
 | Planned | Correlate multi-host findings across inspection batches, evaluate dependencies before a change, and recheck the affected services after remediation. |
 
