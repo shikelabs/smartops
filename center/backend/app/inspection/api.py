@@ -11,7 +11,7 @@ from center.backend.app.license.guard_client import GuardClient
 from center.backend.app.models import Asset, InspectionProfile
 from center.backend.app.inspection.engine import current_jobs, inventory_response
 from center.backend.app.services.baseline_scope import target_id
-from center.backend.app.inspection import advisories, baselines, coverage, health, updates
+from center.backend.app.inspection import advisories, baselines, coverage, governance, health, updates
 
 
 def _private(response: Response):
@@ -124,3 +124,27 @@ async def sync_updates(request: Request, actor: int = Depends(_administrator),
         return await run_in_threadpool(updates.sync, db)
     except updates.UpdateRejected as exc:
         raise HTTPException(exc.status, exc.reason) from None
+
+
+@router.get("/security/findings")
+def findings(db: Session = Depends(get_session), asset_id: str | None = Query(None, min_length=1, max_length=64),
+             severity: governance.Severity | None = None, state: governance.State | None = None,
+             rule_id: str | None = Query(None, min_length=1, max_length=64), offset: int = Query(0, ge=0),
+             limit: int = Query(50, ge=1, le=500)) -> dict:
+    return governance.list_findings(db, asset_id, severity, state, limit, offset, rule_id)
+
+
+@router.get("/security/findings/{finding_id}")
+def finding_detail(finding_id: str, db: Session = Depends(get_session)) -> dict:
+    return governance.detail(db, finding_id)
+
+
+@router.post("/security/findings/{finding_id}/review", status_code=201)
+def finding_review(finding_id: str, payload: governance.Decision, actor: int = Depends(_administrator),
+                   db: Session = Depends(get_session)) -> dict:
+    return governance.decide(db, finding_id, payload, actor)
+
+
+@router.get("/security/inspection-report")
+def inspection_report(days: int = 1, db: Session = Depends(get_session)) -> dict:
+    return governance.report(db, days)

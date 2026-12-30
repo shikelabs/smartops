@@ -74,7 +74,7 @@ def persist(db, job, run, result):
     if run.job_id != job.job_id or tuple(result.inspections) != TIERS[tier].checks:
         raise ValueError("invalid inspection receipt")
     asset = db.get(Asset, result.asset_id, populate_existing=True)
-    assignment = db.get(InspectionAssignment, (result.asset_id, tier), populate_existing=True)
+    assignment = db.get(InspectionAssignment, (result.asset_id, tier), populate_existing=True, with_for_update=True)
     if (not asset or not authorized_target(job, asset) or not assignment
             or assignment.job_id != job.job_id or assignment.target_id != target_id(asset)):
         raise ValueError("inspection assignment changed")

@@ -1361,3 +1361,24 @@ class InspectionPreview(Base):
     fingerprint: Mapped[str] = mapped_column(String(64))
     created_by: Mapped[int] = mapped_column(Integer)
     expires_at: Mapped[datetime] = mapped_column(DateTime)
+
+
+class InspectionFindingEvent(Base):
+    """Append-only detection revisions and human decisions. No operator text or log lines."""
+    __tablename__ = "inspection_finding_events"
+    __table_args__ = (
+        Index("ix_inspection_finding_time", "finding_id", "occurred_at"),
+        Index("ix_inspection_event_time", "occurred_at"),
+    )
+
+    event_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    finding_id: Mapped[str] = mapped_column(String(64))
+    revision: Mapped[int] = mapped_column(Integer)
+    run_id: Mapped[str] = mapped_column(String(64))
+    job_id: Mapped[str] = mapped_column(String(64))
+    kind: Mapped[str] = mapped_column(String(32))
+    severity: Mapped[str] = mapped_column(String(16))
+    actor_id: Mapped[int | None] = mapped_column(Integer)
+    reason: Mapped[str | None] = mapped_column(String(32))
+    until: Mapped[datetime | None] = mapped_column(DateTime)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime)

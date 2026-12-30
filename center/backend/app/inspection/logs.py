@@ -125,6 +125,7 @@ def advance(db, assignment, run_id, now, check, data):
     categories = {}
     out_of_order = False
     unknown = 0
+    newest = None
     last = previous.get("epoch")
     for _, when, category in rows[start:]:
         if when is None or when.replace(tzinfo=None) > now + timedelta(minutes=5):
@@ -135,7 +136,8 @@ def advance(db, assignment, run_id, now, check, data):
             if last is not None and epoch < last:
                 out_of_order = True
             last = max(last or 0, epoch)
-            timestamp = when.isoformat().replace("+00:00", "Z")
+            timestamp = when.isoformat(timespec="microseconds").replace("+00:00", "Z")
+            newest = max(newest or timestamp, timestamp)
         if category:
             item = categories.setdefault(category, {"count": 0, "first": None, "last": None})
             item["count"] += 1
@@ -145,7 +147,7 @@ def advance(db, assignment, run_id, now, check, data):
     checkpoint.state = {**raw, "tail": fingerprints[-8:], "epoch": last}
     checkpoint.run_id, checkpoint.observed_at = run_id, now
     data[check] = dict(continuity=continuity, count=len(rows) - start, source=raw["source"], capped=raw["capped"],
-                       categories=categories, out_of_order=out_of_order, unknown_time=unknown)
+                       categories=categories, out_of_order=out_of_order, unknown_time=unknown, newest=newest)
     signals = []
     for rule, facts in categories.items():
         if rule == "auth_success" or (rule == "auth_failure" and facts["count"] < 5):

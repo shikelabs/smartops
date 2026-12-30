@@ -98,7 +98,8 @@ def signals_for(db, inventory, observed):
 
     result = []
     if inventory.platform["reboot"] == "required":
-        result.append(Signal("reboot_required", "reboot", "medium", {"reboot": "required"}))
+        result.append(Signal("reboot_required", "reboot", "medium",
+                             {"reboot": "required", "boot_epoch": inventory.platform["boot_epoch"]}))
     for item in inventory.components:
         if item["state"] == "mismatch":
             result.append(Signal("component_mismatch", "components", "medium", item, item["id"]))

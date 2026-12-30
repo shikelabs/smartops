@@ -68,7 +68,7 @@ fi
 """
 REBOOT = r"""
 if test -f /run/reboot-required; then echo required
-elif test -d /run; then echo unknown
+elif test -d /run && test -x /run; then echo marker_absent
 else exit 44; fi
 """
 
@@ -147,7 +147,7 @@ def components(raw: str) -> dict:
 
 
 def reboot(raw: str) -> dict:
-    if raw.strip() not in {"required", "unknown"}:
+    if raw.strip() not in {"required", "marker_absent", "unknown"}:
         raise ValueError
     return {"reboot": raw.strip()}
 
