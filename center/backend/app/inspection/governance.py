@@ -176,9 +176,12 @@ def _positive(db, assignment, finding, row, latest_decision):
 
 
 def verification(db, finding, assignment, row, state, latest_decision, now):
+    # An unrelated process may have no version. _positive still requires a fresh,
+    # exact match for the component named in the finding.
+    individual = finding.rule_id == "component_mismatch"
     if (state != "verifying" or not latest_decision or latest_decision.kind != "verify"
             or not row or row.run_id == finding.run_id or row.version != VERSION
-            or coverage.status(assignment, row, now) != "ok"):
+            or coverage.status(assignment, row, now, individual_component=individual) != "ok"):
         return False
     run = db.get(CollectionRun, row.run_id)
     return bool(run and run.job_id == assignment.job_id and run.status in {"success", "partial_failure"}

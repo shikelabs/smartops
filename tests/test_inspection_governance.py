@@ -214,3 +214,15 @@ def test_brief_counts_evidence_separately_from_open_risks(fleet, tmp_path):
     assert item == {"applicable": 2, "assigned": 1, "complete": 0, "active_high": 1,
                     "updates": "missing", "affected": 1}
     assert row["finding_id"] not in json.dumps(item)
+
+
+def test_other_unverified_processes_do_not_mask_evidence_for_reviewed_component(fleet, tmp_path):
+    admin, _, sessions = fleet
+    job = enroll(admin, tiers=["software"])["jobs"]["software"]
+    collect(sessions, tmp_path, job, INVENTORY)
+    item = detail(admin, next(x for x in rows(admin) if x["rule_id"] == "component_mismatch"))
+    assert decide(admin, item, "verify").is_success
+    collect(sessions, tmp_path, job, INVENTORY | {"components": "active\tnginx\t-\t-\nactive\tredis\t-\t-\n"})
+    assert not detail(admin, item)["can_resolve"]
+    collect(sessions, tmp_path, job, INVENTORY | {"components": INVENTORY["components"].replace("1.20.0", "1.22.1-1")})
+    assert detail(admin, item)["can_resolve"]

@@ -74,8 +74,9 @@ async function inspection(browser, operator = false) {
   const profile = { profile_id: 'p1', enabled: true, asset_ids: [host, 'gateway-02'], tiers: tiers.map(t => t.tier),
     jobs: Object.fromEntries(tiers.map(t => [t.tier, 'wf_p1_' + t.tier])) };
   let approved = false, preview = null, failSearch = false;
-  const software = { status: 'current', total: 1, observed_at: now, platform: { distro: 'ubuntu', release: '22.04', kernel: '5.15.0', arch: 'x86_64', boot_epoch: 1700000000, reboot: 'required' },
-    components: [{ id: 'nginx', installed: '1.24.0-2', active: true, running: '1.22.0', state: 'mismatch', sources: ['package'] }],
+  const software = { status: 'incomplete', package_status: 'current', total: 1, observed_at: now,
+    reboot_observed_at: now, platform: { distro: 'ubuntu', release: '22.04', kernel: '5.15.0', arch: 'x86_64', boot_epoch: 1700000000, reboot: 'required' },
+    components: [{ id: 'nginx', installed: '1.24.0-2', active: true, running: '1.22.0', state: 'mismatch', sources: ['package', 'process', 'declaration'] }],
     items: [{ name: 'libssl3', version: '3.0.2-1', manager: 'deb', arch: 'amd64', source: 'openssl', source_version: '3.0.2-1' }],
     changes: [{ name: 'nginx', kind: 'changed', before: ['1.22.0'], after: ['1.24.0-2'], arch: 'amd64' }], change_count: 1, changed_at: now };
   await page.route('**/api/**', async route => {
@@ -111,7 +112,7 @@ async function inspection(browser, operator = false) {
     }
     if (p === '/api/assets/' + host + '/metrics') return reply({ status: 'current', total: 30,
       items: Array.from({ length: 30 }, (_, i) => ({ ...facts, cpu: i % 2 ? 32 + i : 12 + i, observed_at: new Date(Date.parse(now) - 300000 * i).toISOString() })) });
-    if (p === '/api/assets/' + host + '/advisories') return reply({ status: 'current', support: 'in_support',
+    if (p === '/api/assets/' + host + '/advisories') return reply({ status: 'current', inventory_status: 'incomplete', support: 'in_support',
       items: [{ package: 'libssl3', advisory_id: 'USN-999999-1', arch: 'amd64', severity: 'high', version: '3.0.2-1',
         state: 'fix_available', fix: '3.0.2-2', cves: ['CVE-2099-12345'], source: 'openssl' }], version: 7, total: 1, uncovered: 3 });
     if (req.method() === 'POST' && !p.startsWith('/api/auth')) {
@@ -173,6 +174,8 @@ async function inspection(browser, operator = false) {
     await button('Software').click();
     await text('libssl3');
     await text('1.22.0');
+    await text('Declared running version');
+    await text('Reboot check time');
     await widths('software');
     if (!operator) {
       failSearch = true;
@@ -185,6 +188,7 @@ async function inspection(browser, operator = false) {
     await button('Advisories').click();
     await text('USN-999999-1');
     await text('CVE-2099-12345');
+    await text('Package data is current. Other software checks have gaps.');
     await page.locator('.ant-drawer-close').last().click();
     await button('Profiles').click();
     if (operator) {

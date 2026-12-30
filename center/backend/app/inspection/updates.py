@@ -62,7 +62,8 @@ class Notice(Strict):
 
     @model_validator(mode="after")
     def valid(self):
-        if (any(not re.fullmatch(r"CVE-[0-9]{4}-[0-9]{4,16}", cve) for cve in self.cves)
+        if (len(self.cves) != len(set(self.cves))
+                or any(not re.fullmatch(r"CVE-[0-9]{4}-[0-9]{4,16}", cve) for cve in self.cves)
                 or self.fix is not None and self.status != "affected"):
             raise ValueError
         return self
@@ -76,14 +77,14 @@ class Catalog(Strict):
 
     @model_validator(mode="after")
     def consistent(self):
-        if self.support_end is not None:
-            date.fromisoformat(self.support_end)
-        seen = set()
+        if self.support_end is not None and date.fromisoformat(self.support_end).isoformat() != self.support_end:
+            raise ValueError
+        seen: dict[tuple[str, str], set[str]] = {}
         for notice in self.notices:
-            key = (notice.advisory_id, notice.package, notice.arch)
-            if key in seen:
+            arches = seen.setdefault((notice.advisory_id, notice.package), set())
+            if notice.arch in arches or "all" in arches or (arches and notice.arch == "all"):
                 raise ValueError
-            seen.add(key)
+            arches.add(notice.arch)
             if notice.fix is not None:
                 compare("deb" if self.distro in {"debian", "ubuntu"} else "rpm", notice.fix, notice.fix)
         return self

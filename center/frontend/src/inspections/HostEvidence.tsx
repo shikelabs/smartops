@@ -12,10 +12,10 @@ const dimensions = ['cpu', 'memory', 'swap', 'disk', 'inode', 'iowait'] as const
 type Metric = typeof dimensions[number];
 type Sample = Record<Metric, number | null> & { observed_at: string };
 type List<T> = { items: T[]; total: number; status: string };
-type Component = { id: string; installed: string | null; running: string | null; state: string; active: boolean };
+type Component = { id: string; installed: string | null; running: string | null; state: string; active: boolean; sources?: string[] };
 type Package = { name: string; manager: string; arch: string; source: string; source_version: string; version: string };
 type Inventory = List<Package> & {
-  observed_at: string | null; platform: Record<string, unknown>; components: Component[];
+  observed_at: string | null; reboot_observed_at?: string | null; package_status?: string; platform: Record<string, unknown>; components: Component[];
   changes: { name: string; kind: string; arch: string; before: string[]; after: string[] }[];
   change_count?: number; changed_at?: string;
 };
@@ -23,7 +23,7 @@ type Notice = {
   package: string; arch: string; state: string; version: string; severity: string; advisory_id: string;
   cves: string[]; fix: string | null; source: string; compared_version: string;
 };
-type Notices = List<Notice> & { uncovered: number; support: string; support_end?: string; version?: number };
+type Notices = List<Notice> & { inventory_status?: string; uncovered: number; support: string; support_end?: string; version?: number };
 type Check = {
   check_id: string; run_id: string | null; status: string; observed_at: string | null;
   details: Record<string, unknown> & {
@@ -152,12 +152,12 @@ function Software({ base, request, revision }: Panel) {
     {!data ? <Wait read={read} /> : <>
       <div className="fleet-toolbar"><Status value={data.status} /><small>{t('since')} · {formatChinaTime(data.observed_at)}</small></div>
       {data.status === 'unassigned' ? <p>{t('disabledHost')}</p> : <>
-        <Evidence data={data.platform} />
+        <Evidence data={data.reboot_observed_at ? { ...data.platform, reboot_observed_at: data.reboot_observed_at } : data.platform} />
         {!search && data.components.length > 0 && <section><h4>{t('components')}</h4>
           <small>{t('componentHint')}</small>
           {data.components.map(item => <div className="fleet-component" key={item.id}>
             <b>{item.id}</b><span><small>{t('installed')}</small><span>{item.installed || '—'}</span></span>
-            <span><small>{t('running')}</small><span>{item.running || (item.active ? t('status_unverified') : '—')}</span></span>
+            <span><small>{t(item.sources?.includes('declaration') ? 'declaredVersion' : 'running')}</small><span>{item.running || (item.active ? t('status_unverified') : '—')}</span></span>
             <Status value={item.state} />
           </div>)}
         </section>}
@@ -168,7 +168,8 @@ function Software({ base, request, revision }: Panel) {
             <span>{row.name} · {row.arch}<small>{row.before.join(', ') || '—'} → {row.after.join(', ') || '—'}</small></span>
             <Status value={row.kind} /></div>)}
         </details>}
-        <section><h4>{t('packageList')} · {t('countPackages', { n: data.total, count: data.total })}</h4>
+        <section><h4>{t('packageList')} · {t('countPackages', { n: data.total, count: data.total })}{' '}
+          {data.package_status && <Status value={data.package_status} />}</h4>
           {!data.items.length && <Empty description={t('none')} />}
           {data.items.map(p => <div className="fleet-row" key={[p.name, p.version, p.arch].join(':')}>
             <span><b>{p.name}</b><small>{p.manager} · {p.arch}</small></span>
@@ -192,6 +193,8 @@ function Advisories({ base, request, revision }: Panel) {
       {data.version && <small>v{data.version}</small>}</div>
     <div>{t('support')} <Status value={data.support} /> {data.support_end}</div>
     <small>{t('advisoryNotice')}</small>
+    {data.status === 'current' && data.inventory_status === 'incomplete' &&
+      <Alert type="info" showIcon message={t('partialSoftware')} />}
     {data.uncovered > 0 && <Alert type="warning" showIcon message={t('uncovered', { n: data.uncovered, count: data.uncovered })} />}
     {!data.items.length && <Empty description={t('noAdvisories')} />}
     {data.items.map(row => <article key={[row.package, row.arch, row.version, row.advisory_id].join(':')} className="fleet-block">

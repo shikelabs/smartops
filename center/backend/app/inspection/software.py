@@ -181,12 +181,16 @@ def summarize(platform_data: dict, items: list[dict], evidence: dict) -> list[di
         state = "unverified"
         if installed and not active:
             state = "installed"
-        elif installed and running and name != "kernel" and "-" not in active:
+        elif installed and running and name != "kernel":
+            # A process label corroborates activity, never a version. Keep the source
+            # of an explicit administrator declaration visible in the evidence.
             state = "current" if set(running) <= set(installed) else "mismatch"
         result.append({"id": name, "installed": ", ".join(installed) or None, "active": bool(active),
                        "running": ", ".join(running) or None, "state": state,
-                       "sources": [source for source, present in (("package", versions), ("metadata", manual))
-                                   if present]})
+                       "sources": [source for source, present in (
+                           ("package", versions), ("metadata", manual), ("process", "-" in active),
+                           ("kernel" if name == "kernel" else "declaration", running),
+                       ) if present]})
     return result
 
 

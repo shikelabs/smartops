@@ -37,10 +37,17 @@ def evaluate(db, snapshot, inventory):
     catalog = catalog_for(snapshot, inventory.platform)
     if not catalog:
         return []
-    indexed = {(r.package): r.notices for r in db.scalars(select(SecurityAdvisory).where(
+    # Limit each query to installed sources. Leave room for the three release
+    # parameters even on SQLite builds with a small variable limit.
+    sources = sorted({p["source"] if p["manager"] == "deb" else p["name"] for p in inventory.packages})
+    indexed = {}
+    query = select(SecurityAdvisory).where(
         SecurityAdvisory.version == snapshot.version, SecurityAdvisory.distro == catalog["distro"],
         SecurityAdvisory.release == catalog["release"],
-    ))}
+    )
+    for offset in range(0, len(sources), 900):
+        batch = query.where(SecurityAdvisory.package.in_(sources[offset:offset + 900]))
+        indexed.update((r.package, r.notices) for r in db.scalars(batch))
     rows = []
     for p in inventory.packages:
         name = p["source"] if p["manager"] == "deb" else p["name"]
@@ -68,8 +75,8 @@ def response(db, asset, inventory_view, offset, limit):
               "version": snap.version if snap else None}
     if status != "current":
         return result
-    if inventory_view["status"] != "current":
-        return result | {"status": inventory_view["status"]}
+    if inventory_view["package_status"] != "current":
+        return result | {"status": inventory_view["package_status"]}
     inventory = db.get(SoftwareInventory, target_id(asset))
     catalog = catalog_for(snap, inventory.platform)
     if catalog is None:

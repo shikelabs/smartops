@@ -222,3 +222,66 @@ def test_version_evidence_is_bound_to_exact_distribution(fleet, issuer, tmp_path
         assert report["status"] == expected and not report["items"]
     else:
         assert report["items"][0]["state"] == expected
+
+
+def test_package_evidence_survives_unavailable_component_tool_but_not_a_failed_index(fleet, issuer, tmp_path):
+    from center.backend.app.collector.runner import CommandOutput
+    from tests.test_inspection_inventory import SOFTWARE
+
+    admin, operator, sessions = fleet
+    assert admin.post(URL + "/import", json=signed(issuer, manifest())).is_success
+    job = enroll(admin, tiers=["software"])["jobs"]["software"]
+    missing = CommandOutput("", "", 44)
+    collect(sessions, tmp_path, job, INVENTORY | {"components": missing})
+    assert operator.get(SOFTWARE).json()["status"] == "incomplete"
+    data = operator.get(STATUS).json()
+    assert data["inventory_status"] == "incomplete"
+    assert data["status"] == "current" and data["total"] == 3
+    assert any(item["state"] == "fix_available" for item in data["items"])
+    collect(sessions, tmp_path, job, INVENTORY | {"packages": missing})
+    data = operator.get(STATUS).json()
+    assert data["status"] == "incomplete" and not data["items"]
+
+
+def test_advisory_lookup_only_loads_installed_sources_across_chunks(fleet, issuer, tmp_path):
+    from sqlalchemy import event
+
+    admin, operator, sessions = fleet
+    payload = manifest()
+    payload["catalogs"][0]["notices"].append({
+        "advisory_id": "WF-UNRELATED", "cves": [], "severity": "low",
+        "package": "absent-source", "status": "review",
+    })
+    assert admin.post(URL + "/import", json=signed(issuer, payload)).is_success
+    job = enroll(admin, tiers=["software"])["jobs"]["software"]
+    packages = INVENTORY["packages"] + "".join(
+        f"deb\textra-{i}\t1.2\tamd64\textra-{i}\t1.2\n" for i in range(1200)
+    )
+    loaded = set()
+
+    def track(row, context):
+        loaded.add(row.package)
+
+    event.listen(SecurityAdvisory, "load", track)
+    try:
+        collect(sessions, tmp_path, job, INVENTORY | {"packages": packages})
+        data = operator.get(STATUS).json()
+    finally:
+        event.remove(SecurityAdvisory, "load", track)
+    assert data["total"] == 3 and data["uncovered"] == 1200
+    assert loaded == {"openssl", "openssh", "nginx"}
+
+
+@pytest.mark.parametrize("bad", ["date", "overlapping_arch", "duplicate_cve"])
+def test_vendor_update_rejects_ambiguous_or_noncanonical_notices(fleet, issuer, bad):
+    admin, _, _ = fleet
+    payload = manifest()
+    catalog = payload["catalogs"][0]
+    if bad == "date":
+        catalog["support_end"] = "20260101"
+    elif bad == "overlapping_arch":
+        catalog["notices"].append(catalog["notices"][0] | {"arch": "amd64", "fix": "1.0"})
+    else:
+        catalog["notices"][0]["cves"] *= 2
+    assert admin.post(URL + "/import", json=signed(issuer, payload)).status_code == 422
+    assert admin.get(URL).json()["status"] == "missing"

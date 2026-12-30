@@ -1,7 +1,7 @@
 """Run only enrolled read commands and project normalized evidence in the worker transaction."""
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import select
@@ -93,6 +93,10 @@ def persist(db, job, run, result):
         inventory = software.reconcile(db, asset, target, job, run, observed, data)
         if inventory is not None:
             detected.extend(advisories.signals_for(db, inventory, observed))
+            if "components" in data:
+                data["components"]["unverified_active"] = sum(
+                    c["id"] != "kernel" and c["active"] and not c["running"] for c in inventory.components
+                )
         if "packages" in data:
             data["packages"] = {"count": len(data["packages"]["items"])}
             if inventory is None:
@@ -113,36 +117,54 @@ def current_jobs(db, asset: Asset) -> dict[str, str]:
     return {a.tier: a.job_id for a in coverage.assignments(db, [asset]).values()}
 
 
+def _reboot_marker(asset_id, assignments, rows, platform, now):
+    """Show the daily marker with its own observation time, only for the same boot."""
+    daily = assignments.get("daily")
+    check = rows.get((asset_id, "daily", "reboot"))
+    system = rows.get((asset_id, "daily", "platform"))
+    if (coverage.status(daily, check, now) == "ok" and coverage.status(daily, system, now) == "ok"
+            and all(system.details.get(k) == platform[k] for k in ("boot_epoch", "kernel", "arch", "distro", "release"))):
+        return check.details["reboot"], check.observed_at.isoformat() + "Z"
+    return "unknown", None
+
+
 def inventory_response(db, asset, q: str, offset: int, limit: int) -> dict[str, Any]:
     target = target_id(asset)
-    jobs = {tier: job for tier, job in current_jobs(db, asset).items() if tier in {"software", "daily"}}
+    assignments = {a.tier: a for a in coverage.assignments(db, [asset]).values()
+                   if a.tier in {"software", "daily"}}
+    state = "pending" if assignments else "unassigned"
     empty = {"items": [], "total": 0, "platform": {}, "components": [], "changes": [],
-             "status": "pending" if jobs else "unassigned", "observed_at": None}
-    if not jobs:
-        return empty
-    latest = db.scalar(select(InspectionCheckResult).where(
-        InspectionCheckResult.target_id == target, InspectionCheckResult.check_id == "packages",
-        InspectionCheckResult.job_id.in_(list(jobs.values()))
-    ).order_by(InspectionCheckResult.observed_at.desc()).limit(1))
+             "status": state, "package_status": state, "observed_at": None, "reboot_observed_at": None}
+    receipts = coverage.latest(db, assignments.values())
+    latest = max((r for r in receipts.values() if r.check_id == "packages"),
+                 key=lambda r: r.observed_at, default=None)
     if not latest:
         return empty
     inv = db.get(SoftwareInventory, target)
-    if not inv or inv.job_id not in jobs.values():
-        return empty | {"status": "incomplete"}
-    checks = list(db.scalars(select(InspectionCheckResult.status).where(
-        InspectionCheckResult.run_id == latest.run_id, InspectionCheckResult.asset_id == asset.asset_id)))
-    interval = TIERS[next(k for k, v in jobs.items() if v == inv.job_id)].interval_minutes
-    status = "current"
-    if inv.run_id != latest.run_id or any(s != "ok" for s in checks):
-        status = "incomplete"
-    elif datetime.utcnow() - inv.observed_at > timedelta(minutes=2 * interval):
-        status = "stale"
+    if not inv or inv.job_id not in {a.job_id for a in assignments.values()}:
+        return empty | {"status": "incomplete", "package_status": "incomplete"}
+
+    now = datetime.utcnow()
+    tier = next(name for name, a in assignments.items() if a.job_id == latest.job_id)
+    states = {check: coverage.status(assignments[tier], receipts.get((asset.asset_id, tier, check)), now)
+              for check in TIERS[tier].checks}
+    package_state = "incomplete"
+    if latest.run_id == inv.run_id:
+        if states["packages"] == states["platform"] == "ok":
+            package_state = "current"
+        elif states["packages"] == "stale":
+            package_state = "stale"
+    state = package_state
+    if state == "current" and any(s != "ok" for s in states.values()):
+        state = "incomplete"
+    reboot, reboot_time = _reboot_marker(asset.asset_id, assignments, receipts, inv.platform, now)
     query = q.strip().lower()
     rows = [r for r in inv.packages if query in r["name"].lower()]
     delta = db.scalar(select(SoftwareInventoryChange).where(
         SoftwareInventoryChange.target_id == target
     ).order_by(SoftwareInventoryChange.observed_at.desc()).limit(1))
-    return dict(status=status, total=len(rows), items=rows[offset:offset + limit], platform=inv.platform,
+    return dict(status=state, package_status=package_state, total=len(rows), items=rows[offset:offset + limit],
+                platform=inv.platform | {"reboot": reboot}, reboot_observed_at=reboot_time,
                 components=inv.components, run_id=inv.run_id, observed_at=inv.observed_at.isoformat() + "Z",
                 changes=delta.changes[:100] if delta else [], change_count=len(delta.changes) if delta else 0,
                 changed_at=delta.observed_at.isoformat() + "Z" if delta else None)

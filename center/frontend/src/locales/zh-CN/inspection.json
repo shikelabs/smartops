@@ -320,7 +320,7 @@
   "authHint": "仅统计本地账号和 sudo、wheel 组。授权文件只检查采集账号。",
   "logsHint": "仅保留类别、计数和时间。缺少时间或日志轮转会影响关联判断。",
   "findPackage": "搜索已安装的软件包",
-  "componentHint": "进程存在不代表已确认运行版本。缺少可靠元数据时显示未核实。",
+  "componentHint": "进程名只能说明正在运行。申报版本来自主机管理员提供的清单，请按相同的版本格式核对。",
   "components": "关键软件",
   "packageList": "包管理器清单",
   "packageChanges": "最近一次清单变化",
@@ -369,5 +369,9 @@
   "openWorkspace": "主机巡检",
   "templateRules": "采集模板规则 · {{n}} 条",
   "catalogScope": "选择巡检频率查看检查项。重复规则只计一次。已启用的主机仍需在巡检页核对采集结果。",
-  "catalogCount": "已启用 {{enabled}} / {{total}} 台主机"
+  "catalogCount": "已启用 {{enabled}} / {{total}} 台主机",
+  "reboot_observed_at": "重启状态检查时间",
+  "unverified_active": "运行版本未核实的组件数",
+  "declaredVersion": "申报的运行版本",
+  "partialSoftware": "软件包数据有效，其他软件检查有缺项。"
 }

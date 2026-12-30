@@ -164,3 +164,50 @@ def test_cleared_assignment_rejects_before_any_host_message(fleet, tmp_path):
         db.commit()
     with pytest.raises(CollectionExecutionError):
         collect(sessions, tmp_path, job, {})
+
+
+def test_observed_process_and_declared_version_are_distinct_from_installed_metadata(fleet, tmp_path):
+    admin, operator, sessions = fleet
+    job = enroll(admin, tiers=["software"])["jobs"]["software"]
+    collect(sessions, tmp_path, job, INVENTORY | {
+        "components": (
+            "active\tnginx\t-\t-\nactive\tnginx\tnginx\t1.20.0\n"
+            "active\tjava\t-\t-\npresent\tjava\t-\t17.0.12\ncomplete\n"
+        ),
+    })
+    by_id = {c["id"]: c for c in operator.get(SOFTWARE).json()["components"]}
+    assert by_id["nginx"]["state"] == "mismatch"
+    assert "declaration" in by_id["nginx"]["sources"]
+    assert by_id["java"]["state"] == "unverified" and by_id["java"]["running"] is None
+    assert by_id["java"]["installed"] == "17.0.12"
+    findings = operator.get("/api/security/findings").json()["items"]
+    assert [f["rule_id"] for f in findings] == ["component_mismatch"]
+
+
+def test_software_refresh_preserves_a_fresh_daily_reboot_observation_only_within_scope(fleet, tmp_path):
+    admin, operator, sessions = fleet
+    profile = enroll(admin, tiers=["daily", "software"])
+    collect(sessions, tmp_path, profile["jobs"]["daily"], INVENTORY)
+    collect(sessions, tmp_path, profile["jobs"]["software"], INVENTORY)
+    data = operator.get(SOFTWARE).json()
+    assert data["platform"]["reboot"] == "required" and data["reboot_observed_at"]
+    collect(sessions, tmp_path, profile["jobs"]["software"], INVENTORY | {
+        "platform": INVENTORY["platform"].replace("1670000000", "1670009999")})
+    data = operator.get(SOFTWARE).json()
+    assert data["platform"]["reboot"] == "unknown" and data["reboot_observed_at"] is None
+    collect(sessions, tmp_path, profile["jobs"]["daily"], INVENTORY | {"reboot": CommandOutput("", "", 43)})
+    data = operator.get(SOFTWARE).json()
+    assert data["platform"]["reboot"] == "unknown" and data["status"] == "incomplete"
+
+
+def test_process_name_alone_is_a_coverage_gap_while_package_inventory_is_fresh(fleet, tmp_path):
+    from tests.test_inspection_security import get_check
+
+    admin, operator, sessions = fleet
+    job = enroll(admin, tiers=["software"])["jobs"]["software"]
+    collect(sessions, tmp_path, job, INVENTORY)
+    status = get_check(operator, "components")
+    assert status["status"] == "incomplete"
+    assert status["details"]["unverified_active"] == 1
+    assert operator.get(SOFTWARE).json()["package_status"] == "current"
+    assert "nginx" not in json.dumps(status["details"])

@@ -27,7 +27,7 @@ const fields = [
   'keys', 'root', 'password', 'empty', 'publickey', 'complex', 'firewall', 'loopback', 'specific', 'wildcard',
   'cpu', 'memory', 'disk', 'iowait', 'swap', 'inode', 'load', 'boot_epoch', 'restarts', 'source', 'unknown_time',
   'out_of_order', 'newest', 'advisory_id', 'cves', 'package', 'version', 'compared_version', 'fix', 'arch', 'distro',
-  'release', 'kernel', 'support_end', 'installed', 'running', 'state', 'reboot',
+  'release', 'kernel', 'support_end', 'installed', 'running', 'state', 'reboot', 'reboot_observed_at', 'unverified_active',
 ];
 
 export function Evidence({ data }: { data: Record<string, unknown> }) {
@@ -43,7 +43,7 @@ export function Evidence({ data }: { data: Record<string, unknown> }) {
     }
     if (typeof v === 'object') return Object.entries(v).map(([key, item]) =>
       t(key, { defaultValue: key }) + ' ' + String(item)).join(' · ');
-    if (['last', 'first', 'newest'].includes(k)) return formatChinaTime(String(v));
+    if (['last', 'first', 'newest', 'reboot_observed_at'].includes(k)) return formatChinaTime(String(v));
     if (k === 'boot_epoch') return formatChinaTime(new Date(Number(v) * 1000).toISOString());
     if (['continuity', 'state', 'reboot'].includes(k)) return <Status value={String(v)} />;
     if (['cpu', 'memory', 'disk', 'iowait', 'swap', 'inode', 'threshold', 'cpu_max', 'memory_max'].includes(k))
@@ -51,7 +51,8 @@ export function Evidence({ data }: { data: Record<string, unknown> }) {
     return String(v);
   };
   return <Facts items={fields.filter(k => Object.prototype.hasOwnProperty.call(data, k))
-    .map(k => [t(k), value(k, data[k])])} />;
+    .map(k => [t(k === 'running' && Array.isArray(data.sources) && data.sources.includes('declaration')
+      ? 'declaredVersion' : k), value(k, data[k])])} />;
 }
 
 function Review({ request, admin, row, refresh }: Access & { row: Detail; refresh: () => void }) {

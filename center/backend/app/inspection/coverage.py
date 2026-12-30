@@ -44,7 +44,7 @@ def latest(db, active):
     return results
 
 
-def status(assignment, row, now):
+def status(assignment, row, now, *, individual_component=False):
     if not assignment:
         return "unassigned"
     if not row:
@@ -57,14 +57,15 @@ def status(assignment, row, now):
     details = row.details
     if (row.version != VERSION or details.get("gaps") or details.get("counter_status") == "insufficient"
             or details.get("continuity") not in {None, "continuous"} or details.get("out_of_order")
-            or details.get("unknown_time") or details.get("reboot") == "unknown"):
+            or details.get("unknown_time") or (details.get("unverified_active") and not individual_component)
+            or details.get("reboot") == "unknown"):
         return "incomplete"
     return "ok"
 
 
 def _public(details):
     if "observations" in details:
-        return {"count": len(details["observations"])}
+        return {"count": len(details["observations"]), "unverified_active": details.get("unverified_active", 0)}
     # Host and account fingerprints remain local to comparison. Only the changed fields are shown.
     return {key: _public(value) if isinstance(value, dict) else value for key, value in details.items()
             if not key.endswith("digest") and key != "counters"}

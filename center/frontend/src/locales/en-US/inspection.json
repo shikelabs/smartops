@@ -320,7 +320,7 @@
   "authHint": "Covers local users, sudo and wheel groups, and the collector account’s key file.",
   "logsHint": "Only categories, counts and times are shown. Missing times or rotation can limit correlation.",
   "findPackage": "Search installed packages",
-  "componentHint": "A running process alone cannot establish its version. Missing metadata is shown as unverified.",
+  "componentHint": "A process name only establishes activity. Check administrator-declared versions against the same version format.",
   "components": "Key software",
   "packageList": "Package inventory",
   "packageChanges": "Last inventory change",
@@ -369,5 +369,9 @@
   "openWorkspace": "Host inspections",
   "templateRules": "Collection template rules · {{n}}",
   "catalogScope": "Select a schedule to see its checks. Shared rules count once. Review the host evidence to confirm successful collection.",
-  "catalogCount": "Enabled on {{enabled}} of {{total}} hosts"
+  "catalogCount": "Enabled on {{enabled}} of {{total}} hosts",
+  "reboot_observed_at": "Reboot check time",
+  "unverified_active": "Active components with unknown versions",
+  "declaredVersion": "Declared running version",
+  "partialSoftware": "Package data is current. Other software checks have gaps."
 }
