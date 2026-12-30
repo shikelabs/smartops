@@ -211,3 +211,77 @@ def test_process_name_alone_is_a_coverage_gap_while_package_inventory_is_fresh(f
     assert status["details"]["unverified_active"] == 1
     assert operator.get(SOFTWARE).json()["package_status"] == "current"
     assert "nginx" not in json.dumps(status["details"])
+
+
+@pytest.mark.parametrize(("flood", "limit"), [("platform", 1_000_000), ("packages", 12_000_000),
+                                              ("diagnostic", 16_384), (None, 0)])
+def test_ssh_transport_bounds_streams_before_buffering_and_never_replays(
+        fleet, tmp_path, monkeypatch, flood, limit):
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+    import sys
+
+    from center.backend.app.models import Credential
+    from center.backend.app.services.credentials import encrypt_credential_secret
+    from center.backend.app.worker.collection import get_collection_executor
+
+    admin, operator, sessions = fleet
+    job = enroll(admin, tiers=["software"])["jobs"]["software"]
+    calls, closed, sizes = [], [], []
+
+    class Stream:
+        def __init__(self, value, unlimited=False):
+            self.value, self.unlimited = value, unlimited
+
+        async def read(self, n):
+            if not 0 < n <= 65_536:
+                raise ValueError("invalid read size")
+            if self.unlimited:
+                sizes.append(n)
+                if sum(sizes) > limit + 1:
+                    raise RuntimeError("unbounded read")
+                return b"x" * n
+            result, self.value = self.value[:n], self.value[n:]
+            return result
+
+    class Transport:
+        async def run(self, command, **kwargs):
+            calls.append("unbounded")
+            raise RuntimeError("unexpected buffering")
+
+        async def create_process(self, command, *, encoding):
+            assert encoding is None
+            name = command.splitlines()[0].split()[-1]
+            calls.append(name)
+
+            async def wait_closed():
+                return None
+
+            return SimpleNamespace(
+                stdout=Stream(INVENTORY[name].encode(), flood == name),
+                stderr=Stream(b"", flood == "diagnostic"),
+                exit_status=0, wait_closed=wait_closed, close=lambda: closed.append(name),
+            )
+
+    @asynccontextmanager
+    async def connect(**kwargs):
+        yield Transport()
+
+    monkeypatch.setitem(sys.modules, "asyncssh", SimpleNamespace(connect=connect))
+    with sessions() as db:
+        db.add(Credential(credential_id="read", name="read", username="reader", auth_type="password",
+                          encrypted_secret=encrypt_credential_secret("password", {"password": "temporary-only"})))
+        db.flush()
+        db.get(Asset, "host").credential_id = "read"
+        db.commit()
+        run = CollectionRunRepository(db).create_queued(job, "manual")
+        result = run_collection_job_worker(db, run.run_id, FileRawLogStore(tmp_path), get_collection_executor(db))
+    assert calls == closed
+    if flood is None:
+        assert calls == ["platform", "packages", "components"] and result["status"] == "success"
+        assert operator.get(SOFTWARE).json()["total"] == 3
+    else:
+        assert calls == (["platform", "packages"] if flood == "packages" else ["platform"])
+        assert sum(sizes) == limit + 1
+        assert result["status"] in {"partial_failure", "failed"}
+        assert not operator.get(SOFTWARE).json()["items"]

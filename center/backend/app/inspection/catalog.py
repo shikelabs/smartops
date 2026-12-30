@@ -33,6 +33,11 @@ TIERS = {
 FLEET = {f"linux_fleet_{name}": name for name in TIERS}
 
 
+def output_limit(check: str) -> int:
+    """Maximum accepted stdout bytes per read, before decoding or parsing."""
+    return 12_000_000 if check == "packages" else 1_000_000
+
+
 # Only local, compiled predicates. Signed policy may adjust a subset of their severities.
 RULES = {
     "resources": ("cpu_high", "memory_high", "iowait_high", "swap_high", "disk_high", "inode_high", "host_restart"),

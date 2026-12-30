@@ -16,7 +16,7 @@ import asyncssh
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from center.backend.app.ssh.executor import AsyncSSHRemoteRunner, SSHConnectionConfig
+from center.backend.app.ssh.executor import AsyncSSHRemoteRunner, SSHConnectionConfig, ssh_read_session
 from scripts.check_release_readiness import _pinned
 
 
@@ -73,7 +73,23 @@ async def exercise() -> None:
                     interrupted = await execute(label)
                     assert interrupted.outcome_unknown and not interrupted.stdout
                 assert calls == ["fixture-success", "fixture-failure", "fixture-disconnect", "fixture-timeout"]
-    print("Verified host pins, explicit exit statuses, missing receipts and no replay on loopback.")
+                def bounded_reads():
+                    with ssh_read_session() as session:
+                        assert session.connect(config, 2)
+                        ok = session.read("fixture-success", 2, stdout_limit=10)
+                        assert ok.exit_code == 0 and ok.stdout == "confirmed\n"
+                        short = session.read("fixture-success", 2, stdout_limit=9)
+                        assert short.outcome_unknown and not short.stdout
+                        assert session.read("fixture-success", 2, stdout_limit=10).outcome_unknown
+                        assert session.attempts == 1
+                    with ssh_read_session() as session:
+                        assert session.connect(config, 2)
+                        response = session.read("fixture-timeout", 1, stdout_limit=20)
+                        assert response.outcome_unknown and not response.stdout
+
+                await asyncio.wait_for(asyncio.to_thread(bounded_reads), timeout=10)
+                assert calls[4:] == ["fixture-success", "fixture-success", "fixture-timeout"]
+    print("Verified host pins, byte limits, explicit exit statuses, missing receipts and no replay on loopback.")
 
 
 if __name__ == "__main__":

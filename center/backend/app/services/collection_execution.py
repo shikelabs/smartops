@@ -20,7 +20,7 @@ from center.backend.app.ssh.executor import (
 )
 from center.backend.app.collector.templates import default_collection_templates
 from center.backend.app.inspection import engine as inspection
-from center.backend.app.inspection.catalog import FLEET
+from center.backend.app.inspection.catalog import FLEET, output_limit
 from center.backend.app.license.guard_client import GuardClient
 from center.backend.app.services.baseline_scope import EXPLICIT_TEMPLATES, authorized_target, target_id
 from center.backend.app.models import AgentTask, Asset, CollectionJob, CollectionRun, InspectionAssignment
@@ -239,7 +239,11 @@ def _bound_reader(
                     return CommandOutput("", "SSH connection failed", 1)
             if opening:
                 check()  # The handshake may outlive the assignment or lease.
-            output = transport.read(command, timeout)
+            if template_id in FLEET:
+                check_id = command.partition("\n")[0].removeprefix("# wardfinch ")
+                output = transport.read(command, timeout, stdout_limit=output_limit(check_id))
+            else:
+                output = transport.read(command, timeout)
         check()
         return output
 

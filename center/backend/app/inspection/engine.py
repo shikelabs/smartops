@@ -7,7 +7,7 @@ from typing import Any
 from sqlalchemy import select
 
 from center.backend.app.inspection import advisories, baselines, coverage, health, logs, security, signals, software
-from center.backend.app.inspection.catalog import FLEET, TIERS, VERSION
+from center.backend.app.inspection.catalog import FLEET, TIERS, VERSION, output_limit
 from center.backend.app.models import (
     Asset, InspectionAssignment, InspectionCheckResult, InspectionProfile, SoftwareInventory, SoftwareInventoryChange,
 )
@@ -49,7 +49,7 @@ def observe(template, reader, asset_id, run_id):
             status = "interrupted"
         elif reply.exit_code or reply.stderr.strip():
             status = {43: "denied", 44: "unsupported", 127: "unsupported"}.get(reply.exit_code, "failed")
-        elif not reply.stdout.strip() or len(reply.stdout) > (12_000_000 if name == "packages" else 1_000_000):
+        elif not reply.stdout.strip() or len(reply.stdout.encode("utf-8")) > output_limit(name):
             status = "incomplete"
         else:
             try:

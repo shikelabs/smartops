@@ -123,6 +123,16 @@ def _report_read_failure(phase: str, exc: Exception) -> None:
     logging.getLogger(__name__).warning("SSH observation %s failed (%s)", phase, name)
 
 
+async def _read_bytes(stream, limit: int) -> bytes:
+    data = bytearray()
+    while len(data) <= limit:
+        chunk = await stream.read(min(65_536, limit + 1 - len(data)))
+        if not chunk:
+            return bytes(data)
+        data.extend(chunk)
+    raise ValueError("observation stream exceeded its byte budget")
+
+
 class SSHReadSession:
     """A single asset's read-only transport. Never shared with the action runner."""
 
@@ -149,9 +159,28 @@ class SSHReadSession:
                 return False
         return True
 
-    def read(self, command: str, timeout: int) -> CommandOutput:
+    async def _bounded(self, command: str, timeout: int, stdout_limit: int) -> CommandOutput:
+        # Drain both streams concurrently. Reject the entire receipt on overflow,
+        # timeout or a missing exit status, even if its prefix looks complete.
+        async with asyncio.timeout(timeout):
+            process = await self.connection.create_process(command, encoding=None)
+            try:
+                async with asyncio.TaskGroup() as group:
+                    stdout = group.create_task(_read_bytes(process.stdout, stdout_limit))
+                    stderr = group.create_task(_read_bytes(process.stderr, 16_384))
+                await process.wait_closed()
+                if type(process.exit_status) is not int or process.exit_status < 0:
+                    raise ValueError("missing observation exit status")
+                diagnostic = "SSH diagnostic" if stderr.result().strip() else ""
+                return CommandOutput(stdout.result().decode("utf-8"), diagnostic, process.exit_status)
+            finally:
+                process.close()
+
+    def read(self, command: str, timeout: int, *, stdout_limit: int | None = None) -> CommandOutput:
         if not self.failed and self.connection is not None:
             try:
+                if stdout_limit is not None:
+                    return self.loop.run(self._bounded(command, timeout, stdout_limit))
                 result = self.loop.run(self.connection.run(command, check=False, timeout=timeout))
                 if type(result.exit_status) is int and result.exit_status >= 0:
                     return CommandOutput(result.stdout or "", result.stderr or "", result.exit_status)
