@@ -896,6 +896,7 @@ async function testSignedOutReminder(browser, destination, label) {
   });
   try {
     await require('./preview.cjs')(browser);
+    await require('./inspection.cjs')(browser);
     await testSignedOutReminder(browser, 'incidents', 'Incidents');
     await testSignedOutReminder(browser, 'approvals', 'Approvals');
     console.log('Both reminders require sign-in and open without a decision');

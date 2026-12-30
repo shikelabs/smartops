@@ -205,3 +205,12 @@ def test_replayed_or_old_clean_log_does_not_confirm_recovery(fleet, tmp_path):
     recent = old.replace("WF_END", new_event + "\nWF_END")
     collect(sessions, tmp_path, job, FAST | {"system_events": recent})
     assert detail(admin, item)["can_resolve"]
+
+
+def test_brief_counts_evidence_separately_from_open_risks(fleet, tmp_path):
+    admin, operator, sessions = fleet
+    _, row = disk(admin, sessions, tmp_path)
+    item = operator.get("/api/dashboard/brief").json()["inspections"]
+    assert item == {"applicable": 2, "assigned": 1, "complete": 0, "active_high": 1,
+                    "updates": "missing", "affected": 1}
+    assert row["finding_id"] not in json.dumps(item)

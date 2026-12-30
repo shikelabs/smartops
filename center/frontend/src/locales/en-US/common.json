@@ -1,4 +1,7 @@
 {
+  "nav_fleet": "Host inspections",
+  "fleetBrief": "Host inspections · {{assigned}} of {{applicable}} enrolled, {{complete}} with complete evidence, {{active_high}} unresolved high or critical risks",
+  "deliveryInspection": "Inspection digest",
   "signInCodeRequired": "Enter a fresh code from your authenticator to continue.",
   "signInCodeDenied": "The code is invalid or has already been used. Wait for a new code and try again.",
   "authenticatorCode": "Authenticator code",

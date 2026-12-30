@@ -7,7 +7,7 @@ import { LanguageSwitch, useLanguage } from '../i18n';
 import { formatChinaTime } from '../time';
 import './operations-brief.css';
 
-type Destination = 'security' | 'baselines' | 'listeners' | 'overview' | 'assets' | 'collection' | 'incidents' | 'approvals' | 'notifications' | 'license' | 'im';
+type Destination = 'fleet' | 'security' | 'baselines' | 'listeners' | 'overview' | 'assets' | 'collection' | 'incidents' | 'approvals' | 'notifications' | 'license' | 'im';
 export type BriefIncident = { id: string; revision: number };
 type Props = {
   username: string;
@@ -19,6 +19,7 @@ type Props = {
 
 type Inspection = { status: string; at: string; successful: number; total: number };
 type Brief = {
+  inspections?: { applicable: number; assigned: number; complete: number; active_high: number; affected: number; updates: string };
   as_of: string;
   license_status: string;
   coverage: {
@@ -246,6 +247,10 @@ function Report({ data, admin, onOpen }: Pick<Props, 'admin' | 'onOpen'> & { dat
           </details>
         </div>
       </section>}
+      {data.inspections && data.inspections.applicable > 0 && <div className="brief-line">
+        <Activity /><span className={data.inspections.active_high || data.inspections.assigned < data.inspections.applicable ? 'attention' : ''}>{t('fleetBrief', data.inspections)}</span>
+        <button onClick={() => onOpen('fleet')}>{t('nav_fleet')} <ArrowRight /></button>
+      </div>}
       {files && Boolean(fileReview) && <div className="brief-line">
         <ShieldCheck /><span className={files.changed ? 'attention' : ''}>{t('fileReviewSummary', files)}</span>
         <button onClick={() => onOpen('baselines')}>{t('fileReviewOpen')} <ArrowRight /></button>

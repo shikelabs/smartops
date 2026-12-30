@@ -68,6 +68,7 @@ import { ExecutionCenter } from './execution/ExecutionCenter';
 import { severityColor, statusColor } from './overview/tagColors';
 import { RuleInventory } from './security/RuleInventory';
 import { ListenerScope } from './security/ListenerScope';
+import { FleetWorkspace } from './inspections/FleetWorkspace';
 import { SecurityCenter } from './security/SecurityCenter';
 import { OperationsBrief, type BriefIncident } from './overview/OperationsBrief';
 import { CommandHero, MetricCard } from './overview/OverviewSummary';
@@ -75,7 +76,7 @@ import { formatChinaTime } from './time';
 import './styles.css';
 
 type CountMap = Record<string, number>;
-type CenterSection = 'brief' | 'security' | 'baselines' | 'listeners' | 'rules' | 'overview' | 'assets' | 'credentials' | 'collection' | 'execution' | 'incidents' | 'approvals' | 'audit' | 'reports' | 'im' | 'notifications' | 'license' | 'users' | 'settings';
+type CenterSection = 'brief' | 'fleet' | 'security' | 'baselines' | 'listeners' | 'rules' | 'overview' | 'assets' | 'credentials' | 'collection' | 'execution' | 'incidents' | 'approvals' | 'audit' | 'reports' | 'im' | 'notifications' | 'license' | 'users' | 'settings';
 type ModalKey = 'asset' | 'collection' | 'approval' | 'license' | null;
 type AuthUser = { username: string; role: 'system_admin' | 'operations_user'; role_label: string };
 
@@ -301,9 +302,9 @@ function App() {
     if (!currentUser) return;
     const followReminder = () => {
       const hash = window.location.hash;
-      if (hash !== '#approvals' && hash !== '#incidents') return;
+      if (hash !== '#approvals' && hash !== '#incidents' && hash !== '#security') return;
       window.history.replaceState(null, '', window.location.pathname + window.location.search);
-      setActiveSection(hash === '#approvals' ? 'approvals' : 'incidents');
+      setActiveSection(hash === '#security' ? 'fleet' : hash === '#approvals' ? 'approvals' : 'incidents');
       void refreshData().catch((err) => setError(errorMessage(err)));
     };
     followReminder();
@@ -482,6 +483,7 @@ function App() {
     ] },
     { key: 'security', items: [
       { key: 'security', icon: <Shield size={15} />, label: t('identityTab') },
+      { key: 'fleet', icon: <ListChecks size={15} />, label: t('nav_fleet') },
       { key: 'baselines', icon: <FileClock size={15} />, label: t('nav_baselines') },
       { key: 'listeners', icon: <Network size={15} />, label: t('nav_listeners') },
       { key: 'rules', icon: <ListChecks size={15} />, label: t('nav_rules') },
@@ -767,6 +769,9 @@ function renderCenterSection(ctx: RenderContext) {
       return <ListenerScope request={apiJson} assets={payload.assets} loading={loading}
         onInspect={() => ctx.setActiveSection('collection')}
         onCreate={(id) => ctx.openInspection('linux_tcp_listeners', id)} />;
+    case 'fleet':
+      return <FleetWorkspace request={apiJson} assets={payload.assets} admin={ctx.role === 'system_admin'}
+        loading={loading} onRefresh={ctx.refreshData} />;
     case 'rules':
       return <RuleInventory request={apiJson} loading={loading} onCreate={ctx.openInspection} onOpen={ctx.setActiveSection} />;
     case 'security':
@@ -932,6 +937,7 @@ function renderCredentialSection(ctx: RenderContext) {
 
 function renderCollection(ctx: RenderContext) {
   return <InspectionManagement
+    onProfiles={() => ctx.setActiveSection('fleet')}
     jobs={ctx.payload.collectionJobs}
     runs={ctx.payload.collectionRuns}
     templates={ctx.payload.collectionTemplates}

@@ -389,6 +389,7 @@ def _open_incidents(session: Session) -> tuple[int, int]:
 
 def build_operations_brief(session: Session, license_state: LicenseState) -> dict[str, Any]:
     """Never forward raw evidence, action output or approval parameters."""
+    from center.backend.app.inspection.governance import brief
     now = datetime.now(timezone.utc)
     open_count, urgent_count = _open_incidents(session)
     priority = session.execute(
@@ -422,6 +423,7 @@ def build_operations_brief(session: Session, license_state: LicenseState) -> dic
         "identity_security": _identity_security(session, now),
         "file_integrity": baseline_summary(session, now),
         "tcp_listeners": listener_summary(session, now),
+        "inspections": brief(session),
         "open_incidents": open_count,
         "urgent_incidents": urgent_count,
         "investigations": investigation_summary(session),

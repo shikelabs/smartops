@@ -3,6 +3,8 @@ import { initReactI18next, useTranslation } from 'react-i18next';
 import zhCN from 'antd/locale/zh_CN';
 import enUS from 'antd/locale/en_US';
 import { preferences, type Locale } from '../../../frontend_shared/preferences';
+import zhInspection from './locales/zh-CN/inspection.json';
+import enInspection from './locales/en-US/inspection.json';
 import zhConsole from './locales/zh-CN/console.json';
 import enConsole from './locales/en-US/console.json';
 import zh from './locales/zh-CN/common.json';
@@ -22,7 +24,7 @@ i18n.on('languageChanged', (language) => {
 void i18n.use(initReactI18next).init({
   lng: settings.initial,
   fallbackLng: 'zh-CN',
-  resources: { 'zh-CN': { translation: zh, console: zhConsole }, 'en-US': { translation: en, console: enConsole } },
+  resources: { 'zh-CN': { translation: zh, console: zhConsole, inspection: zhInspection }, 'en-US': { translation: en, console: enConsole, inspection: enInspection } },
   interpolation: { escapeValue: false },
   initAsync: false,
 });

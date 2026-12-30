@@ -6,7 +6,7 @@ import { formatChinaTime } from '../time';
 import type { IMChannelRow } from './MessageIntegration';
 
 const kinds = {
-  new: 'deliveryNew', severity_upgrade: 'deliverySeverity', approval: 'deliveryApproval', recovery: 'deliveryRecovery',
+  inspection: 'deliveryInspection', new: 'deliveryNew', severity_upgrade: 'deliverySeverity', approval: 'deliveryApproval', recovery: 'deliveryRecovery',
 };
 const statuses = {
   pending: ['deliveryPending', 'default'], queued: ['deliveryQueued', 'blue'], sending: ['deliverySending', 'blue'],

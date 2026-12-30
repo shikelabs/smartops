@@ -1,4 +1,4 @@
-import { translate } from '../i18n';
+import { translate, useLanguage } from '../i18n';
 import { useState } from 'react';
 import { Button, Card, Descriptions, Drawer, Space, Statistic, Switch, Table, Tag, Tooltip, Typography } from 'antd';
 import { Play, Plus } from 'lucide-react';
@@ -57,6 +57,7 @@ type Props = {
   loading: boolean;
   working: boolean;
   onCreate: () => void;
+  onProfiles: () => void;
   request: ApiRequest;
   runAction: (successMessage: string, action: () => Promise<unknown>, refresh?: boolean) => Promise<unknown>;
 };
@@ -106,7 +107,8 @@ function JsonDetail({ value }: { value: unknown }) {
   return <pre className="code-block">{JSON.stringify(value, null, 2)}</pre>;
 }
 
-export function InspectionManagement({ jobs, runs, templates, healthPercent, role, loading, working, onCreate, request, runAction }: Props) {
+export function InspectionManagement({ jobs, runs, templates, healthPercent, role, loading, working, onCreate, onProfiles, request, runAction }: Props) {
+  const { t } = useLanguage();
   const canManage = role === 'system_admin' || role === 'operations_user';
   const [detail, setDetail] = useState<{ title: string; content: React.ReactNode } | null>(null);
 
@@ -119,7 +121,8 @@ export function InspectionManagement({ jobs, runs, templates, healthPercent, rol
   }
 
   return <>
-    {canManage ? <div className="page-actions"><Button type="primary" icon={<Plus size={16} />} onClick={onCreate}>{translate('newInspection')}</Button></div> : null}
+    <div className="page-actions"><Button onClick={onProfiles}>{t('nav_fleet')}</Button>
+    {canManage ? <Button type="primary" icon={<Plus size={16} />} onClick={onCreate}>{translate('newInspection')}</Button> : null}</div>
     <div className="summary-grid">
       <Card size="small" loading={loading}><Statistic title={translate('inspectionsLabel')} value={jobs.length} /></Card>
       <Card size="small" loading={loading}><Statistic title={translate('inspectionRuns')} value={runs.length} /></Card>
@@ -138,12 +141,13 @@ export function InspectionManagement({ jobs, runs, templates, healthPercent, rol
           { title: translate('timeZone'), dataIndex: 'timezone', render: (value: string) => value || '-' },
           { title: translate('nextRun'), dataIndex: 'next_run_at', render: formatTime },
           { title: translate('lastRun'), dataIndex: 'last_run_at', render: formatTime },
-          { title: translate('scheduleStatus'), dataIndex: 'enabled', render: (enabled: boolean, row: CollectionJobRow) => <Tooltip title={enabled ? translate('disableSchedule') : translate('enableSchedule')}><Switch size="small" checked={enabled} disabled={!canManage} loading={working} aria-label={enabled ? translate('disableSchedule') : translate('enableSchedule')} onChange={() => {
+          { title: translate('scheduleStatus'), dataIndex: 'enabled', render: (enabled: boolean, row: CollectionJobRow) => row.template_id.startsWith('linux_fleet_') ?
+            <Button size="small" onClick={onProfiles}>{t('nav_fleet')}</Button> : <Tooltip title={enabled ? translate('disableSchedule') : translate('enableSchedule')}><Switch size="small" checked={enabled} disabled={!canManage} loading={working} aria-label={enabled ? translate('disableSchedule') : translate('enableSchedule')} onChange={() => {
             const endpoint = enabled ? `/api/collection/jobs/${row.job_id}/disable` : `/api/collection/jobs/${row.job_id}/enable`;
             return runAction(enabled ? translate('inspectionScheduleDisabled') : translate('inspectionScheduleEnabled'), () => request(endpoint, postBody({})));
           }} /></Tooltip> },
           { title: translate('actions'), render: (_, row: CollectionJobRow) => <Space size={6}>
-            {canManage ? <Button size="small" icon={<Play size={14} />} loading={working} onClick={() => runAction(translate('inspectionStarted'), async () => {
+            {canManage && (row.enabled || !row.template_id.startsWith('linux_fleet_')) ? <Button size="small" icon={<Play size={14} />} loading={working} onClick={() => runAction(translate('inspectionStarted'), async () => {
               const result = await request(`/api/collection/jobs/${row.job_id}/run`, postBody({}));
               setDetail({ title: translate('runQueued', { v0: row.name }), content: <JsonDetail value={result} /> });
               return result;

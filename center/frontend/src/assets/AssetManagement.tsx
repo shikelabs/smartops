@@ -1,4 +1,5 @@
-import { translate } from '../i18n';
+import { translate, useLanguage } from '../i18n';
+import { HostEvidence } from '../inspections/HostEvidence';
 import { useEffect, useMemo, useState } from 'react';
 import {
   Button,
@@ -212,6 +213,7 @@ export function AssetManagement({ assets, credentials, collectionJobs, collectio
   const [assetForm] = Form.useForm<AssetFormValues>();
   const [platformForm] = Form.useForm<PlatformFormValues>();
   const [nodeForm] = Form.useForm<NodeFormValues>();
+  const { t } = useLanguage();
   const readonly = role !== 'system_admin' && role !== 'operations_user';
   const selectedCredentialId = Form.useWatch('credential_id', assetForm);
   const credentialOptions = useMemo(() => credentials
@@ -500,6 +502,8 @@ export function AssetManagement({ assets, credentials, collectionJobs, collectio
             <Descriptions.Item label={translate('status')}><Tag color={healthColor(assetDetail.health_status)}>{label(healthText(), assetDetail.health_status)}</Tag></Descriptions.Item>
             <Descriptions.Item label={translate('technicalId')}><Typography.Text code>{assetDetail.asset_id}</Typography.Text></Descriptions.Item>
           </Descriptions> },
+          ...(assetDetail.asset_type === 'host_linux' ? [{ key: 'fleet', label: t('nav_fleet'),
+            children: <HostEvidence key={assetDetail.asset_id} assetId={assetDetail.asset_id} admin={role === 'system_admin'} request={request} /> }] : []),
           { key: 'credential', label: translate('credentials'), children: <AssetCredentialBindings asset={assetDetail} credentials={credentials} role={role} working={working} request={request} runAction={runAction} /> },
           { key: 'inspection', label: translate('inspectionHistory'), children: <AssetRelatedRecords kind="inspection" assetId={assetDetail.asset_id} collectionJobs={collectionJobs} collectionRuns={collectionRuns} incidents={incidents} approvals={approvals} actionRuns={actionRuns} request={request} /> },
           { key: 'incident', label: translate('relatedIncidents'), children: <AssetRelatedRecords kind="incident" assetId={assetDetail.asset_id} collectionJobs={collectionJobs} collectionRuns={collectionRuns} incidents={incidents} approvals={approvals} actionRuns={actionRuns} request={request} /> },

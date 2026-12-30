@@ -1,0 +1,219 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { mockServices } = require('./fixtures.cjs');
+
+async function inspection(browser, operator = false) {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 970 }, serviceWorkers: 'block' });
+  const { errors, now, brief } = await mockServices(page, 'center');
+  page.setDefaultTimeout(30000);
+  const output = process.env.WARDFINCH_SCREENSHOTS;
+  const screen = async (name) => {
+    if (!output) return;
+    fs.mkdirSync(output, { recursive: true });
+    const file = path.join(output, 'inspection-' + name + '.png');
+    if (name.endsWith('-390') && !await page.locator('.ant-drawer-content:visible').count()) {
+      await page.locator('.fleet-workspace').screenshot({ path: file, animations: 'disabled' });
+    } else {
+      await page.screenshot({ path: file, animations: 'disabled' });
+    }
+  };
+  const button = (name) => page.getByRole('button', { name, exact: true });
+  const text = (value) => page.getByText(value, { exact: true }).first().waitFor();
+  const widths = async (name) => {
+    for (const width of [390, 768, 1080, 1440]) {
+      await page.setViewportSize({ width, height: 970 });
+      assert(await page.evaluate(() => document.body.scrollWidth <= window.innerWidth + 1), name + ' overflow ' + width);
+      if (!operator && [390, 1440].includes(width)) await screen(name + '-' + width);
+    }
+  };
+  const writes = [];
+  const tiers = [
+    ['fast', 5, ['resources', 'services', 'processes', 'system_events'], ['procfs', 'df', 'systemctl', 'ps', 'journal_or_syslog']],
+    ['security', 30, ['accounts', 'ssh_policy', 'file_policy', 'bindings', 'network_policy', 'authentication'], ['local_accounts', 'ssh_config', 'stat', 'ss', 'firewall_summary', 'auth_log']],
+    ['software', 360, ['platform', 'packages', 'components'], ['os_release', 'dpkg_or_rpm', 'procfs']],
+    ['daily', 1440, ['platform', 'packages', 'components', 'reboot'], ['os_release', 'dpkg_or_rpm', 'procfs']],
+  ].map(([tier, interval_minutes, checks, requires]) => ({ tier, interval_minutes, checks, requires }));
+  const facts = { inode: 76, disk: 94, cpu: 22, memory: 67, swap: 4, iowait: 2, load: [1, 0.9, 0.7] };
+  const host = 'gateway-01';
+  const finding = {
+    finding_id: 'finding1', asset_id: host, severity: 'high', rule_id: 'disk_high', check_id: 'resources',
+    subject: 'host', state: 'open', observed_at: now, revision: 2, run_id: 'run_1', facts: { threshold: 90, samples: [94] },
+    version: 1, review_id: 'a'.repeat(64), actions: ['confirm', 'verify', 'maintenance', 'exception'], history: [],
+    related: [{ asset_id: host, rule_id: 'log_io', observed_at: now, run_id: 'run_2', finding_id: 'finding2' }],
+    gaps: { ssh_policy: 'denied' }, window_minutes: 30,
+  };
+  const coverage = {
+    applicable: 6, assigned: 2, complete: 1, assets: [
+      { asset_id: host, status: 'incomplete', tiers: { fast: 'ok', security: 'incomplete', software: 'ok', daily: 'ok' } },
+      { asset_id: 'gateway-02', status: 'ok', tiers: { fast: 'ok', security: 'ok', software: 'ok', daily: 'ok' } },
+    ],
+  };
+  brief.inspections = { applicable: 6, assigned: 2, complete: 1, active_high: 1, affected: 1, updates: 'current' };
+  const profile = { profile_id: 'p1', enabled: true, asset_ids: [host, 'gateway-02'], tiers: tiers.map(t => t.tier),
+    jobs: Object.fromEntries(tiers.map(t => [t.tier, 'wf_p1_' + t.tier])) };
+  let approved = false, preview = null, failSearch = false;
+  const software = { status: 'current', total: 1, observed_at: now, platform: { distro: 'ubuntu', release: '22.04', kernel: '5.15.0', arch: 'x86_64', boot_epoch: 1700000000, reboot: 'required' },
+    components: [{ id: 'nginx', installed: '1.24.0-2', active: true, running: '1.22.0', state: 'mismatch', sources: ['package'] }],
+    items: [{ name: 'libssl3', version: '3.0.2-1', manager: 'deb', arch: 'amd64', source: 'openssl', source_version: '3.0.2-1' }],
+    changes: [{ name: 'nginx', kind: 'changed', before: ['1.22.0'], after: ['1.24.0-2'], arch: 'amd64' }], change_count: 1, changed_at: now };
+  await page.route('**/api/**', async route => {
+    const req = route.request();
+    const url = new URL(req.url()), p = url.pathname;
+    const reply = json => route.fulfill({ json });
+    if (operator && p === '/api/auth/login') return reply({ username: 'ops', role: 'operations_user' });
+    if (p === '/api/security/coverage') return reply({ inspections: coverage });
+    if (p === '/api/security/findings') return reply({ total: 1, items: [finding] });
+    if (p === '/api/security/findings/finding1') return reply(finding);
+    if (p === '/api/security/updates') return reply({ status: 'current', version: 7, key_installed: true,
+      online: true, expires_at: now, installed_at: now, catalogs: [{ distro: 'ubuntu', release: '22.04', source: 'https://ubuntu.com/security/notices', support_end: '2027-01-01' }] });
+    if (p === '/api/security/inspection-report') {
+      const days = Number(url.searchParams.get('days') || 1);
+      return reply({ coverage, days, start: now, as_of: now, new: 3, resolved: 2, active_high: 1, assets_affected: 1,
+        by_severity: { high: 1, medium: 2 }, by_state: { open: 2, verifying: 1 },
+        trend: Array.from({ length: days }, (_, i) => ({ date: '2026-12-' + (22 + i), new: i % 3, resolved: i % 2, upgraded: 0 })) });
+    }
+    if (p === '/api/inspection/profiles' && req.method() === 'GET') return reply({ items: [profile] });
+    if (p === '/api/assets/' + host + '/inspection') return reply({ asset_id: host, as_of: now, tiers: tiers.map(t => ({
+      ...t, status: t.tier === 'security' ? 'incomplete' : 'ok', job_id: profile.jobs[t.tier],
+      checks: t.checks.map(check_id => ({
+        check_id, status: check_id === 'ssh_policy' ? 'denied' : 'ok', run_id: 'run_1', observed_at: now,
+        details: check_id === 'resources' ? facts : check_id === 'bindings' ? { wildcard: 2, loopback: 1, specific: 3 }
+          : check_id === 'system_events' ? { source: 'journal', count: 45, continuity: 'rotated', categories: { log_oom: { count: 2, first: now, last: now } } } : {},
+        ...(check_id === 'bindings' ? { baseline: { version: approved ? 1 : 0, status: approved ? 'approved' : 'candidate',
+          review_id: 'b'.repeat(64), changes: [], can_restore: false } } : {}),
+      })),
+    })) });
+    if (p === '/api/assets/' + host + '/software') {
+      if (failSearch) return route.fulfill({ status: 503, json: { detail: 'private-diagnostic' } });
+      return reply(software);
+    }
+    if (p === '/api/assets/' + host + '/metrics') return reply({ status: 'current', total: 30,
+      items: Array.from({ length: 30 }, (_, i) => ({ ...facts, cpu: i % 2 ? 32 + i : 12 + i, observed_at: new Date(Date.parse(now) - 300000 * i).toISOString() })) });
+    if (p === '/api/assets/' + host + '/advisories') return reply({ status: 'current', support: 'in_support',
+      items: [{ package: 'libssl3', advisory_id: 'USN-999999-1', arch: 'amd64', severity: 'high', version: '3.0.2-1',
+        state: 'fix_available', fix: '3.0.2-2', cves: ['CVE-2099-12345'], source: 'openssl' }], version: 7, total: 1, uncovered: 3 });
+    if (req.method() === 'POST' && !p.startsWith('/api/auth')) {
+      writes.push(p);
+      if (p.endsWith('/review')) {
+        assert.deepEqual(req.postDataJSON(), { action: 'confirm', review_id: finding.review_id });
+        finding.state = 'confirmed'; finding.actions = ['plan', 'verify']; return reply({});
+      }
+      if (p.endsWith('/baselines/bindings')) {
+        assert.equal(req.postDataJSON().review_id, 'b'.repeat(64)); approved = true; return reply({});
+      }
+      if (p.endsWith('/profiles/preview')) {
+        preview = req.postDataJSON();
+        return reply({ preview_id: 'p2', asset_count: preview.asset_ids.length, expires_at: '2099-01-01T00:00:00Z', version: 1,
+          tiers: tiers.filter(t => preview.tiers.includes(t.tier)).map(t => ({ ...t, reads_per_run: t.checks.length * preview.asset_ids.length })) });
+      }
+      if (p.endsWith('/profiles')) {
+        assert.deepEqual(req.postDataJSON(), { ...preview, preview_id: 'p2' });
+        return reply(profile);
+      }
+      if (p.endsWith('/updates/import')) return route.fulfill({ status: 422, json: { detail: 'private-diagnostic' } });
+      if (p.endsWith('/updates/sync')) return reply({ version: 8 });
+      if (p.endsWith('/run')) return reply({ run_id: 'run_now' });
+      throw new Error('Unexpected write ' + p);
+    }
+    return route.fallback();
+  });
+  try {
+    await page.goto('http://wardfinch.test/#security');
+    await page.locator('.language-switch').selectOption('en-US');
+    await page.locator('input:not([type="password"])').first().fill('fixture');
+    await page.locator('input[type="password"]').fill('local-test-placeholder');
+    await page.locator('button[type="submit"]').click();
+    await text('Linux host inspections');
+    await text('Disk usage high');
+    assert.equal(new URL(page.url()).hash, '');
+    assert.deepEqual(writes, []);
+    await widths('risks');
+    await page.locator('.fleet-finding').first().click();
+    await text('Evidence and review');
+    await text('Disk I/O error');
+    if (!operator) {
+      await button('Confirm finding').click();
+      await button('Save decision').click();
+      await text('Confirmed');
+    }
+    await page.locator('.ant-drawer-close').last().click();
+    await button('Hosts').click();
+    await page.locator('.fleet-host').first().click();
+    await text('CPU usage');
+    await widths('metrics');
+    await button('Checks').click();
+    await text('Permission denied');
+    if (!operator) {
+      await button('Publish baseline').click();
+      await button('Confirm baseline').click();
+      assert(approved);
+    }
+    await button('Software').click();
+    await text('libssl3');
+    await text('1.22.0');
+    await widths('software');
+    if (!operator) {
+      failSearch = true;
+      await page.getByPlaceholder('Search installed packages').fill('hidden');
+      await page.getByPlaceholder('Search installed packages').press('Enter');
+      await text('Unable to load inspection data');
+      assert(!await page.getByText('private-diagnostic').count());
+      failSearch = false;
+    }
+    await button('Advisories').click();
+    await text('USN-999999-1');
+    await text('CVE-2099-12345');
+    await page.locator('.ant-drawer-close').last().click();
+    await button('Profiles').click();
+    if (operator) {
+      assert.equal(await button('New profile').count(), 0);
+    } else {
+      await button('New profile').click();
+      await button('Select available hosts').click();
+      await button('Preview reads').click();
+      await text('Review collection scope');
+      assert.equal(preview.asset_ids.length, 4);
+      await widths('preview');
+      await button('Enable profile').click();
+      await text('Inspection profile enabled');
+      await page.locator('.fleet-run').first().click();
+      await text('Inspection queued');
+    }
+    await button('Security updates').click();
+    await text('Ubuntu 22.04');
+    if (!operator) {
+      await page.locator('.fleet-upload input').setInputFiles({ name: 'sample.json', mimeType: 'application/json', buffer: Buffer.from('{}') });
+      await text('Update rejected. Check the signature, date and version.');
+      assert(!await page.getByText('private-diagnostic').count());
+      await button('Sync now').click();
+      await text('Security data updated');
+    }
+    await button('Reports').click();
+    await button('Last 7 days').click();
+    await text('2026-12-22');
+    const download = page.waitForEvent('download');
+    await button('Export CSV').click();
+    const file = await download;
+    assert(!fs.readFileSync(await file.path(), 'utf8').includes('gateway-01'));
+    await page.locator('.language-switch').selectOption('zh-CN');
+    await text('Linux 主机巡检');
+    await widths('weekly-zh');
+    await button('风险').click();
+    await text('磁盘使用率过高');
+    if (operator) assert.deepEqual(writes, []);
+    assert.deepEqual(errors, []);
+    console.log('Inspection workflows passed', operator ? 'operator' : 'administrator');
+  } catch (error) {
+    await screen('failure');
+    throw error;
+  } finally { await page.close(); }
+}
+
+module.exports = async browser => { await inspection(browser); await inspection(browser, true); };
+
+if (require.main === module) (async () => {
+  const { chromium } = require('playwright-core');
+  const browser = await chromium.launch({ headless: true, channel: 'chrome', chromiumSandbox: true });
+  try { await module.exports(browser); } finally { await browser.close(); }
+})().catch(err => { console.error(err); process.exitCode = 1; });

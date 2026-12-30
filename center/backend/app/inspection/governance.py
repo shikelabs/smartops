@@ -310,3 +310,17 @@ def report(db, days):
             "assets_affected": len(affected), "active_high": severity["high"] + severity["critical"],
             "by_severity": dict(severity), "by_state": dict(states),
             "trend": [{"date": dt, **numbers} for dt, numbers in trend.items()]}
+
+
+def brief(db):
+    """Keep per-host findings, names and private identifiers off the landing page."""
+    counts = coverage.summary(db)
+    high = affected = 0
+    if counts["assigned"]:
+        query = visible(scope(db)).where(DetectionFinding.state != "resolved")
+        high, affected = db.execute(query.with_only_columns(
+            func.sum(case((DetectionFinding.severity.in_(("high", "critical")), 1), else_=0)),
+            func.count(func.distinct(DetectionFinding.target_id)),
+        )).one()
+    return {"applicable": counts["applicable"], "assigned": counts["assigned"], "complete": counts["complete"],
+            "active_high": high or 0, "affected": affected, "updates": updates.freshness(updates.latest(db))}
