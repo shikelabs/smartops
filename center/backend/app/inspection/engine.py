@@ -6,14 +6,14 @@ from typing import Any
 
 from sqlalchemy import select
 
-from center.backend.app.inspection import advisories, software
+from center.backend.app.inspection import advisories, health, logs, signals, software
 from center.backend.app.inspection.catalog import FLEET, TIERS, VERSION
 from center.backend.app.models import (
-    Asset, InspectionAssignment, InspectionCheckResult, SoftwareInventory, SoftwareInventoryChange,
+    Asset, InspectionAssignment, InspectionCheckResult, InspectionProfile, SoftwareInventory, SoftwareInventoryChange,
 )
 from center.backend.app.services.baseline_scope import authorized_target, target_id
 
-CHECKS = {**software.CHECKS}
+CHECKS = {**software.CHECKS, **health.CHECKS, **logs.CHECKS}
 
 
 def templates() -> list[dict]:
@@ -25,6 +25,16 @@ def templates() -> list[dict]:
                        "source_type": name, "timeout": CHECKS[name][2]} for name in TIERS[tier].checks]}
         for key, tier in FLEET.items() if all(name in CHECKS for name in TIERS[tier].checks)
     ]
+
+
+def prepare(db, job, asset, template):
+    commands = []
+    for check in template["commands"]:
+        if check["id"] in logs.CHECKS:
+            command = logs.command(db, target_id(asset), job.job_id, check["id"], check["command"])
+            check = {**check, "command": command}
+        commands.append(check)
+    return {**template, "commands": commands}
 
 
 def observe(template, reader, asset_id, run_id):
@@ -71,20 +81,29 @@ def persist(db, job, run, result):
     target = assignment.target_id
     observed = datetime.utcnow()
     data = {name: d for name, (s, d) in result.inspections.items() if s == "ok"}
+    detected = []
+    if tier == "fast":
+        profile = db.get(InspectionProfile, assignment.profile_id)
+        detected.extend(health.evaluate(db, assignment, run.run_id, observed, data, profile.config))
+    for name in logs.CHECKS.keys() & data.keys():
+        detected.extend(logs.advance(db, assignment, run.run_id, observed, name, data))
     if tier in {"software", "daily"}:
         inventory = software.reconcile(db, asset, target, job, run, observed, data)
         if inventory is not None:
-            advisories.remember(db, inventory, observed)
+            detected.extend(advisories.signals_for(db, inventory, observed))
         if "packages" in data:
             data["packages"] = {"count": len(data["packages"]["items"])}
             if inventory is None:
                 result.inspections["packages"] = ("incomplete", {})
+    signals.project(db, assignment, run.run_id, observed, detected)
     for check, (status, _) in result.inspections.items():
         details = data.get(check, {})
         db.add(InspectionCheckResult(
             run_id=run.run_id, asset_id=asset.asset_id, check_id=check, version=VERSION, target_id=target,
             observed_at=observed, status=status, job_id=job.job_id, details=details,
         ))
+    # The coordinator keeps all receipts until finish. Release large transient inputs now.
+    result.inspections.clear()
 
 
 def current_jobs(db, asset: Asset) -> dict[str, str]:

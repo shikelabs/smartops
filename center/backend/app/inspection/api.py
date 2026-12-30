@@ -9,8 +9,9 @@ from center.backend.app.db.session import get_session
 from center.backend.app.inspection.profiles import CommitProfile, ProfileRequest, create_profile, describe, disable_profile, preview
 from center.backend.app.license.guard_client import GuardClient
 from center.backend.app.models import Asset, InspectionProfile
-from center.backend.app.inspection.engine import inventory_response
-from center.backend.app.inspection import advisories, updates
+from center.backend.app.inspection.engine import current_jobs, inventory_response
+from center.backend.app.services.baseline_scope import target_id
+from center.backend.app.inspection import advisories, health, updates
 
 
 def _private(response: Response):
@@ -58,6 +59,13 @@ def _host(db: Session, asset_id: str) -> Asset:
     if not asset:
         raise HTTPException(404, "asset_missing")
     return asset
+
+
+@router.get("/assets/{asset_id}/metrics")
+def metrics(asset_id: str, db: Session = Depends(get_session), offset: int = Query(0, ge=0),
+            limit: int = Query(72, ge=1, le=500)) -> dict:
+    host = _host(db, asset_id)
+    return health.history(db, target_id(host), current_jobs(db, host).get("fast"), limit, offset)
 
 
 @router.get("/assets/{asset_id}/software")

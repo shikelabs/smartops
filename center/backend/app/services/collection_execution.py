@@ -138,6 +138,8 @@ def _collect_asset(
     cancelled: Event | None = None, *, independent: bool = False,
 ) -> CollectionResult:
     _require_inspection_scope(session, job, asset)
+    if job.template_id in FLEET:
+        template = inspection.prepare(session, job, asset, template)
     reuse = isinstance(executor, DatabaseSSHCommandExecutor) and isinstance(executor.runner, AsyncSSHRemoteRunner)
     with (ssh_read_session() if reuse else nullcontext()) as transport:
         reader = _bound_reader(session, job, asset, executor, run, transport, cancelled, independent)

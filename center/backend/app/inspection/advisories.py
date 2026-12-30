@@ -90,3 +90,27 @@ def response(db, asset, inventory_view, offset, limit):
         "source": catalog["source"], "support_end": catalog["support_end"], "run_id": inventory.run_id,
         "issued_at": snap.issued_at.isoformat() + "Z", "expires_at": snap.expires_at.isoformat() + "Z",
     }
+
+
+def signals_for(db, inventory, observed):
+    from aiops_common.crypto import sha256_hex
+    from center.backend.app.inspection.signals import Signal
+
+    result = []
+    if inventory.platform["reboot"] == "required":
+        result.append(Signal("reboot_required", "reboot", "medium", {"reboot": "required"}))
+    for item in inventory.components:
+        if item["state"] == "mismatch":
+            result.append(Signal("component_mismatch", "components", "medium", item, item["id"]))
+    catalog = catalog_for(updates.latest(db), inventory.platform)
+    if catalog and catalog["support_end"] and observed.date().isoformat() > catalog["support_end"]:
+        result.append(Signal("platform_eol", "platform", "high", {
+            "distro": catalog["distro"], "release": catalog["release"], "support_end": catalog["support_end"],
+        }))
+    for row in remember(db, inventory, observed):
+        if row["state"] not in {"affected", "fix_available"}:
+            continue
+        key = f"{row['advisory_id']}:{row['package']}:{row['arch']}"
+        result.append(Signal("vendor_advisory", "packages", row["severity"], row,
+                             key if len(key) <= 256 else sha256_hex(key)))
+    return result
