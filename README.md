@@ -2,6 +2,10 @@
 
 **English** · [简体中文](README_cn.md) · [V2.0 implementation plan](docs/en-US/implementation-plan.md)
 
+**License** · Copyright (c) 2026-2030 ShikeLabs. [SLNC-1.0](LICENSE) permits eligible users to study, modify and redistribute WardFinch for non-commercial purposes. AI-related exclusions apply. Commercial use requires [separate written authorization][commercial].
+
+[commercial]: COMMERCIAL.md
+
 **An AI-powered operations and security assistant for small and medium-sized businesses and systems integrators.** WardFinch monitors Linux hosts, Nginx and Caddy. The Operations Brief shows which inspections ran, where evidence is missing and which risks need a decision.
 
 [Offline UI tour](docs/wardfinch-preview.html#en-US/brief) · [Quick start](docs/en-US/quick-start.md) · [Architecture and product design review](docs/en-US/design-review.md) · [Architecture and performance](docs/en-US/architecture-review.md) · [Brand mark](docs/brand/preview.html) · [Roadmap](#roadmap)

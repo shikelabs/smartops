@@ -1,0 +1,100 @@
+ShikeLabs Non-Commercial & No Capture License
+Version 1.0 (SLNC-1.0)
+SPDX-License-Identifier: LicenseRef-SLNC-1.0
+
+Copyright (c) 2026-2030 ShikeLabs
+All rights reserved.
+
+1. Scope and permission
+
+The Work consists of the WardFinch code, documentation and other materials
+that ShikeLabs makes available under this License. Separately licensed
+materials remain subject to their own terms. No trademark rights are granted.
+
+Subject to all the conditions below, ShikeLabs grants each person or entity
+that is not an Excluded Party a worldwide, royalty-free, non-exclusive
+license to use, copy, study, modify and redistribute the Work, including
+modified versions, solely for non-commercial purposes. These include
+personal learning, independent non-commercial research and non-commercial
+operation. Each eligible recipient receives this grant directly from
+ShikeLabs for the portions it licenses. All other rights are reserved.
+
+2. Commercial use
+
+Commercial use requires a separate written authorization from ShikeLabs
+before use begins. Commercial use includes any use intended to obtain a
+commercial advantage or compensation, including internal production use
+by a business, customer deployments by a commercial integrator, paid
+deployment, maintenance or support, operating a software-as-a-service or
+managed offering, commercial integration, OEM or white-label distribution,
+and resale of the Work or a modified version. Charging no separate fee
+for the Work does not exempt a commercial use.
+
+3. Redistribution
+
+Include this License in full with every redistributed copy or substantial
+portion, whether in source or binary form. Retain copyright, attribution
+and third-party notices. Clearly identify modifications and their dates.
+Distribute modifications of the Work under these same conditions and do
+not offer recipients broader rights over the Work. Do not imply endorsement
+by ShikeLabs.
+
+4. Excluded Parties
+
+A controlled group comprises an entity, its controlling entities, the
+entities it controls and those under common control. Control means the
+direct or indirect power to direct management or policies.
+
+An entity is an Excluded Party if its controlled group trains, further
+trains or commissions training of a general-purpose or foundation AI model
+using publicly available third-party works and engages in either of the
+following practices for that model, its family or a successor:
+
+  (a) It materially restricts lawful research, including scientific,
+      software, defensive security or AI research, in a public offering
+      while retaining an internal or privileged version without comparable
+      restrictions on that research.
+
+  (b) It gives selected outsiders privileged access to advanced general-
+      purpose model capabilities while withholding substantially equivalent
+      capabilities from the public on published, non-discriminatory and
+      practically attainable terms.
+
+Differences attributable solely to generally applicable legal requirements
+or objectively necessary safeguards applied consistently to comparable
+users do not by themselves trigger exclusion. Exclusion extends to members
+of the controlled group and to persons acting on its behalf in that capacity.
+
+5. No capture or circumvention
+
+Excluded Parties receive no rights under this License for any purpose.
+ShikeLabs expressly reserves against them all rights in the Work, including
+text and data mining, scraping, training, fine-tuning, distillation,
+evaluation, benchmarking and synthetic data generation. No one may knowingly
+use an intermediary to circumvent these restrictions or supply the Work to
+an Excluded Party for its own use. General commercial authorization does
+not waive this exclusion.
+
+Eligible users may independently use AI tools for their own permitted
+purposes, including submitting material for processing solely on their
+behalf, provided they do not authorize an Excluded Party to retain or reuse
+the Work for its own purposes. This grants the provider no independent
+rights in the Work.
+
+6. Duration and limits
+
+Rights under this License end immediately upon breach or upon becoming an
+Excluded Party. Stop exercising those rights when they end. If the sole
+reason was exclusion, rights resume prospectively when the exclusion no
+longer applies. This does not authorize past conduct or revoke the rights
+of other recipients who remain eligible and comply with this License.
+Nothing here limits rights that applicable law does not permit ShikeLabs
+to restrict. The English text governs in case of a translation discrepancy.
+
+7. Warranty and liability
+
+To the fullest extent permitted by law, the Work is provided as is, without
+express or implied warranties, including merchantability, fitness for a
+particular purpose and non-infringement. To that same extent, ShikeLabs and
+the contributors shall have no liability for any claims, losses or damages
+arising from the Work or its use, under any theory of liability.

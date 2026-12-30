@@ -2,6 +2,8 @@
 
 [English](README.md) · **简体中文** · [V2.0 实施计划](docs/zh-CN/implementation-plan.md)
 
+**许可声明** · Copyright (c) 2026-2030 ShikeLabs。符合 [SLNC-1.0](LICENSE) 条件的用户可免费进行非商业学习、修改及再分发。许可包含 AI 企业排除条款。商业使用须[单独取得书面授权](COMMERCIAL.md)。[中文参考译本](LICENSE.zh-CN.md)
+
 **面向中小企业和系统集成商的 AI 运维与安全管家。** 玄雀按计划巡检 Linux 主机、Nginx 和 Caddy。管家简报会告诉你哪些巡检已经完成、哪些资产缺少证据、哪些风险需要你处理。
 
 [离线界面预览](docs/wardfinch-preview.html#zh-CN/brief) · [快速上手](docs/zh-CN/quick-start.md) · [架构与产品设计评审](docs/zh-CN/design-review.md) · [品牌标志](docs/brand/preview.html) · [产品路线图](#产品路线图)
