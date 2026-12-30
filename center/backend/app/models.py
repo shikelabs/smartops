@@ -1208,6 +1208,21 @@ class InspectionAssignment(Base):
     profile_id: Mapped[str] = mapped_column(ForeignKey("inspection_profiles.profile_id"), index=True)
     job_id: Mapped[str] = mapped_column(ForeignKey("collection_jobs.job_id"), index=True)
     target_id: Mapped[str] = mapped_column(String(64))
+    last_run_id: Mapped[str | None] = mapped_column(String(64))
+
+
+class InspectionBaseline(Base):
+    __tablename__ = "inspection_baselines"
+
+    target_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    job_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    check_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, primary_key=True)
+    run_id: Mapped[str] = mapped_column(String(64))
+    facts: Mapped[dict] = mapped_column(JSON)
+    approved_by: Mapped[int] = mapped_column(Integer)
+    approved_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    restored_from: Mapped[int | None] = mapped_column(Integer)
 
 
 class InspectionCheckResult(Base):

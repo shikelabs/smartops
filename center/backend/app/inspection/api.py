@@ -11,7 +11,7 @@ from center.backend.app.license.guard_client import GuardClient
 from center.backend.app.models import Asset, InspectionProfile
 from center.backend.app.inspection.engine import current_jobs, inventory_response
 from center.backend.app.services.baseline_scope import target_id
-from center.backend.app.inspection import advisories, health, updates
+from center.backend.app.inspection import advisories, baselines, coverage, health, updates
 
 
 def _private(response: Response):
@@ -59,6 +59,20 @@ def _host(db: Session, asset_id: str) -> Asset:
     if not asset:
         raise HTTPException(404, "asset_missing")
     return asset
+
+
+@router.get("/assets/{asset_id}/inspection")
+def inspection(asset_id: str, db: Session = Depends(get_session)) -> dict:
+    return coverage.describe(db, _host(db, asset_id))
+
+
+@router.post("/assets/{asset_id}/inspection/baselines/{check_id}", status_code=201)
+def approve_baseline(asset_id: str, check_id: str, payload: baselines.Review, actor: int = Depends(_administrator),
+                     db: Session = Depends(get_session)) -> dict:
+    host = db.get(Asset, asset_id, with_for_update=True, populate_existing=True)
+    if not host:
+        raise HTTPException(404, "asset_missing")
+    return baselines.review(db, host, check_id, payload, actor)
 
 
 @router.get("/assets/{asset_id}/metrics")

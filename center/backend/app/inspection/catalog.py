@@ -31,3 +31,23 @@ TIERS = {
     "daily": Tier(1440, ("platform", "packages", "components", "reboot"), ("os_release", "dpkg_or_rpm", "procfs")),
 }
 FLEET = {f"linux_fleet_{name}": name for name in TIERS}
+
+
+# Only local, compiled predicates. Signed policy may adjust a subset of their severities.
+RULES = {
+    "resources": ("cpu_high", "memory_high", "iowait_high", "swap_high", "disk_high", "inode_high", "host_restart"),
+    "services": ("service_down", "service_restarts", "service_change"),
+    "processes": ("process_high",),
+    "system_events": ("log_oom", "log_io", "log_readonly", "log_kernel", "log_crash", "log_service", "log_clock",
+                      "log_restart"),
+    "authentication": ("auth_failure", "auth_root", "auth_privilege"),
+    "accounts": ("account_change", "privilege_change", "authorized_keys_change", "extra_uid_zero", "file_writable"),
+    "file_policy": ("file_change", "file_writable"),
+    "ssh_policy": ("ssh_root", "ssh_empty", "ssh_config_change"),
+    "network_policy": ("connection_surge", "firewall_change"),
+    "bindings": ("listener_change",),
+    "platform": ("platform_eol",),
+    "packages": ("vendor_advisory",),
+    "components": ("component_mismatch",),
+    "reboot": ("reboot_required",),
+}

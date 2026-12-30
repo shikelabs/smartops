@@ -16,7 +16,7 @@ HOST = {"asset_ids": ["host"]}
 TABLES = {
     "inspection_profiles", "inspection_check_results", "software_inventory", "software_inventory_changes",
     "security_advisories", "software_advisory_matches", "host_metric_samples", "log_source_checkpoints",
-    "detection_findings", "security_update_snapshots",
+    "detection_findings", "security_update_snapshots", "inspection_baselines",
 }
 
 

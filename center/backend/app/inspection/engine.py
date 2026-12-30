@@ -6,14 +6,14 @@ from typing import Any
 
 from sqlalchemy import select
 
-from center.backend.app.inspection import advisories, health, logs, signals, software
+from center.backend.app.inspection import advisories, baselines, coverage, health, logs, security, signals, software
 from center.backend.app.inspection.catalog import FLEET, TIERS, VERSION
 from center.backend.app.models import (
     Asset, InspectionAssignment, InspectionCheckResult, InspectionProfile, SoftwareInventory, SoftwareInventoryChange,
 )
 from center.backend.app.services.baseline_scope import authorized_target, target_id
 
-CHECKS = {**software.CHECKS, **health.CHECKS, **logs.CHECKS}
+CHECKS = {**software.CHECKS, **health.CHECKS, **logs.CHECKS, **security.CHECKS}
 
 
 def templates() -> list[dict]:
@@ -81,7 +81,9 @@ def persist(db, job, run, result):
     target = assignment.target_id
     observed = datetime.utcnow()
     data = {name: d for name, (s, d) in result.inspections.items() if s == "ok"}
-    detected = []
+    detected = baselines.evaluate(db, assignment, data)
+    if tier == "security":
+        detected.extend(security.evaluate(db, assignment, data))
     if tier == "fast":
         profile = db.get(InspectionProfile, assignment.profile_id)
         detected.extend(health.evaluate(db, assignment, run.run_id, observed, data, profile.config))
@@ -96,6 +98,7 @@ def persist(db, job, run, result):
             if inventory is None:
                 result.inspections["packages"] = ("incomplete", {})
     signals.project(db, assignment, run.run_id, observed, detected)
+    assignment.last_run_id = run.run_id
     for check, (status, _) in result.inspections.items():
         details = data.get(check, {})
         db.add(InspectionCheckResult(
@@ -107,9 +110,7 @@ def persist(db, job, run, result):
 
 
 def current_jobs(db, asset: Asset) -> dict[str, str]:
-    return dict(db.execute(select(InspectionAssignment.tier, InspectionAssignment.job_id).where(
-        InspectionAssignment.asset_id == asset.asset_id, InspectionAssignment.target_id == target_id(asset),
-    )).all())
+    return {a.tier: a.job_id for a in coverage.assignments(db, [asset]).values()}
 
 
 def inventory_response(db, asset, q: str, offset: int, limit: int) -> dict[str, Any]:

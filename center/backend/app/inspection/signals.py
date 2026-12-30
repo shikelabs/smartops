@@ -8,7 +8,7 @@ from sqlalchemy import select
 
 from aiops_common.crypto import canonical_json, sha256_hex
 from center.backend.app.inspection import updates
-from center.backend.app.inspection.catalog import VERSION
+from center.backend.app.inspection.catalog import RULES, VERSION
 from center.backend.app.models import DetectionFinding, InspectionAssignment
 
 LEVELS = ("low", "medium", "high", "critical")
@@ -37,6 +37,8 @@ def project(db, assignment, run_id: str, now: datetime, signals: list[Signal]):
     )}
     jobs = None
     for signal in signals:
+        if signal.rule not in RULES[signal.check]:
+            raise ValueError("unregistered inspection signal")
         severity = overrides.get(signal.rule, signal.severity)
         identity = sha256_hex(canonical_json([target, signal.rule, signal.subject]))
         row = existing.get(identity)

@@ -157,4 +157,6 @@ def identity_coverage(session: Session, now: datetime) -> dict[str, Any]:
 
 def security_coverage(session: Session) -> dict[str, Any]:
     now = datetime.now(timezone.utc)
-    return {"as_of": now.isoformat(), "identity": identity_coverage(session, now)}
+    from center.backend.app.inspection.coverage import summary
+
+    return {"as_of": now.isoformat(), "identity": identity_coverage(session, now), "inspections": summary(session)}

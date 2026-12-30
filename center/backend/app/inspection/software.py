@@ -33,6 +33,7 @@ fi
 # A live process name alone is not evidence of its active version. Static
 # metadata below describes an installation, not necessarily the process.
 COMPONENTS = r"""
+command -v ps >/dev/null || exit 44
 rows=$(ps -e -o comm=) || exit 43
 printf '%s\n' "$rows" | awk '
 BEGIN {

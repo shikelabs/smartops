@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from aiops_common.rules import default_rules
 from center.backend.app.collector.templates import default_collection_templates
+from center.backend.app.inspection.coverage import rule_inventory as inspection_rules
 from center.backend.app.models import Asset, CollectionJob, Incident
 
 
@@ -48,4 +49,4 @@ def rule_inventory(session: Session) -> dict[str, Any]:
             "template_id": template["id"], "applicable": len(applicable),
             "scheduled": len(applicable & scheduled[template["id"]]), "rules": checks,
         })
-    return {"templates": groups}
+    return {"templates": groups, "inspection": inspection_rules(session)}
