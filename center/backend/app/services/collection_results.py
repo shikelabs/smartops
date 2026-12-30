@@ -54,6 +54,10 @@ def persist_collection_result(
     incidents: list[Incident] = []
     delivery_ids: list[str] = []
     job = session.get(CollectionJob, job_id)
+    if result.inspections and ingesting:
+        from center.backend.app.inspection.engine import persist
+        session.flush()
+        persist(session, job, run, result)
     record_auth_window(session, job, run, result)
     investigate = (
         observation_agent_takes_over(configured_agent_runtime_mode())

@@ -19,9 +19,11 @@ from center.backend.app.ssh.executor import (
     resolve_ssh_connection_config, ssh_read_session,
 )
 from center.backend.app.collector.templates import default_collection_templates
+from center.backend.app.inspection import engine as inspection
+from center.backend.app.inspection.catalog import FLEET
 from center.backend.app.license.guard_client import GuardClient
 from center.backend.app.services.baseline_scope import EXPLICIT_TEMPLATES, authorized_target, target_id
-from center.backend.app.models import AgentTask, Asset, CollectionJob, CollectionRun
+from center.backend.app.models import AgentTask, Asset, CollectionJob, CollectionRun, InspectionAssignment
 from center.backend.app.services.collection_results import persist_collection_result
 from center.backend.app.services.followup_scope import verify_followup
 
@@ -141,9 +143,12 @@ def _collect_asset(
         reader = _bound_reader(session, job, asset, executor, run, transport, cancelled, independent)
         if independent:
             session.close()  # Never hold a pool slot while waiting for a handshake slot.
-        result = StaticTemplateCollector(store, reader).run_template(
-            collection_run_id=run_id, asset_id=asset.asset_id, asset_type=asset.asset_type, template=template,
-        )
+        if job.template_id in FLEET:
+            result = inspection.observe(template, reader, asset.asset_id, run_id)
+        else:
+            result = StaticTemplateCollector(store, reader).run_template(
+                collection_run_id=run_id, asset_id=asset.asset_id, asset_type=asset.asset_type, template=template,
+            )
         return replace(result, ssh_connections=transport.attempts) if transport else result
 
 
@@ -244,6 +249,10 @@ def _require_inspection_scope(session: Session, job: CollectionJob, asset: Asset
         return
     session.refresh(job)
     session.refresh(asset)
+    if job.template_id in FLEET:
+        assignment = session.get(InspectionAssignment, (asset.asset_id, FLEET[job.template_id]), populate_existing=True)
+        if not assignment or assignment.job_id != job.job_id or assignment.target_id != target_id(asset):
+            raise CollectionExecutionError("inspection assignment changed")
     if not authorized_target(job, asset) or not GuardClient().check_persisted_feature(session, "collection"):
         raise CollectionExecutionError("专项巡检范围已变化或许可不可用，请重新核对任务")
 
@@ -252,7 +261,9 @@ def _template_by_id(
     template_id: str,
     requested_checks: list[str] | None = None,
 ) -> dict[str, object]:
-    for template in default_collection_templates():
+    if template_id in FLEET and requested_checks:
+        raise CollectionExecutionError("profile checks cannot be changed by an Agent")
+    for template in default_collection_templates() + inspection.templates():
         if template["id"] == template_id:
             if not requested_checks:
                 return template

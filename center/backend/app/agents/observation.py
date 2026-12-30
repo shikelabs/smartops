@@ -22,6 +22,8 @@ from center.backend.app.agents.tools import (
     ToolResult,
 )
 from center.backend.app.collector.templates import default_collection_templates
+from center.backend.app.inspection.engine import templates as inspection_templates
+from center.backend.app.inspection.catalog import FLEET
 from center.backend.app.models import (
     AgentSession,
     AgentStep,
@@ -451,7 +453,7 @@ def _validated_template(request: ObservationRequest) -> dict[str, object]:
     template = next(
         (
             item
-            for item in default_collection_templates()
+            for item in default_collection_templates() + inspection_templates()
             if item["id"] == request.template_id
         ),
         None,
@@ -462,6 +464,8 @@ def _validated_template(request: ObservationRequest) -> dict[str, object]:
         raise ValueError("diagnosis follow-up requires explicit checks on a one-time job")
     if template.get("requires_explicit_job") and (not request.job_id or request.purpose == "diagnosis_followup"):
         raise ValueError("observation requires an explicit inspection job")
+    if request.template_id in FLEET and request.requested_checks:
+        raise ValueError("profile checks are fixed")
     declared_checks = {
         str(command["id"])
         for command in list(template.get("commands") or [])

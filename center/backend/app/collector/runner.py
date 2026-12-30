@@ -6,7 +6,7 @@ import re
 import tempfile
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -42,6 +42,7 @@ class CollectionResult:
     failed_command_count: int
     error_summary: str | None = None
     ssh_connections: int = 0
+    inspections: dict = field(default_factory=dict, repr=False)
 
 
 @dataclass(frozen=True)

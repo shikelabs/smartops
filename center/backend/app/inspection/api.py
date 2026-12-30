@@ -1,5 +1,5 @@
 """Authenticated Center endpoints. No inventory leaves the local installation."""
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -7,7 +7,8 @@ from center.backend.app.auth.service import AuthenticatedCenterUser, require_sys
 from center.backend.app.db.session import get_session
 from center.backend.app.inspection.profiles import CommitProfile, ProfileRequest, create_profile, describe, disable_profile, preview
 from center.backend.app.license.guard_client import GuardClient
-from center.backend.app.models import InspectionProfile
+from center.backend.app.models import Asset, InspectionProfile
+from center.backend.app.inspection.engine import inventory_response
 
 
 def _private(response: Response):
@@ -48,3 +49,16 @@ def stop_inspection(profile_id: str, db: Session = Depends(get_session),
                     actor: AuthenticatedCenterUser = Depends(require_system_admin)) -> dict:
     # Allow an administrator to withdraw an inspection even after a license expires.
     return disable_profile(db, profile_id)
+
+
+def _host(db: Session, asset_id: str) -> Asset:
+    asset = db.get(Asset, asset_id)
+    if not asset:
+        raise HTTPException(404, "asset_missing")
+    return asset
+
+
+@router.get("/assets/{asset_id}/software")
+def software_inventory(asset_id: str, db: Session = Depends(get_session), q: str = Query("", max_length=192),
+                       offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=500)) -> dict:
+    return inventory_response(db, _host(db, asset_id), q, offset, limit)

@@ -10,7 +10,8 @@ from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from center.backend.app.services.baseline_scope import EXPLICIT_TEMPLATES, bind_targets
+from center.backend.app.inspection.catalog import FLEET
+from center.backend.app.services.baseline_scope import EXPLICIT_TEMPLATES, InvalidBaselineTargets, bind_targets
 from center.backend.app.models import (
     ACTIVE_COLLECTION_RUN_INDEX_NAME,
     AgentTask,
@@ -92,6 +93,8 @@ class CollectionJobRepository:
         return [asset_id for asset_id in asset_ids if asset_id not in existing]
 
     def create(self, payload: CollectionJobCreate) -> CollectionJob:
+        if payload.template_id in FLEET:
+            raise InvalidBaselineTargets
         next_run_at = validate_collection_schedule(payload.schedule, payload.timezone)
         job = CollectionJob(
             job_id=self._next_job_id(),
