@@ -206,3 +206,54 @@ def test_aborted_batch_cannot_leave_prior_evidence_reviewable(fleet, tmp_path):
     assert review(admin, "accounts", previous).status_code == 409
     collect(sessions, tmp_path, job, SECURITY)
     assert get_check(admin, "accounts")["status"] == "ok"
+
+
+def test_authentication_burst_spanning_continuous_reads_is_observed_once(fleet, tmp_path):
+    from center.backend.app.models import LogSourceCheckpoint
+
+    admin, _, sessions = fleet
+    job = enroll(admin, tiers=["security"])["jobs"]["security"]
+    lines = ["Failed password for synthetic-private-user"] * 5
+
+    def read(n):
+        collect(sessions, tmp_path, job, SECURITY | {
+            "authentication": events(*lines[:n], source="auth", size=200 * n)})
+
+    read(3)
+    assert "auth_failure" not in findings(sessions)
+    read(5)
+    first = findings(sessions)["auth_failure"]
+    assert first.evidence["facts"]["count"] == 5
+    assert first.evidence["facts"]["window_minutes"] == 30
+    assert get_check(admin, "authentication")["details"]["categories"]["auth_failure"]["count"] == 2
+    read(5)
+    assert findings(sessions)["auth_failure"].run_id == first.run_id
+    with sessions() as db:
+        state = db.scalar(select(LogSourceCheckpoint)).state
+        assert "synthetic-private-user" not in json.dumps(state)
+        assert len(state["recent_failures"]) <= 4
+
+
+def test_old_or_rotated_log_failures_do_not_count_toward_a_new_burst(fleet, tmp_path):
+    admin, _, sessions = fleet
+    job = enroll(admin, tiers=["security"])["jobs"]["security"]
+    messages = ["Failed password for synthetic"] * 5
+    old = events(*messages, start=-3 * 3600, source="auth")
+    collect(sessions, tmp_path, job, SECURITY | {"authentication": old})
+    assert get_check(admin, "authentication")["details"]["categories"]["auth_failure"]["count"] == 5
+    assert "auth_failure" not in findings(sessions)
+    for inode in (81, 82):
+        fresh = events(*messages[:3], source="auth", inode=inode)
+        collect(sessions, tmp_path, job, SECURITY | {"authentication": fresh})
+    assert "auth_failure" not in findings(sessions)
+
+
+def test_undated_authentication_records_are_never_a_confirmed_timed_burst(fleet, tmp_path):
+    admin, operator, sessions = fleet
+    job = enroll(admin, tiers=["security"])["jobs"]["security"]
+    text = "secure\t41\t800\n" + "Dec 31 01:10:32 host sshd: Failed password for example\n" * 5 + "WF_END\n"
+    collect(sessions, tmp_path, job, SECURITY | {"authentication": text})
+    finding = findings(sessions)["auth_failure"]
+    assert finding.severity == "medium" and finding.evidence["facts"]["unknown_time"] == 5
+    assert "window_minutes" not in finding.evidence["facts"]
+    assert get_check(operator, "authentication")["status"] == "incomplete"

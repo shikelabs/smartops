@@ -373,5 +373,6 @@
   "reboot_observed_at": "Reboot check time",
   "unverified_active": "Active components with unknown versions",
   "declaredVersion": "Declared running version",
-  "partialSoftware": "Package data is current. Other software checks have gaps."
+  "partialSoftware": "Package data is current. Other software checks have gaps.",
+  "window_minutes": "Window in minutes"
 }

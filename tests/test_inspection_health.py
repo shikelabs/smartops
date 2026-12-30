@@ -206,3 +206,19 @@ def test_signed_severity_and_software_findings_are_local_and_repeat_safe(fleet, 
     with sessions() as db:
         assert len(list(db.scalars(select(DetectionFinding).where(
             DetectionFinding.rule_id == "vendor_advisory")))) == 1
+
+
+def test_repeated_identical_lines_in_an_appended_file_count_once_each(fleet, tmp_path):
+    admin, _, sessions = fleet
+    job = fast(admin)
+    line = events("I/O error, synthetic").splitlines()[1]
+
+    def chunk(n):
+        return f"syslog\t32\t{n * (len(line) + 1)}\n" + (line + "\n") * n + "WF_END\n"
+
+    for total, seen in [(3, 3), (6, 3), (6, 0), (10, 4)]:
+        collect(sessions, tmp_path, job, FAST | {"system_events": chunk(total)})
+        details = evidence(sessions, "system_events")[1]
+        assert details["count"] == seen
+        assert details["categories"].get("log_io", {}).get("count", 0) == seen
+    assert findings(sessions)["log_io"].revision == 1

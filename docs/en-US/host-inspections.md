@@ -43,6 +43,7 @@ Set up [signed advisory updates](security-updates.md) before interpreting **Advi
 
 - Check **Hosts → Checks** for missing tools, denied reads, partial data or stale results. Evidence older than two schedule intervals is stale. Confirm the host clock and connection before rerunning.
 - System logs can flag OOM kills, disk errors, read-only filesystems, kernel faults, crashes, service failures, clock changes and restarts. WardFinch checks bounded tails of the journal or standard system and authentication logs, up to 301 lines and 640 KiB per read. Inspect the original host logs after rotation, truncation or an overlap gap. Center retains categories, counts, times and continuity fingerprints for these checks.
+- Five failures on one host within 30 minutes trigger an authentication finding. Overlapping reads can contribute when the log remains continuous. Repeated failures without reliable times get a separate medium-risk indication. Check the original clock and events before assigning a cause.
 - Account checks cover local accounts, sudo/wheel membership and the collecting account's authorized keys. Review SSH includes and conditional settings separately. Network checks use local summaries. Review unavailable evidence with the host administrator before changing permissions.
 
 ## Follow up

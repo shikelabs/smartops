@@ -22,7 +22,7 @@ const levels = ['critical', 'high', 'medium', 'low'];
 const reasons = ['known_change', 'planned_work', 'compensating_control', 'business_need', 'incorrect_match'];
 const temporary = ['maintenance', 'exception', 'accept', 'false_positive'];
 const fields = [
-  'threshold', 'samples', 'count', 'first', 'last', 'continuity', 'before', 'after', 'previous', 'increase',
+  'threshold', 'samples', 'count', 'window_minutes', 'first', 'last', 'continuity', 'before', 'after', 'previous', 'increase',
   'baseline', 'changes', 'connections', 'mode', 'configured', 'cpu_max', 'memory_max', 'users', 'admins', 'uid_zero',
   'keys', 'root', 'password', 'empty', 'publickey', 'complex', 'firewall', 'loopback', 'specific', 'wildcard',
   'cpu', 'memory', 'disk', 'iowait', 'swap', 'inode', 'load', 'boot_epoch', 'restarts', 'source', 'unknown_time',

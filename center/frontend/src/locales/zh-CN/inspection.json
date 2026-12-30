@@ -373,5 +373,6 @@
   "reboot_observed_at": "重启状态检查时间",
   "unverified_active": "运行版本未核实的组件数",
   "declaredVersion": "申报的运行版本",
-  "partialSoftware": "软件包数据有效，其他软件检查有缺项。"
+  "partialSoftware": "软件包数据有效，其他软件检查有缺项。",
+  "window_minutes": "统计窗口（分钟）"
 }

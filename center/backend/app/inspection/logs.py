@@ -92,6 +92,28 @@ def parse(raw: str, check: str):
                 capped=len(rows) >= 301 or len(raw.encode()) >= 655360)
 
 
+def _fingerprint(hashes):
+    return sha256("".join(hashes).encode("ascii")).hexdigest()
+
+
+def _burst(previous, failures, now):
+    """Count new failures plus up to four preceding timestamps across a continuous read."""
+    current = int(now.replace(tzinfo=timezone.utc).timestamp())
+    window = 30 * 60
+    recent = sorted(t for t in previous if type(t) is int and current - 2 * window <= t <= current)
+    hit = None
+    for epoch in sorted(failures):
+        if not current - window <= epoch <= current:
+            continue
+        recent = [t for t in recent if epoch - window <= t <= epoch]
+        recent.append(epoch)
+        if len(recent) >= 5 and (hit is None or len(recent) >= hit["count"]):
+            hit = {"count": len(recent), "window_minutes": 30,
+                   "first": datetime.utcfromtimestamp(recent[0]).isoformat() + "Z",
+                   "last": datetime.utcfromtimestamp(epoch).isoformat() + "Z"}
+    return hit, recent[-4:]
+
+
 def advance(db, assignment, run_id, now, check, data):
     raw = data[check]
     key = (assignment.target_id, assignment.job_id, check)
@@ -109,6 +131,12 @@ def advance(db, assignment, run_id, now, check, data):
             continuity = "truncated"
         elif not anchor and not raw["capped"]:
             continuity = "continuous"
+        elif (raw["source"] != "journal" and not (raw["capped"] or previous.get("capped"))
+              and 0 < previous.get("lines", 0) <= len(fingerprints)
+              and previous.get("sequence") == _fingerprint(fingerprints[:previous["lines"]])):
+            # An uncapped file starts at byte zero. Its exact old prefix takes
+            # precedence over a suffix repeated by multiple identical lines.
+            continuity, start = "continuous", previous["lines"]
         else:
             continuity = "gap"
             for end in range(len(fingerprints), 0, -1):
@@ -123,6 +151,8 @@ def advance(db, assignment, run_id, now, check, data):
         checkpoint = LogSourceCheckpoint(target_id=key[0], job_id=key[1], source=check)
         db.add(checkpoint)
     categories = {}
+    failures = []
+    undated_failures = 0
     out_of_order = False
     unknown = 0
     newest = None
@@ -138,19 +168,38 @@ def advance(db, assignment, run_id, now, check, data):
             last = max(last or 0, epoch)
             timestamp = when.isoformat(timespec="microseconds").replace("+00:00", "Z")
             newest = max(newest or timestamp, timestamp)
+        if category == "auth_failure":
+            if timestamp:
+                failures.append(epoch)
+            else:
+                undated_failures += 1
         if category:
             item = categories.setdefault(category, {"count": 0, "first": None, "last": None})
             item["count"] += 1
             if timestamp:
                 item["first"] = min(item["first"] or timestamp, timestamp)
                 item["last"] = max(item["last"] or timestamp, timestamp)
-    checkpoint.state = {**raw, "tail": fingerprints[-8:], "epoch": last}
+    state = {**raw, "tail": fingerprints[-8:], "epoch": last,
+             "sequence": _fingerprint(fingerprints), "lines": len(fingerprints)}
+    burst = None
+    if check == "authentication":
+        recent = previous.get("recent_failures", []) if continuity == "continuous" and not out_of_order else []
+        burst, state["recent_failures"] = _burst(recent, failures, now)
+    checkpoint.state = state
     checkpoint.run_id, checkpoint.observed_at = run_id, now
     data[check] = dict(continuity=continuity, count=len(rows) - start, source=raw["source"], capped=raw["capped"],
                        categories=categories, out_of_order=out_of_order, unknown_time=unknown, newest=newest)
     signals = []
     for rule, facts in categories.items():
-        if rule == "auth_success" or (rule == "auth_failure" and facts["count"] < 5):
+        if rule == "auth_success":
+            continue
+        if rule == "auth_failure":
+            if burst:
+                signals.append(Signal(rule, check, "high", {**burst, "continuity": continuity}))
+            elif undated_failures >= 5:
+                signals.append(Signal(rule, check, "medium", {
+                    "count": undated_failures, "unknown_time": undated_failures, "continuity": continuity,
+                }))
             continue
         severity = "medium" if rule in {"log_clock", "log_restart", "log_service", "auth_privilege"} else "high"
         signals.append(Signal(rule, check, severity, {**facts, "continuity": continuity}))
