@@ -1,6 +1,6 @@
 """Exercise the trusted update boundary with short-lived keys and invented notices only."""
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import subprocess
@@ -28,7 +28,8 @@ def manifest(version=7):
         "expires_at": now + 100000,
         "rules": [{"rule_id": "log_oom", "severity": "high"}],
         "catalogs": [{
-            "distro": "ubuntu", "release": "22.04", "support_end": "2027-01-01",
+            "distro": "ubuntu", "release": "22.04",
+            "support_end": (datetime.now(timezone.utc).date() + timedelta(days=90)).isoformat(),
             "notices": [
                 {"advisory_id": "USN-999999-1", "cves": ["CVE-2099-12345"], "severity": "high",
                  "package": "openssl", "fix": "3.0.2-0ubuntu1.11", "status": "affected"},

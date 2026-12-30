@@ -226,3 +226,35 @@ def test_other_unverified_processes_do_not_mask_evidence_for_reviewed_component(
     assert not detail(admin, item)["can_resolve"]
     collect(sessions, tmp_path, job, INVENTORY | {"components": INVENTORY["components"].replace("1.20.0", "1.22.1-1")})
     assert detail(admin, item)["can_resolve"]
+
+
+def test_verification_requires_a_vendor_verdict_for_every_installed_version(fleet, issuer, tmp_path):
+    """One upgraded kernel must not clear a second copy with a version the vendor cannot compare."""
+    admin, _, sessions = fleet
+    job = enroll(admin, tiers=["software"])["jobs"]["software"]
+    bundle = manifest()
+    bundle["catalogs"] = [{
+        "distro": "rhel", "release": "9.4",
+        "notices": [{"package": "kernel-core", "advisory_id": "EXAMPLE-1", "cves": [], "severity": "high",
+                     "status": "affected", "fix": "0:5.14.0-2.el9"}],
+    }]
+    assert admin.post(UPDATES + "/import", json=signed(issuer, bundle)).is_success
+
+    def inspect(*versions):
+        packages = "".join(f"rpm\tkernel-core\t{v}\tx86_64\tkernel-core\t{v}\n" for v in versions)
+        collect(sessions, tmp_path, job, {
+            "platform": "os\trhel\t9.4\t5.14.0-2.el9.x86_64\tx86_64\t1670000000\n",
+            "packages": packages, "components": "complete\n",
+        })
+
+    inspect("0:5.14.0-1.el9")
+    item = detail(admin, rows(admin)[0])
+    assert decide(admin, item, "verify").is_success
+    inspect("0:5.14.0-2.el9", "0:5.14.0-vendor-1")
+    results = admin.get("/api/assets/host/advisories").json()["items"]
+    assert {r["state"] for r in results} == {"fixed", "review"}
+    ambiguous = detail(admin, item)
+    assert not ambiguous["can_resolve"]
+    assert decide(admin, ambiguous, "resolve").status_code == 409
+    inspect("0:5.14.0-2.el9", "0:5.14.0-3.el9")
+    assert detail(admin, item)["can_resolve"]

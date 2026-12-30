@@ -161,10 +161,20 @@ def _positive(db, assignment, finding, row, latest_decision):
     if rule == "vendor_advisory":
         cache = db.get(SoftwareAdvisoryMatch, assignment.target_id)
         snap = updates.latest(db)
-        return bool(cache and cache.run_id == row.run_id and updates.freshness(snap) == "current"
-                    and cache.version == snap.version and any(
-                        all(m[k] == facts[k] for k in ("package", "arch", "advisory_id"))
-                        and m["state"] in {"fixed", "not_affected"} for m in cache.matches))
+        if (not cache or cache.run_id != row.run_id or updates.freshness(snap) != "current"
+                or cache.version != snap.version):
+            return False
+        inventory = db.get(SoftwareInventory, assignment.target_id)
+        if not inventory or inventory.run_id != row.run_id:
+            return False
+        # Co-installed versions share one finding. A single fixed copy cannot
+        # clear an unresolved, uncomparable or uncovered copy.
+        installed = {p["version"] for p in inventory.packages
+                     if p["name"] == facts["package"] and p["arch"] == facts["arch"]}
+        assessed = {m["version"] for m in cache.matches
+                    if all(m.get(k) == facts.get(k) for k in ("package", "arch", "advisory_id", "source"))
+                    and m["state"] in {"fixed", "not_affected"}}
+        return bool(installed and installed == assessed)
     if rule == "component_mismatch":
         inv = db.get(SoftwareInventory, assignment.target_id)
         return bool(inv and inv.run_id == row.run_id and
