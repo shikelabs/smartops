@@ -242,7 +242,7 @@ On `wardfinch`, deliver DET-01 through DET-17 first. Reuse WF-01 through WF-09 a
 | DET-14 | P0 | verified | Governance. Verify grouping, maintenance, expiring exceptions, trends and recovery. |
 | DET-15 | P0 | verified | Reports. Batch high-risk reminders and retain individual details, daily and weekly views. |
 | DET-16 | P0 | verified | Updates. Test signed online and offline bundles, fallback and controlled rollback. |
-| DET-17 | P0 | partial | Capacity. Verify 24 consecutive five-minute windows of mixed checks on 100 hosts without gaps, duplication or backlog. |
+| DET-17 | P0 | verified | Capacity. Verify 24 consecutive five-minute windows of mixed checks on 100 hosts without gaps, duplication or backlog. |
 | DET-18 | P1 | partial | Web. Check requests, settings, upstreams and recovery on Nginx, Caddy and Apache. |
 | DET-19 | P1 | planned | Certificates. Check expiry, trust chain, host names and renewal. |
 | DET-20 | P1 | planned | MySQL and MariaDB. Check connections, replication, slow query summaries, access and backups. |
@@ -280,6 +280,24 @@ For this backlog, `verified` means the documented scope passed local regression 
 - **DET-08/09** cover local account and privilege summaries, the collector’s authorized keys, selected files and static SSH settings. Verify other accounts, includes and conditional settings separately.
 - **DET-13** shows related findings within 30 minutes in the same authorized profile. Validate timing and counterevidence with operators before inferring a shared cause.
 
+### DET-17 capacity results
+
+The table shows the three passing two-hour tests on 30 December 2026. The first two overlapped. Load varied between tests, so use the timings to assess each run against its schedule. Each used one collection worker, four concurrent readers and 100 synthetic Linux hosts with 1,200 packages each. The fixture added 0 to 4 ms to the base delay per read. P95 measures a full health and log run across all 100 hosts.
+
+| Window (UTC) | Advisory input | Base delay | P95 duration | Longest queue wait |
+| --- | --- | ---: | ---: | ---: |
+| 16:45–18:45 | No catalog | 20 ms | 21.296 s | 106 ms |
+| 17:40–19:40 | Signed fixture | 20 ms | 21.710 s | 113 ms |
+| 20:25–22:25 | Signed fixture | 40 ms | 18.941 s | 101 ms |
+
+Each test completed 24 scheduled health and log runs and four scheduled identity and configuration runs. Software inventory ran once on schedule in the first two tests and once manually in the last test. Daily reconciliation ran once manually in each test. Manual runs covered tiers due outside the window. Per-host checks verified 3,000 SSH connections and 12,700 receipts per test, with no missing or duplicate five-minute windows, no remaining backlog and no remediation actions.
+
+The first 40 ms test (18:20–20:20 UTC) failed when one audit duration exceeded the interval allowed by its UTC timestamps. The worker now uses the same UTC bounds for the audit and run records. The two-hour rerun used the original acceptance criteria.
+
+Each passing signed test produced 12,000 matches and grouped 100 synthetic high-risk findings into one local reminder with no external delivery. The final test also confirmed complete evidence for all 100 hosts across the four schedules. PostgreSQL grew by about 14.7 MiB after enrollment, including the first package inventory. This excludes WAL and backups. Measure sustained growth separately.
+
+Version ordering passed 784 pairwise comparisons against dpkg and 91 active [upstream RPM cases](https://github.com/rpm-software-management/rpm/blob/master/tests/rpmvercmp.at). Field validation of real distributions and advisories remains open. Docker Hub authentication timed out during the pinned Center backend image build. Offline Linux inspection tests used the hash-verified Python lockfile.
+
 ### Reproduce locally
 
 Build Center and install the browser test dependencies. Use Chrome, a non-root account, PostgreSQL 16 tools, Redis and Center dependencies. The HTTPS and console tests use loopback. The Linux test needs a cached Docker image. No customer endpoint or production key is required.
@@ -288,7 +306,7 @@ Build Center and install the browser test dependencies. Use Chrome, a non-root a
 python -m pytest tests/test_inspection_*.py tests/verify_inspection_https.py
 python -m tests.verify_inspection_linux
 python tests/verify_inspection_console.py
-python tests/verify_inspection_capacity.py --scheduled --hosts 100 --width 4 --with-advisories
+python tests/verify_inspection_capacity.py --scheduled --hosts 100 --width 4 --with-advisories --delay-ms 40
 python tests/verify_postgres_restore.py
 ```
 

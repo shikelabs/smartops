@@ -242,7 +242,7 @@ API 字段、枚举、日志原文、命令、地址、技术标识和证据编�
 | DET-14 | P0 | verified | 风险治理。验证归并、维护窗口、例外期限、趋势和整改复核。 |
 | DET-15 | P0 | verified | 报告。高风险按批提醒，保留逐台明细、日报和周报。 |
 | DET-16 | P0 | verified | 更新。验证在线及离线签名包、失败保护和受控回退。 |
-| DET-17 | P0 | partial | 容量。100 台混合巡检连续 24 个五分钟窗口无漏检、重复和积压。 |
+| DET-17 | P0 | verified | 容量。100 台混合巡检连续 24 个五分钟窗口无漏检、重复和积压。 |
 | DET-18 | P1 | partial | Web。Nginx、Caddy、Apache 请求、配置、上游和恢复。 |
 | DET-19 | P1 | planned | 证书。核对有效期、证书链、域名和续期结果。 |
 | DET-20 | P1 | planned | MySQL 与 MariaDB。连接、复制、慢查询摘要、权限和备份。 |
@@ -280,6 +280,24 @@ API 字段、枚举、日志原文、命令、地址、技术标识和证据编�
 - **DET-08/09** 已覆盖本地账号和权限摘要、采集账号授权密钥、指定文件与静态 SSH 设置。其他账号、包含文件和条件设置需单独核实。
 - **DET-13** 显示同一授权配置内前后 30 分钟的关联风险。判断是否同源前，仍须由运维人员复核时间和反证。
 
+### DET-17 容量实测
+
+2026 年 12 月 30 日，本机有三组两小时测试通过验收。每组用一个采集工作进程，并发数为 4，连接 100 台模拟 Linux 主机，每台 1,200 个软件包。模拟端每次读取在基础延迟上另加 0 至 4 毫秒。P95 统计每批 100 台主机的健康与日志巡检耗时。前两组时段重叠，系统负载不同，耗时仅用于核对各组是否满足巡检周期。
+
+| 时段（UTC） | 公告输入 | 基础延迟 | 耗时 P95 | 最长排队 |
+| --- | --- | ---: | ---: | ---: |
+| 16:45–18:45 | 无公告库 | 20 ms | 21.296 s | 106 ms |
+| 17:40–19:40 | 签名模拟公告 | 20 ms | 21.710 s | 113 ms |
+| 20:25–22:25 | 签名模拟公告 | 40 ms | 18.941 s | 101 ms |
+
+每组定时完成 24 次健康与日志、4 次身份与配置。软件清单和每日对账各执行 1 次。前两组的软件清单按计划触发，最后一组的软件清单和三组的每日对账均因下次执行时间在窗口外而手动触发。每组共建立 3,000 次 SSH 连接，逐台核验共 12,700 条回执。五分钟窗口无遗漏或重复，结束时无积压，处置次数为零。
+
+首次 40 ms 测试（18:20–20:20 UTC）因一条审计耗时超过 UTC 起止时间允许的上限而未通过。采集程序改用同一组 UTC 起止时间生成审计记录和任务回执，按原标准重跑两小时。
+
+两组通过的签名测试各匹配 12,000 条记录，100 项模拟高风险合并为一条本地提醒，未向外投递。最后一组通过控制台使用的覆盖率查询确认 100 台主机四档证据齐全，PostgreSQL 数据库净增长约 14.7 MiB。这个数值从纳管后开始测量，包含首次写入软件清单的空间，不计 WAL 和备份，不能线性推算生产容量。
+
+软件版本排序另行核对了 784 对 dpkg 版本与 [RPM 上游测试](https://github.com/rpm-software-management/rpm/blob/master/tests/rpmvercmp.at)的 91 个有效样例。真实发行版与公告覆盖仍须现场核实。Docker Hub 认证超时，完整的锁定 Center 后端镜像构建仍待复验。离线 Linux 巡检测试已使用锁文件校验依赖。
+
 ### 本地复验
 
 先构建 Center 并安装浏览器测试依赖。准备 Chrome、非 root 账号、PostgreSQL 16 工具、Redis 及 Center 依赖。HTTPS 和控制台测试使用本机回环。Linux 验证需预先缓存 Docker 镜像。全程无需客户地址或生产密钥。
@@ -288,7 +306,7 @@ API 字段、枚举、日志原文、命令、地址、技术标识和证据编�
 python -m pytest tests/test_inspection_*.py tests/verify_inspection_https.py
 python -m tests.verify_inspection_linux
 python tests/verify_inspection_console.py
-python tests/verify_inspection_capacity.py --scheduled --hosts 100 --width 4 --with-advisories
+python tests/verify_inspection_capacity.py --scheduled --hosts 100 --width 4 --with-advisories --delay-ms 40
 python tests/verify_postgres_restore.py
 ```
 
