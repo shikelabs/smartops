@@ -554,6 +554,12 @@ async function test(browser, service) {
       await page.goto('http://wardfinch.test/?notification=1#approvals');
       await page.getByRole('button', { name: 'Review request', exact: true }).click({ timeout: 5000 });
       const review = page.getByRole('dialog');
+      const dismissReview = async () => {
+        // Ant Design moves focus after its opening transition. Screenshots can finish it early.
+        await review.and(page.locator(':focus-within')).waitFor();
+        await page.keyboard.press('Escape');
+        await review.waitFor({ state: 'hidden' });
+      };
       await review.getByText('edge-17', { exact: false }).waitFor();
       await review.getByText('192.0.2.17', { exact: false }).waitFor();
       await review.getByText('Reload Nginx', { exact: true }).waitFor();
@@ -572,8 +578,7 @@ async function test(browser, service) {
       await page.setViewportSize({ width: 390, height: 844 });
       await noOverflow();
       await approvalImage('approval-small');
-      await page.keyboard.press('Escape');
-      await review.waitFor({ state: 'hidden' });
+      await dismissReview();
       await language('zh-CN');
       await page.getByRole('button', { name: '核对申请', exact: true }).click();
       await review.getByText('Nginx 重载', { exact: true }).waitFor();
@@ -581,8 +586,7 @@ async function test(browser, service) {
       await approvalImage('approval-small-zh');
       await page.setViewportSize({ width: 1440, height: 970 });
       await approvalImage('approval-zh');
-      await page.keyboard.press('Escape');
-      await review.waitFor({ state: 'hidden' });
+      await dismissReview();
       await language('en-US');
       await page.getByRole('button', { name: 'Review request', exact: true }).click();
       assert.equal(decisions.length, 0);
