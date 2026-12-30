@@ -82,6 +82,8 @@ Security investigations use authorized records and controlled reads. Exclude off
 
 The [sign-in investigation](../../center/backend/app/services/login_investigation.py) links an SSH password failure, a successful sign-in for the same account and source, and an administrator group change for that account within 30 minutes. Across successful inspections it can reuse at most two cited precursors for the same job, asset and open incident. Cross-host counts include only currently authorized assets in the original failure batch with a matching source. Reports retain evidence references and omit accounts and source addresses. Report missing times, records and permissions. The sequence alone cannot establish compromise.
 
+**Related checks**　Incident details and exports show file and listener observations for authorized hosts in the same batch. Compare file fingerprints with a complete baseline published before the inspection. Listener scope requires consecutive valid observations from the same job within 24 hours. Missing permission or evidence yields an unknown result. See the [pilot review](architecture-review.md).
+
 [File integrity](../../center/backend/app/services/host_baselines.py) requires an explicit `linux_file_integrity` job. Workers check the bound target and collection permission before reading. Diagnostic follow-ups cannot add this template. The collector accepts fingerprints for two registered paths. Failed, incomplete or older-than-24-hour results cannot be published. The service binds each review to its evidence and current version, then rechecks permission. A unique asset and version pair prevents duplicate writes. The audit record commits in the same transaction.
 
 | Priority | Finding and current change | Before release |
@@ -166,6 +168,8 @@ Enter the publisher’s independently supplied SHA-256 to check the entire file 
 Distribute separate Center and Cloud executables. Customers need Center only. Keep `smartops-*` filenames, `SMARTOPS_*` settings, `/etc/smartops` and existing license entitlements. Legacy activation requires a new code and a signed installation token. Review pending changes again after reactivation. Include both languages of the [quick start](quick-start.md) in each package. Run `check` before installation and `health` afterwards. Completion messages identify the URL, configuration file and administrator field names without disclosing values.
 
 Show one actionable step at a time in the brief. Confirm licensing, connect a read-only host, then set up and run an inspection. Prioritize existing risks, pending decisions and uncertain actions. Administrators activate licenses and operators can inspect their status. A first understandable result within 15 minutes is a target for a timed pilot with new users.
+
+**First visit over a remote link.** Both consoles compress scripts and styles under `/assets/` and cache their versioned URLs for a year. The HTML entry point revalidates on each visit. With gzip enabled, Cloud’s initial JavaScript transfer fell from 1,214,754 to 381,941 bytes. Center stayed at 509,013 bytes. These measurements cover script bodies in the test images, excluding artwork, HTML and API traffic.
 
 ![First inspection guide with a single next step](../images/wardfinch-setup-en-US.png)
 

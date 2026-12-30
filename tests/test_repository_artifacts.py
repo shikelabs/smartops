@@ -1570,18 +1570,22 @@ def test_center_error_tips_include_a_safe_diagnostic_summary() -> None:
     assert "setIdempotencyKey(newIdempotencyKey())" in execution_source
 
 
-def test_center_frontend_optimizes_hashed_assets_for_remote_delivery() -> None:
-    nginx = (ROOT / "center/frontend/nginx.conf").read_text()
-    vite = (ROOT / "center/frontend/vite.config.ts").read_text()
-
-    for required in (
-        "gzip on;",
-        "gzip_vary on;",
-        "location ^~ /assets/",
-        "Cache-Control \"public, max-age=31536000, immutable\"",
-    ):
-        assert required in nginx
+@pytest.mark.parametrize("role", ["center", "cloud"])
+def test_frontend_compression_and_immutable_caching_are_limited_to_hashed_assets(role) -> None:
+    nginx = (ROOT / f"{role}/frontend/nginx.conf").read_text()
+    assets = re.search(r"location \^~ /assets/\s*\{([^}]+)\}", nginx)
+    assert assets
+    for required in ("gzip on;", "gzip_vary on;", "application/javascript", "text/css",
+                     'Cache-Control "public, max-age=31536000, immutable"', "try_files $uri =404;"):
+        assert required in assets[1]
+    remainder = nginx.replace(assets[0], "")
+    assert "gzip on;" not in remainder and "immutable" not in remainder
+    assert re.search(r'location /\s*\{[^}]*Cache-Control "no-cache"', nginx)
     assert "expires 1y;" not in nginx
+
+
+def test_center_frontend_keeps_vendor_dependencies_separate() -> None:
+    vite = (ROOT / "center/frontend/vite.config.ts").read_text()
     for required in ("manualChunks", "vendor:", "'react'", "'antd'", "'lucide-react'"):
         assert required in vite
 
