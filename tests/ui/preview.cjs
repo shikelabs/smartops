@@ -14,7 +14,8 @@ module.exports = async function reviewPreview(browser) {
   });
   const kit = process.env.WARDFINCH_DESIGN_KIT;
   const installer = process.env.WARDFINCH_BUNDLE_DOCS;
-  const guides = installer ? ['quick-start'] : ['design-review', 'architecture-review', 'implementation-plan', 'quick-start'];
+  const manuals = ['quick-start', 'host-inspections', 'security-updates'];
+  const guides = installer ? manuals : ['design-review', 'architecture-review', 'implementation-plan', ...manuals];
   assert(!(kit && installer));
   const file = pathToFileURL(
     kit ? path.resolve(kit, 'index.html') : path.resolve(installer || path.join(__dirname, '../../docs'), 'wardfinch-preview.html'),

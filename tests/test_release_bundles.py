@@ -64,7 +64,7 @@ def test_single_file_bundle_verifies_and_extracts_platform_payload(tmp_path: Pat
     payload = target / f"smartops-{platform}-1.2.3-test"
     assert (payload / "bundle.env").is_file()
     tour = (payload / "docs/wardfinch-preview.html").read_text()
-    assert set(re.findall(r'data-guide="([\w-]+)"', tour)) == {"quick-start"}
+    assert set(re.findall(r'data-guide="([\w-]+)"', tour)) == {"quick-start", "host-inspections", "security-updates"}
     assert "brand/preview.html" not in tour and "frontend_shared" not in tour
     assert not (payload / "docs/en-US/implementation-plan.md").exists()
     scenes = re.findall(r"^  \['([a-z-]+)',", tour, re.M)
@@ -76,6 +76,15 @@ def test_single_file_bundle_verifies_and_extracts_platform_payload(tmp_path: Pat
         quick_start = payload / "docs" / locale / "quick-start.md"
         assert "WardFinch" in quick_start.read_text()
         assert (ROOT / "docs" / locale / "quick-start.md").read_bytes() == quick_start.read_bytes()
+        assert "host-inspections.md" in quick_start.read_text()
+        for name in ("host-inspections", "security-updates"):
+            relative = f"docs/{locale}/{name}.md"
+            guide = (payload / relative).read_bytes()
+            assert guide == (ROOT / relative).read_bytes()
+            assert f"{hashlib.sha256(guide).hexdigest()}  ./{relative}" in sums
+            for href in re.findall(r"\]\(([^)#]+)", guide.decode()):
+                if not href.startswith("https://"):
+                    assert (quick_start.parent / href).is_file(), href
         for relative in re.findall(r"\]\((\.\./[^)#]+)", quick_start.read_text()):
             assert (quick_start.parent / relative).is_file(), relative
         for scene in scenes:

@@ -26,6 +26,10 @@ When a change is needed, an operator can request approval for a supported playbo
 
 ## What WardFinch checks
 
+[Linux host inspections](docs/en-US/host-inspections.md) add 38 distinct local rules across health, logs, identity, configuration and software. Preview and enable them per host in **Security Center → Host inspections**. Compare installed packages with [signed vendor advisory data](docs/en-US/security-updates.md) in Center. Configure a trusted source or import a signed file to see advisory coverage.
+
+The original templates remain available independently.
+
 | Supported asset | Built-in detection | Rules |
 | --- | --- | ---: |
 | Linux host | Failed SSH password logins and high disk usage | 2 |

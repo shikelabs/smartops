@@ -8,7 +8,11 @@ Import a signed JSON file in Security Center or POST its bytes to `/api/security
 
 A successful update takes effect in the advisory view immediately. Scheduled software inspections refresh matches and risk findings. Rejected updates leave the current snapshot intact. Expired data and missing catalog coverage stay visible. To recover from a data error, republish previously reviewed content with a higher version, fresh dates and `rollback_of` set to the current version.
 
+The [host inspection guide](host-inspections.md) explains the evidence behind each package result.
+
 ## Publisher workflow
+
+Use calendar dates in `YYYY-MM-DD` for `support_end`. List each CVE once per notice. For the same package and advisory, provide either one `all` record or separate architecture records without overlap.
 
 Review distribution notices on an isolated release machine. Map [Ubuntu USNs](https://documentation.ubuntu.com/security/security-updates/oval/), the [Debian tracker](https://security-team.debian.org/security_tracker.html), [Red Hat CSAF/VEX](https://access.redhat.com/security/data) or each derivative's own errata to the format below. Preserve issuer attribution, redistribution terms, architecture and maintenance branch. Do not reuse RHEL assessments on derivatives. No production feed or signing key ships in this checkout.
 

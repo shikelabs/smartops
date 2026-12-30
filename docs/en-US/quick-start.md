@@ -98,6 +98,10 @@ For a sign-in investigation, select **Open investigation** in the brief. Check t
 
 If the brief flags a break between log batches, open **Security Center → Identity security → Check continuity**. Check host clocks, log rotation and inspection frequency. The template reads the last 1,000 lines. Shorten the interval on busy hosts and review the original logs for any past gaps. Rerun the inspection after replacing a host or changing its SSH port.
 
+### Inspect Linux health, logs and software
+
+After the first connection succeeds, open **Security Center → Host inspections**. Preview the four schedules on one host, enable the profile and run each tier once. Check the host's **Checks** and **Software** tabs. Configure [signed advisory updates](security-updates.md) separately. See [Linux host inspections](host-inspections.md) for evidence gaps and verification.
+
 ### Optional Linux file checks
 
 Under **Security Center → Host baselines**, select an authorized host and choose **Add file inspection**. Check the scope of the separate `linux_file_integrity` job. Save it and run it from **Manage inspections**. It compares fingerprints for `/etc/hosts` and `/etc/ssh/sshd_config`. Existing basic inspections keep their scope.

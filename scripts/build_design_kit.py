@@ -11,7 +11,8 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 DOCS = ROOT / "docs"
-PAGES = ("design-review", "architecture-review", "implementation-plan", "quick-start")
+MANUALS = ("quick-start", "host-inspections", "security-updates")
+PAGES = ("design-review", "architecture-review", "implementation-plan", *MANUALS)
 
 # A readable alternative to a browser-side Mermaid runtime. The source diagram
 # remains in the Markdown edition. Only the static HTML edition uses this list.
@@ -103,7 +104,11 @@ def stage_install_guides(output: Path) -> None:
     """Include the tour and its linked examples without internal review documents."""
     tour = (DOCS / "wardfinch-preview.html").read_text()
     tour = tour.replace("../frontend_shared/wardfinch", "brand/wardfinch")
-    tour = re.sub(r'<a data-guide="(?!quick-start")[\w-]+"></a>', "", tour)
+    tour = re.sub(
+        r'<a data-guide="([\w-]+)"></a>',
+        lambda match: match.group() if match[1] in MANUALS else "",
+        tour,
+    )
     tour = tour.replace('<a class="mark" href="brand/preview.html"></a>', "")
     (output / "brand").mkdir(parents=True)
     (output / "images").mkdir()
@@ -116,10 +121,11 @@ def stage_install_guides(output: Path) -> None:
         raise ValueError("Missing guided installation screens")
     images = set()
     for locale in ("zh-CN", "en-US"):
-        guide = DOCS / locale / "quick-start.md"
         (output / locale).mkdir()
-        shutil.copyfile(guide, output / locale / guide.name)
-        images.update(re.findall(r"\]\(\.\./images/(wardfinch-[a-zA-Z0-9-]+\.png)\)", guide.read_text()))
+        for name in MANUALS:
+            guide = DOCS / locale / f"{name}.md"
+            shutil.copyfile(guide, output / locale / guide.name)
+            images.update(re.findall(r"\]\(\.\./images/(wardfinch-[a-zA-Z0-9-]+\.png)\)", guide.read_text()))
         for scene in scenes:
             suffix = "" if scene == "sign-in-report" else f"-{locale}"
             images.add(f"wardfinch-{scene}{suffix}.png")

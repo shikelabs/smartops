@@ -101,7 +101,8 @@
       <nav aria-label="资料 / Documents">
         <a data-guide="design-review"></a><a data-guide="architecture-review"></a>
         <a data-guide="implementation-plan"></a>
-        <a data-guide="quick-start"></a><a class="mark" href="brand/preview.html"></a>
+        <a data-guide="quick-start"></a><a data-guide="host-inspections"></a>
+        <a data-guide="security-updates"></a><a class="mark" href="brand/preview.html"></a>
       </nav>
     </footer>
   </article>
@@ -154,6 +155,8 @@ function render() {
     'architecture-review': en ? 'Architecture review' : '架构复核',
     'implementation-plan': en ? 'Implementation plan' : '实施计划',
     'quick-start': en ? 'Quick start' : '快速上手',
+    'host-inspections': en ? 'Host inspections' : '主机巡检',
+    'security-updates': en ? 'Advisory updates' : '公告更新',
   };
   document.querySelectorAll('[data-guide]').forEach(a => {
     a.href = locale + '/' + a.dataset.guide + '.' + document.documentElement.dataset.format;

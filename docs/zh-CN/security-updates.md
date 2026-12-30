@@ -8,7 +8,11 @@
 
 更新后公告页立即按新版本核对。后续软件巡检刷新匹配记录与风险发现。失败保留上一可信版本，过期和未覆盖单列。数据有误时使用已复核的旧内容、较高版本号和新有效期重新签发，`rollback_of` 填写当前版本号。
 
+在[主机巡检指南](host-inspections.md)中查看软件包结论所需的证据。
+
 ## 发布方流程
+
+`support_end` 使用 `YYYY-MM-DD` 格式。同一条记录中 CVE 编号不得重复。同一软件包的同一公告可使用一条 `all` 记录，或按架构分别提供互不重叠的记录。
 
 在隔离发布机复核发行版数据。把 [Ubuntu USN](https://documentation.ubuntu.com/security/security-updates/oval/)、[Debian 跟踪记录](https://security-team.debian.org/security_tracker.html)、[Red Hat CSAF/VEX](https://access.redhat.com/security/data) 或衍生版自己的勘误整理为下列格式。保留来源、授权条款、架构与维护分支。禁止直接沿用 RHEL 结论评估衍生版。仓库不附生产公告源和签名密钥。
 
