@@ -100,6 +100,22 @@ def test_worker_uses_one_connection_per_asset_and_returns_results_in_assignment_
     assert len(commands) == 8
 
 
+def test_capacity_audit_uses_the_same_interval_as_the_persisted_run(sessions, monkeypatch, tmp_path):
+    from itertools import count
+    from center.backend.app.worker import collection
+
+    # Simulate a change in the relationship between elapsed time and UTC, without
+    # changing the event loop clock or sleeping during this production worker test.
+    monkeypatch.setattr(collection, "time", SimpleNamespace(monotonic=count(0, 60).__next__))
+    connections(monkeypatch)
+    assert work(sessions, tmp_path)["status"] == "success"
+    with sessions() as db:
+        run = db.get(CollectionRun, "run")
+        audit = db.scalars(select(SystemAuditLog).where(SystemAuditLog.event_type == "collection_capacity")).one()
+        assert audit.payload["duration_ms"] == int((run.ended_at - run.started_at).total_seconds() * 1000)
+        assert audit.payload["queue_wait_ms"] == int((run.started_at - run.created_at).total_seconds() * 1000)
+
+
 @pytest.mark.parametrize("change", ["endpoint", "assignment", "credential", "lease", "license"])
 def test_worker_discards_output_and_stops_when_binding_changes_during_first_read(
     sessions, tmp_path, monkeypatch, change,

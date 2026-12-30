@@ -304,10 +304,12 @@ class CollectionRunRepository:
         lease_token: str | None = None,
         asset_results: list[dict[str, object]] | None = None,
         evidence_refs: list[str] | None = None,
+        *,
+        ended_at: datetime | None = None,
     ) -> CollectionRun | None:
         if status not in TERMINAL_COLLECTION_RUN_STATUSES:
             return None
-        ended_at = datetime.now(timezone.utc)
+        ended_at = ended_at or datetime.now(timezone.utc)
         statement = update(CollectionRun).where(
             CollectionRun.run_id == run_id,
             CollectionRun.status == "running",

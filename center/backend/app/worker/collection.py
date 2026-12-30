@@ -147,7 +147,6 @@ def run_collection_job_worker(
     if not lease_token:
         raise CollectionExecutionError(f"collection run lease missing: {run_id}")
 
-    started = time.monotonic()
     try:
         with defer_collection_result_commits(session):
             results = execute_claimed_collection_run(
@@ -166,16 +165,21 @@ def run_collection_job_worker(
         status = _aggregate_status(results)
         success_assets = sum(1 for result in results if result.status == "success")
         failed_assets = len(results) - success_assets
+        ended_at = None
         if isinstance(executor, DatabaseSSHCommandExecutor):
             def utc(value: datetime) -> datetime:
                 return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
 
-            wait = utc(claimed_run.started_at) - utc(claimed_run.created_at)
             queued = session.scalar(select(func.count()).select_from(CollectionRun).where(CollectionRun.status == "queued"))
+            # Capacity receipts are checked against persisted UTC bounds. Use the same
+            # end instant on both rows even if the wall clock drifts during collection.
+            started_at = utc(claimed_run.started_at)
+            ended_at = datetime.now(timezone.utc)
+            wait = started_at - utc(claimed_run.created_at)
             record_audit(session, "collection_capacity", {
                 "run_id": run_id, "asset_count": len(results), "queued_count": queued,
                 "queue_wait_ms": max(0, int(wait.total_seconds() * 1000)),
-                "duration_ms": int((time.monotonic() - started) * 1000),
+                "duration_ms": max(0, int((ended_at - started_at).total_seconds() * 1000)),
                 "ssh_connection_count": sum(row.ssh_connections for row in results),
             }, source="worker", result=status, object_type="collection_run", object_id=run_id)
         finished_run = repository.finish(
@@ -188,6 +192,7 @@ def run_collection_job_worker(
             lease_token=lease_token,
             asset_results=_asset_result_summaries(results),
             evidence_refs=_evidence_refs(results),
+            ended_at=ended_at,
         )
         if finished_run is None:
             raise CollectionExecutionError(f"collection run could not be finished: {run_id}")
