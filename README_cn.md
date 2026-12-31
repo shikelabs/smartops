@@ -1,12 +1,12 @@
 # 玄雀 WardFinch
 
-[English](README.md) · **简体中文** · [V2.0 实施计划](docs/zh-CN/implementation-plan.md)
+[English](README.md) · **简体中文** · [实施计划](docs/zh-CN/implementation-plan.md) · [V2.1 主机巡检进度](docs/zh-CN/implementation-plan.md#7-v21-主机综合巡检待办)
 
 **许可声明** · Copyright (c) 2026-2030 ShikeLabs。符合 [SLNC-1.0](LICENSE) 条件的用户可免费进行非商业学习、修改及再分发。许可包含 AI 企业排除条款。商业使用须[单独取得书面授权](COMMERCIAL.md)。[中文参考译本](LICENSE.zh-CN.md)
 
-**面向中小企业和系统集成商的 AI 运维与安全管家。** 玄雀按计划巡检 Linux 主机、Nginx 和 Caddy。管家简报会告诉你哪些巡检已经完成、哪些资产缺少证据、哪些风险需要你处理。
+**面向中小企业和系统集成商的 AI 运维与安全管家。** 打开管家简报，查看业务系统是否正常、哪些风险需要处理。玄雀通过只读 SSH 巡检 Linux 主机，检查资源、异常日志、配置变化和软件版本，也提供 Nginx 和 Caddy 专项巡检。
 
-[离线界面预览](docs/wardfinch-preview.html#zh-CN/brief) · [快速上手](docs/zh-CN/quick-start.md) · [架构与产品设计评审](docs/zh-CN/design-review.md) · [品牌标志](docs/brand/preview.html) · [产品路线图](#产品路线图)
+[快速上手](docs/zh-CN/quick-start.md) · [检查范围](#自动巡检与安全检测) · [离线界面预览](docs/wardfinch-preview.html#zh-CN/brief) · [架构与产品设计评审](docs/zh-CN/design-review.md) · [品牌标志](docs/brand/preview.html) · [产品路线图](#产品路线图)
 
 ![玄雀管家简报分开展示运维状态和身份安全](docs/images/wardfinch-brief-zh-CN.png)
 
@@ -24,9 +24,26 @@
 
 ## 自动巡检与安全检测
 
-[Linux 主机巡检](docs/zh-CN/host-inspections.md)新增 38 条独立的本地规则，覆盖健康、日志、身份、配置和软件。在「安全中心 → 主机巡检」选择主机，预览后启用。Center 在本地对照[已签名的厂商公告数据](docs/zh-CN/security-updates.md)核对软件包。配置可信来源或导入签名文件后才能查看公告覆盖情况。
+### Linux 主机巡检
 
-原有的采集模板仍可独立使用。
+管理员按主机选择[巡检档位](docs/zh-CN/host-inspections.md)。四档共用 **14 个只读检查项、38 条本地规则**。主机无需安装代理，升级后已有任务的采集范围保持不变。
+
+| 频率 | 巡检档位 | 主要检查内容 |
+| --- | --- | --- |
+| 每 5 分钟 | 健康与日志 | CPU、内存、磁盘、服务状态，以及内存耗尽、I/O 错误和进程崩溃等日志 |
+| 每 30 分钟 | 身份与配置 | 认证异常、本地账号与权限、SSH 设置、关键文件、TCP 监听和防火墙摘要 |
+| 每 6 小时 | 软件清单 | 发行版、内核、dpkg 或 RPM 软件包变更及 15 类关键组件的版本证据 |
+| 每天 | 每日对账 | 重新核对软件清单，检查系统重启标记 |
+
+在「主机 → 软件」查看 OpenSSH、Nginx、Java 等组件的已安装版本和运行版本证据。仅凭进程名无法判断运行版本。展开「组件暂无证据」查看还需要核实的组件。
+
+在「安全公告」按包名、源包、公告编号或 CVE 检索。Center 未预设生产公告源。请先核实发布方公钥，再[配置 HTTPS 更新或导入离线签名公告](docs/zh-CN/security-updates.md)。**未匹配到适用公告的软件包，安全状态仍然未知。**
+
+![示例主机有一个软件包受影响，另有两个软件包未匹配到适用公告](docs/images/wardfinch-advisories-zh-CN.png)
+
+### 独立采集模板
+
+「自动巡检」中的[采集模板](center/backend/app/collector/templates.py)使用 [11 条内置规则](aiops_common/rules.py)，可单独启用。
 
 | 支持的资产 | 内置检测项 | 规则数 |
 | --- | --- | ---: |
@@ -34,7 +51,11 @@
 | Nginx | HTTP 5xx 响应、上游超时、服务未运行、配置校验失败 | 4 |
 | Caddy | HTTP 5xx 响应、上游异常、TLS 证书异常、服务未运行、配置校验失败 | 5 |
 
-现有[采集模板](center/backend/app/collector/templates.py)为 [11 条内置规则](aiops_common/rules.py)提供数据。在「安全中心 → 检测规则」查看版本、证据来源和定时计划范围。Linux 支持传统文本日志和 journald。数据库、容器、网络设备和云账号等也可以登记到资产目录，自动巡检需要相应的适配器。
+在「安全中心 → 检测规则」分别查看主机巡检和采集模板的覆盖范围。Linux 支持文本日志和 journald。数据库、容器、网络设备和云账号可以登记到资产目录，专项巡检需要相应的适配器。
+
+### 日常使用
+
+- **复核风险。** 在「主机巡检 → 风险」查看证据、缺口和关联记录。管理员可以设置有期限的维护或例外。整改后重新巡检，用新证据确认恢复。主机巡检报告支持按日或近七天汇总并导出 CSV。
 
 - **主机基线。** 可单独启用 Linux 文件巡检。管理员核对首次结果后，后续巡检会标出关键文件变化。简报可直达复核页。恢复上一版仅更新比对标准。
 - **网络监听。** 单独启用 Linux TCP 监听巡检，对比同一任务最近两次的分类数量。全地址监听增加时核对服务变更和防火墙策略。地址和端口清单留在主机上。
@@ -78,26 +99,27 @@ flowchart TB
 1. **选择安装包。** 客户使用 `smartops-center-linux-amd64-<version>.run`，服务方在独立主机上使用 `smartops-cloud-linux-amd64-<version>.run`。运行环境需要 Linux amd64、Docker Engine 24 或更高版本和 Docker Compose v2。
 2. **先校验，再安装。** 在云授权后台「发布包」生成首次安装命令。先核对整包校验值，运行 `verify --require-signed` 和 `check --cloud-url`，随后按[单文件安装包部署指南](docs/single_package_deployment_guide.md)校验签名、填写配置、安装并检查健康状态。将 `SMARTOPS_CLOUD_URL` 指向专用网络上的云端 API 地址。两端后端 API、PostgreSQL 和 Redis 均不应直接暴露到公网。详见[分离部署说明](docs/split_deployment_guide.md)。
 3. **接入第一台资产。** 按[管家简报引导](docs/zh-CN/quick-start.md)确认许可，接入一台授权的 Linux 主机并测试只读连接。
-4. **确认自动采集。** 在**自动巡检**中创建并启用定时计划。运行一次，查看**安全中心**的认证证据。首次定时调度后核对**管家简报**的自动巡检状态。需要在后台以外接收提醒时，配置通知渠道。
+4. **启用主机巡检。** 管理员打开「安全中心 → 主机巡检 → 新建巡检配置」，选择这台主机和需要的档位。点击「预览采集」，核对权限与范围后选择「启用巡检配置」。
+5. **核对采集结果。** 在「巡检配置」中逐档选择「立即运行」。打开「主机 → 检查项」查看权限不足或工具缺失等提示。CPU、I/O 等待和日志连续性至少需要两次采集。证据齐全的主机也可能存在高风险。
+6. **按需添加模板。** 在「自动巡检」中单独创建 Linux、Nginx 或 Caddy 定时任务。首次定时执行后，到「管家简报」确认自动巡检状态。
 
 完整验收步骤及旧版在线包的兼容部署方式见[部署指南](docs/deployment_guide.md)。已有环境请参考[升级指南](docs/upgrade_guide.md)。
 
 ## 产品路线图
 
-[100 台试点](docs/zh-CN/implementation-plan.md)仅安排只读巡检。[第三轮复核](docs/zh-CN/architecture-review.md)列出了本地实测结果，以及客户网络、首次使用、调查准确度和发布签名的待验项。远程变更默认关闭。
+[100 台模拟主机的本地验收](docs/zh-CN/implementation-plan.md#det-17-容量实测)覆盖连续 24 个五分钟窗口。复测共核验 12,700 条回执，无漏检、重复或积压。客户网络负载和真实发行版公告覆盖仍需现场验证。详见[架构与性能复核](docs/zh-CN/architecture-review.md)。
 
 | 阶段 | 能力范围 |
 | --- | --- |
-| 已实现 | 管家简报、定时采集、统一检测 Agent、按许可提供的 AI 诊断、人工审批、受控执行、结果验证和报告。 |
-| 分支预览 | 安装预检、首次巡检引导、Linux 身份与文件检查、跨主机登录调查及文件与监听证据复核、双语提醒、投递记录和周报。 |
-| 设计提案 | 在现有检测 Agent 下划分九个专项。首批拟验证身份和主机安全，再接入网络和日志分析。后续覆盖容器、补丁管理、数据库、Web 服务和性能分析。 |
-| 后续规划 | 跨巡检批次关联多台主机的风险发现，评估变更对业务依赖的影响，整改后复核相关服务。 |
+| 分支已实现 | 四档 Linux 巡检、软件清单和签名公告匹配、登录调查、风险复核、双语提醒与报告。远程变更默认关闭。 |
+| 待验证和扩展 | 各发行版公告覆盖、更多账号的 SSH 授权、条件配置，以及跨主机关联线索的准确性。 |
+| 后续规划 | 数据库和容器专项检查、应用依赖清单、证书与备份检查、变更影响评估。 |
 
-[专项检测 Agent 架构设计](docs/agent_architecture.md#专项检测-agent-架构设计)说明了九个专项如何共享运行时并独立调度。目前这些专项尚未接入生产。
+[专项检测 Agent 架构设计](docs/agent_architecture.md#专项检测-agent-架构设计)中的九个专项将共享现有运行时，目前仍处于设计阶段。
 
 ## 开发与发布
 
-安装 Pandoc 后，在仓库根目录执行 `python scripts/build_design_kit.py` 可生成 `dist/WardFinch-Design-Kit.zip`。解压后打开 `WardFinch/index.html`，即可离线查看双语界面、标志、设计与架构评审、实施计划和快速上手指南。阅读时无需安装 Pandoc。
+安装 Pandoc 后，在仓库根目录执行 `python scripts/build_design_kit.py` 可生成 `dist/WardFinch-Design-Kit.zip`。解压后打开 `WardFinch/index.html`，即可离线浏览双语界面、标志、设计与架构评审、实施计划、快速上手、主机巡检和安全公告更新指南。阅读时无需安装 Pandoc。
 
 准备 Python 3.11 或更高版本、[本地中心依赖](center/backend/pyproject.toml)、[云端依赖](cloud/backend/pyproject.toml)、pytest、Rust/Cargo、Node.js 和 pnpm。在仓库根目录运行以下检查。
 

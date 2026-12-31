@@ -1,14 +1,14 @@
 # WardFinch
 
-**English** · [简体中文](README_cn.md) · [V2.0 implementation plan](docs/en-US/implementation-plan.md)
+**English** · [简体中文](README_cn.md) · [Implementation plan](docs/en-US/implementation-plan.md) · [V2.1 host inspection progress](docs/en-US/implementation-plan.md#7-v21-host-inspection-backlog)
 
 **License** · Copyright (c) 2026-2030 ShikeLabs. [SLNC-1.0](LICENSE) permits eligible users to study, modify and redistribute WardFinch for non-commercial purposes. AI-related exclusions apply. Commercial use requires [separate written authorization][commercial].
 
 [commercial]: COMMERCIAL.md
 
-**An AI-powered operations and security assistant for small and medium-sized businesses and systems integrators.** WardFinch monitors Linux hosts, Nginx and Caddy. The Operations Brief shows which inspections ran, where evidence is missing and which risks need a decision.
+**An AI-powered operations and security assistant for small and medium-sized businesses and systems integrators.** Open the Operations Brief to see which systems are healthy and which risks need a decision. WardFinch checks Linux resources, unusual log events, configuration changes and software versions over read-only SSH. It also provides dedicated Nginx and Caddy inspections.
 
-[Offline UI tour](docs/wardfinch-preview.html#en-US/brief) · [Quick start](docs/en-US/quick-start.md) · [Architecture and product design review](docs/en-US/design-review.md) · [Architecture and performance](docs/en-US/architecture-review.md) · [Brand mark](docs/brand/preview.html) · [Roadmap](#roadmap)
+[Quick start](docs/en-US/quick-start.md) · [What WardFinch checks](#what-wardfinch-checks) · [Offline UI tour](docs/wardfinch-preview.html#en-US/brief) · [Architecture and product design review](docs/en-US/design-review.md) · [Architecture and performance](docs/en-US/architecture-review.md) · [Brand mark](docs/brand/preview.html) · [Roadmap](#roadmap)
 
 ![WardFinch Operations Brief with separate inspection and identity security results](docs/images/wardfinch-brief-en-US.png)
 
@@ -26,9 +26,26 @@ When a change is needed, an operator can request approval for a supported playbo
 
 ## What WardFinch checks
 
-[Linux host inspections](docs/en-US/host-inspections.md) add 38 distinct local rules across health, logs, identity, configuration and software. Preview and enable them per host in **Security Center → Host inspections**. Compare installed packages with [signed vendor advisory data](docs/en-US/security-updates.md) in Center. Configure a trusted source or import a signed file to see advisory coverage.
+### Linux host inspections
 
-The original templates remain available independently.
+Administrators choose [schedules for each host](docs/en-US/host-inspections.md). The four schedules share **14 read-only checks and 38 distinct local rules**. Hosts need no agent. Existing jobs keep their scope after an upgrade.
+
+| Frequency | Schedule | What to look for |
+| --- | --- | --- |
+| Every 5 minutes | Health and logs | CPU, memory, disk, service status, out-of-memory events, I/O errors and crashes |
+| Every 30 minutes | Identity and configuration | Sign-in anomalies, local accounts and privileges, SSH settings, critical files, TCP listeners and firewall summaries |
+| Every 6 hours | Software inventory | Distribution, kernel, dpkg or RPM package changes and version evidence for 15 key components |
+| Daily | Daily reconciliation | A fresh software inventory and the system reboot marker |
+
+Under **Hosts → Software**, compare installed versions with evidence of running versions for components such as OpenSSH, Nginx and Java. Process names alone cannot establish running versions. Expand **components without evidence** to see what still needs verification.
+
+Search **Advisories** by package, source package, advisory ID or CVE. Center ships without a production advisory feed. Verify the publisher’s public key, then [configure HTTPS updates or import a signed file](docs/en-US/security-updates.md). **A package without a matching advisory has unknown security status.**
+
+![One affected package and two packages without a matching advisory on a sample Linux host](docs/images/wardfinch-advisories-en-US.png)
+
+### Independent collection templates
+
+The [collection templates](center/backend/app/collector/templates.py) in **Inspections** use [11 built-in rules](aiops_common/rules.py). You can enable these templates separately.
 
 | Supported asset | Built-in detection | Rules |
 | --- | --- | ---: |
@@ -36,7 +53,11 @@ The original templates remain available independently.
 | Nginx | HTTP 5xx responses, upstream timeouts, inactive service, invalid configuration | 4 |
 | Caddy | HTTP 5xx responses, upstream errors, TLS certificate errors, inactive service, invalid configuration | 5 |
 
-The [collection templates](center/backend/app/collector/templates.py) feed [11 built-in rules](aiops_common/rules.py). Open Security Center → Detection rules for versions, sources and scheduling coverage. Linux collection supports text logs and journald. You can also register databases, containers, network devices, and cloud accounts in the asset inventory. Automated checks require a compatible adapter.
+Open **Security Center → Detection rules** to check coverage by schedule and by template. Linux collection supports text logs and journald. You can also register databases, containers, network devices and cloud accounts. Dedicated checks require a compatible adapter.
+
+### Daily operations
+
+- **Review findings.** Open **Host inspections → Findings** to see evidence, gaps and related events. Administrators can set a time limit for maintenance or exceptions. After remediation, run the check again to verify recovery with fresh evidence. Export daily or seven-day host inspection summaries as CSV.
 
 - **Host baselines.** Opt in to Linux file checks. Once an administrator confirms the first observation, the brief links subsequent changes to a review page. Restoring an earlier baseline changes only the comparison reference.
 - **Compare TCP listeners.** Enable an independent Linux inspection and compare counts by address scope across two runs. Review service changes and firewall rules if wildcard listeners increase. Socket addresses and ports stay on the host.
@@ -80,26 +101,27 @@ Agent takeover starts at `off` on a fresh installation. The effective stage is t
 1. **Choose the installer.** Customers use `smartops-center-linux-amd64-<version>.run`. The Cloud operator uses `smartops-cloud-linux-amd64-<version>.run` on a separate host. You need Linux amd64, Docker Engine 24 or later, and Docker Compose v2.
 2. **Verify before installing.** Use **Releases** in Cloud to generate the first installation command. Compare the publisher checksum, then run `verify --require-signed` and `check --cloud-url` with the provider URL. Follow the [single-file installation guide](docs/en-US/installation.md) for signature verification, configuration, installation, and health checks. Set `SMARTOPS_CLOUD_URL` to the private Cloud API endpoint. Keep both backend APIs, PostgreSQL, and Redis off the public network. See [split deployment](docs/en-US/split-deployment.md).
 3. **Connect one asset.** Follow the [Operations Brief guide](docs/en-US/quick-start.md) to confirm licensing and test read-only access to one authorized Linux host.
-4. **Confirm automatic collection.** In **Inspections**, create and enable a recurring job. Run it once to check authentication evidence in **Security Center**. After the first scheduled run, confirm automatic coverage in **Operations Brief**. Configure notification channels if you want alerts outside Center.
+4. **Enable host inspections.** As an administrator, open **Security Center → Host inspections → New profile**. Select the host and schedules. Choose **Preview reads**, review the permissions and scope, then select **Enable profile**.
+5. **Check the evidence.** In **Profiles**, select **Run now** for each enabled schedule. Review missing tools or access under **Hosts → Checks**. CPU, I/O wait and log continuity need at least two samples. A host with complete evidence can still have high-risk findings.
+6. **Add templates as needed.** In **Inspections**, create a recurring Linux, Nginx or Caddy job. After its first scheduled run, confirm automatic coverage in the **Operations Brief**.
 
 For the full acceptance checklist and legacy online package, see the [deployment guide](docs/en-US/deployment.md). For an existing installation, see the [upgrade guide](docs/en-US/upgrade.md).
 
 ## Roadmap
 
-The [100-host pilot](docs/en-US/implementation-plan.md) uses read-only inspections. The [third review](docs/en-US/architecture-review.md) records local results and the remaining checks for customer networks, first-time users, investigation accuracy and release signing. Remote changes stay disabled by default.
+A [local test with 100 synthetic hosts](docs/en-US/implementation-plan.md#det-17-capacity-results) covered 24 consecutive five-minute windows. The rerun verified 12,700 check receipts with no missing or duplicate windows and no remaining backlog. Customer network loads and real distribution advisory coverage still need field validation. See the [architecture and performance review](docs/en-US/architecture-review.md).
 
 | Stage | Scope |
 | --- | --- |
-| Available | Operations brief, scheduled collection, shared detection agent, licensed AI diagnosis, human approval, controlled execution, verification, and reporting |
-| Branch preview | Installer preflight, guided first inspection, Linux identity and file checks, cross-host sign-in review with file and listener evidence, bilingual alerts, delivery history and reports. |
-| Design proposal | Nine specialist detectors under the existing detection agent. Start with identity and host security, followed by network and log analysis. Later domains include containers, patch management, databases, web services and performance. |
-| Planned | Correlate multi-host findings across inspection batches, evaluate dependencies before a change, and recheck the affected services after remediation. |
+| Implemented on this branch | Four Linux inspection schedules, software inventory, signed advisory matching, sign-in investigations, risk review, bilingual reminders and reports. Remote changes stay disabled by default. |
+| Further validation and coverage | Distribution catalogs, SSH keys for additional accounts, conditional settings and the accuracy of cross-host correlations. |
+| Planned | Database and container checks, application dependency inventories, certificate and backup checks, and change impact analysis. |
 
-The [specialist detection proposal](docs/en-US/agent-architecture.md#specialist-detection) describes how to add these capabilities without creating a separate runtime for every rule. The nine specialists are not deployed today.
+The [specialist detection proposal](docs/en-US/agent-architecture.md#specialist-detection) describes nine specialist detectors sharing one runtime. The nine specialists remain a design proposal.
 
 ## Development and release
 
-With Pandoc installed, run `python scripts/build_design_kit.py` from the repository root to create `dist/WardFinch-Design-Kit.zip`. Extract it and open `WardFinch/index.html` to browse the bilingual screens, logo, design and architecture reviews, implementation plan and quick start offline. Readers only need a browser.
+With Pandoc installed, run `python scripts/build_design_kit.py` from the repository root to create `dist/WardFinch-Design-Kit.zip`. Extract it and open `WardFinch/index.html` in a browser. The offline kit includes the bilingual tour, logo, design and architecture reviews, implementation plan, quick start, host inspections and advisory update guides.
 
 Run checks from the repository root with Python 3.11+, the [Center](center/backend/pyproject.toml) and [Cloud](cloud/backend/pyproject.toml) dependencies, pytest, Rust/Cargo, Node.js, and pnpm installed.
 
