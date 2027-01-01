@@ -11,7 +11,9 @@ type Finding = {
   finding_id: string; asset_id: string; rule_id: string; check_id: string; severity: string; state: string;
   subject: string; revision: number; run_id: string; observed_at: string; until?: string; expired: boolean;
 };
+type Citation = Pick<Finding, 'run_id' | 'check_id' | 'observed_at'>;
 type Detail = Finding & {
+  investigation: { support: Citation | null; counter: Citation | null; alternative: string | null };
   facts: Record<string, unknown>; policy: number | null; version: number; review_id: string; actions: string[];
   can_resolve: boolean; verification_run?: string; gaps: Record<string, string>;
   history: { action: string; at: string; reason?: string; until?: string; actor_id: number }[];
@@ -22,6 +24,8 @@ const levels = ['critical', 'high', 'medium', 'low'];
 const reasons = ['known_change', 'planned_work', 'compensating_control', 'business_need', 'incorrect_match'];
 const temporary = ['maintenance', 'exception', 'accept', 'false_positive'];
 const fields = [
+  'window_end', 'requests', 'successes', 'redirects', 'client_errors', 'server_errors', 'denied',
+  'limited', 'missing', 'missing_paths', 'kev_cves',
   'threshold', 'samples', 'count', 'window_minutes', 'first', 'last', 'continuity', 'before', 'after', 'previous', 'increase',
   'baseline', 'changes', 'connections', 'mode', 'configured', 'cpu_max', 'memory_max', 'users', 'admins', 'uid_zero',
   'keys', 'root', 'password', 'empty', 'publickey', 'complex', 'firewall', 'loopback', 'specific', 'wildcard',
@@ -43,7 +47,7 @@ export function Evidence({ data }: { data: Record<string, unknown> }) {
     }
     if (typeof v === 'object') return Object.entries(v).map(([key, item]) =>
       t(key, { defaultValue: key }) + ' ' + String(item)).join(' · ');
-    if (['last', 'first', 'newest', 'reboot_observed_at'].includes(k)) return formatChinaTime(String(v));
+    if (['last', 'first', 'newest', 'reboot_observed_at', 'window_end'].includes(k)) return formatChinaTime(String(v));
     if (k === 'boot_epoch') return formatChinaTime(new Date(Number(v) * 1000).toISOString());
     if (['continuity', 'state', 'reboot'].includes(k)) return <Status value={String(v)} />;
     if (['cpu', 'memory', 'disk', 'iowait', 'swap', 'inode', 'threshold', 'cpu_max', 'memory_max'].includes(k))
@@ -110,6 +114,7 @@ function Review({ request, admin, row, refresh }: Access & { row: Detail; refres
 }
 
 function advice(check: string) {
+  if (check.endsWith('_access')) return 'advice_web';
   if (['services', 'resources', 'processes', 'authentication', 'system_events'].includes(check)) return 'advice_' + check;
   return ['packages', 'components', 'platform', 'reboot'].includes(check) ? 'advice_software' : 'advice_configuration';
 }
@@ -124,6 +129,7 @@ function FindingDetail({ id, hosts, request, admin, onHost, onChange, revision, 
   const row = read.data;
   const names = new Map(hosts.map(h => [h.asset_id, h.hostname]));
   if (!row) return <Wait read={read} />;
+  const { support, counter, alternative } = row.investigation;
   return <div className="fleet-stack">
     <div><Status value={row.severity} /><Status value={row.state} />
       <h3>{t('rule_' + row.rule_id)}</h3>
@@ -132,14 +138,17 @@ function FindingDetail({ id, hosts, request, admin, onHost, onChange, revision, 
         <Button type="link" onClick={() => onHost(row.asset_id)}>{t('inquiry')} <ArrowRight size={14} /></Button>
       </div>
     </div>
-    <section className="fleet-block">
+    {support ? <section className="fleet-block">
       <div className="fleet-toolbar"><strong>{t('check_' + row.check_id)}</strong>
-        <small>{formatChinaTime(row.observed_at)}</small></div>
+        <small>{formatChinaTime(support.observed_at)}</small></div>
       <Evidence data={row.facts} />
       <small>{t('runVersion', { revision: row.revision, version: row.version })}
         {row.policy && ' · ' + t('advisoryVersion') + ' ' + row.policy}</small>
-      <small>{t('citation')} · <code>{row.run_id}</code></small>
-    </section>
+      <small>{t('citation')} · <code>{support.run_id}</code></small>
+      {alternative && <div><b>{t('alternativeCheck')}</b><p>{t('alternative_' + alternative)}</p></div>}
+      {counter && <div><b>{t('counterCheck')}</b><p>{t('counterHint')}</p>
+        <small>{formatChinaTime(counter.observed_at)} · <code>{counter.run_id}</code></small></div>}
+    </section> : <Alert showIcon type="warning" message={t('missingReceipt')} />}
     <Alert showIcon type="info" message={t('recommended')} description={t(advice(row.check_id))} />
     {Object.keys(row.gaps).length > 0 && <section><h4>{t('unknownEvidence')}</h4>
       <div className="fleet-actions">{Object.entries(row.gaps).map(([key, status]) =>

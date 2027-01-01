@@ -7,6 +7,7 @@ import {
   errorKey, Pages, pageSize, post, Status, Switcher, useRead, Wait, type Access, type Tier,
 } from './FleetCore';
 import { Evidence } from './FleetFindings';
+import { ExternalReports } from './ExternalReports';
 
 const dimensions = ['cpu', 'memory', 'swap', 'disk', 'inode', 'iowait'] as const;
 type Metric = typeof dimensions[number];
@@ -19,15 +20,17 @@ type Inventory = List<Package> & {
   changes: { name: string; kind: string; arch: string; before: string[]; after: string[] }[];
   change_count?: number; changed_at?: string;
 };
-const scopes = ['all', 'affected', 'review', 'unmatched'] as const;
+const scopes = ['all', 'affected', 'kev', 'review', 'unmatched'] as const;
 type Scope = typeof scopes[number];
 type Notice = {
   package: string; arch: string; state: string; version: string; severity: string | null; advisory_id: string | null;
-  cves: string[]; fix: string | null; source: string; compared_version: string | null;
+  cves: string[]; kev_cves?: string[]; fix: string | null; source: string; compared_version: string | null;
 };
 type Notices = List<Notice> & {
   inventory_status?: string; uncovered: number; support: string; support_end?: string; version?: number;
-  counts?: Record<Scope, number>;
+  counts?: Record<Exclude<Scope, 'kev'>, number>;
+  kev_count: number | null; lifecycle_count: number;
+  lifecycle: { package: string; arch: string; version: string; support: string; support_end: string | null }[];
 };
 type Check = {
   check_id: string; run_id: string | null; status: string; observed_at: string | null;
@@ -35,7 +38,7 @@ type Check = {
     files?: Record<string, { mode?: string; status: string }>;
     categories?: Record<string, { count: number; first: string; last: string }>;
     items?: Record<string, Record<string, unknown>>;
-    gaps?: string[]; capped?: boolean;
+    gaps?: string[] | boolean; capped?: boolean;
   };
   baseline?: { status: string; version: number; review_id?: string; changes: string[]; can_restore: boolean };
 };
@@ -109,7 +112,10 @@ function CheckView({ row, admin, request, base, refresh }: Panel & { row: Check;
       <div className="fleet-row" key={key}><span>{t('rule_' + key)} × {item.count}</span>
         <small>{formatChinaTime(item.first)} – {formatChinaTime(item.last)}</small></div>)}
     {details.capped && <small>{t('capped')}</small>}
-    {details.gaps?.length ? <small>{t('unknownEvidence')} · {details.gaps.map(k => t(k, { defaultValue: k })).join(' · ')}</small> : null}
+    {Array.isArray(details.gaps) && details.gaps.length > 0 &&
+      <small>{t('unknownEvidence')} · {details.gaps.map(k => t(k, { defaultValue: k })).join(' · ')}</small>}
+    {details.gaps === true && <small>{t('webGap')}</small>}
+    {name.endsWith('_access') && <small>{t('webHint')}</small>}
     {name === 'ssh_policy' && <small>{t('sshHint')}</small>}
     {name === 'accounts' && <small>{t('authHint')}</small>}
     {details.categories && <small>{t('logsHint')}</small>}
@@ -223,13 +229,25 @@ function Advisories({ base, request, revision }: Panel) {
       <div className="fleet-toolbar"><span>{t('advisoryData')} <Status value={data.status} /></span>
         {data.version && <small>v{data.version}</small>}</div>
       <div>{t('support')} <Status value={data.support} /> {data.support_end}</div>
+      {data.lifecycle?.length > 0 && <details className="fleet-block">
+        <summary>{t('lifecycleRows', { n: data.lifecycle.length, total: data.lifecycle_count })}</summary>
+        <small>{t('lifecycleHint')}</small>
+        {data.lifecycle.map(item => <div className="fleet-row" key={[item.package, item.version, item.arch].join(':')}>
+          <span><b>{item.package}</b><small>{item.version} · {item.arch}</small></span>
+          <span><Status value={item.support} />{item.support_end}</span>
+        </div>)}
+      </details>}
+      {data.status === 'current' && data.kev_count == null && <small>{t('kevMissing')}</small>}
       <small>{t('advisoryNotice')}</small>
       {data.status === 'current' && data.inventory_status === 'incomplete' &&
         <Alert type="info" showIcon message={t('partialSoftware')} />}
       {data.uncovered > 0 && <Alert type="warning" showIcon message={t('uncovered', { n: data.uncovered, count: data.uncovered })} />}
       {counts && <div className="fleet-switch fleet-notice-scopes" role="group" aria-label={t('noticeFilters')}>
-        {scopes.map(key => <button key={key} type="button" aria-pressed={scope === key}
-          onClick={() => { setScope(key); setPage(1); }}>{t('notices_' + key, { n: counts[key] })}</button>)}
+        {scopes.map(key => (key !== 'kev' || data.kev_count != null) &&
+          <button key={key} type="button" aria-pressed={scope === key}
+            onClick={() => { setScope(key); setPage(1); }}>
+            {t('notices_' + key, { n: key === 'kev' ? data.kev_count : counts[key] })}
+          </button>)}
       </div>}
       {!data.items.length && <Empty description={t(counts && (scope !== 'all' || query) ? 'noFilteredNotices' : 'noAdvisories')} />}
       {data.items.map(row => row.advisory_id === null ?
@@ -242,6 +260,8 @@ function Advisories({ base, request, revision }: Panel) {
             <span>{row.severity && <Status value={row.severity} />}<Status value={row.state} /></span>
           </div>
           {!!row.cves.length && <p>{row.cves.join(', ')}</p>}
+          {!!row.kev_cves?.length && <Alert type="warning" showIcon
+            message={t('kev_cves') + ' · ' + row.kev_cves.join(', ')} description={t('kevHint')} />}
           <Evidence data={{ package: row.package, version: row.version, arch: row.arch, source: row.source,
             compared_version: row.compared_version, fix: row.fix }} />
         </article>)}
@@ -250,7 +270,7 @@ function Advisories({ base, request, revision }: Panel) {
   </>;
 }
 
-const views = { metrics: Metrics, checks: Checks, software: Software, advisories: Advisories };
+const views = { metrics: Metrics, checks: Checks, software: Software, advisories: Advisories, external: ExternalReports };
 
 export function HostEvidence({ assetId, ...access }: HostProps) {
   const { t } = useTranslation('inspection');

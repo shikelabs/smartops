@@ -8,7 +8,9 @@ export type Request = <T>(path: string, options?: RequestInit) => Promise<T>;
 export type Access = { request: Request; admin: boolean };
 export type Host = Pick<AssetRow, 'asset_id' | 'hostname' | 'node_path' | 'tags'>;
 export const tiers = ['fast', 'security', 'software', 'daily'] as const;
-export type Tier = typeof tiers[number];
+export const webTiers = ['nginx', 'caddy', 'apache'] as const;
+export const inspectionTiers = [...tiers, ...webTiers] as const;
+export type Tier = typeof inspectionTiers[number];
 export type Profile = {
   profile_id: string; enabled: boolean; asset_ids: string[]; jobs: Partial<Record<Tier, string>>; tiers: Tier[];
 };
@@ -17,6 +19,7 @@ export type Coverage = {
   assets: { asset_id: string; status: string; tiers: Record<Tier, string> }[];
 };
 export type UpdateInfo = {
+  kev?: { catalog_version: string; count: number; released_at: number } | null;
   version: number | null; online: boolean; status: string; key_installed: boolean; expires_at?: string;
   issued_at?: string; installed_at?: string; catalogs: { distro: string; release: string; support_end: string | null }[];
 };
@@ -24,6 +27,8 @@ export type FleetReport = {
   days: number; as_of: string; start: string; coverage: Coverage; new: number; resolved: number;
   active_high: number; assets_affected: number; by_state: Record<string, number>; by_severity: Record<string, number>;
   trend: { date: string; new: number; resolved: number; upgraded: number }[];
+  rule_review: { rule_id: string; new: number; resolved: number; upgraded: number; reviewed: number;
+    false_positive: number; verification_failed: number }[];
 };
 export const pageSize = 20;
 

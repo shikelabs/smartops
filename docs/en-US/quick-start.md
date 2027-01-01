@@ -100,7 +100,7 @@ If the brief flags a break between log batches, open **Security Center → Ident
 
 ### Inspect Linux health, logs and software
 
-After the first connection succeeds, open **Security Center → Host inspections**. Preview the four schedules on one host, enable the profile and run each tier once. Check the host's **Checks** and **Software** tabs. Configure [signed advisory updates](security-updates.md) separately. See [Linux host inspections](host-inspections.md) for evidence gaps and verification.
+After the first connection succeeds, open **Security Center → Host inspections**. Preview the four core schedules on one host, enable the profile and run each tier once. Check the host's **Checks** and **Software** tabs. Configure [signed advisory updates](security-updates.md) separately. See [Linux host inspections](host-inspections.md) for evidence gaps and verification. If Web logs are authorized, preview the relevant server separately. See [security integrations](security-integrations.md) to review sanitized external reports.
 
 ### Optional Linux file checks
 

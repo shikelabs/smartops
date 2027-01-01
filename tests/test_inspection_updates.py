@@ -24,7 +24,7 @@ STATUS = "/api/assets/host/advisories"
 def manifest(version=7):
     now = int(time.time())
     return {
-        "schema": "wardfinch-security-v1", "version": version, "issued_at": now - 5,
+        "schema": "wardfinch-security-v2", "version": version, "issued_at": now - 5,
         "expires_at": now + 100000,
         "rules": [{"rule_id": "log_oom", "severity": "high"}],
         "catalogs": [{
@@ -43,7 +43,7 @@ def manifest(version=7):
 
 
 def signed(private, payload):
-    signature = private.sign(("wardfinch/security/v1\n" + canonical_json(payload)).encode())
+    signature = private.sign(("wardfinch/security/v2\n" + canonical_json(payload)).encode())
     return {"payload": payload, "signature": b64url_encode(signature)}
 
 

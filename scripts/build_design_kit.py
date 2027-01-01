@@ -11,7 +11,7 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 DOCS = ROOT / "docs"
-MANUALS = ("quick-start", "host-inspections", "security-updates")
+MANUALS = ("quick-start", "host-inspections", "security-updates", "security-integrations")
 PAGES = ("design-review", "architecture-review", "implementation-plan", *MANUALS)
 
 # A readable alternative to a browser-side Mermaid runtime. The source diagram

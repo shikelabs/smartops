@@ -3,7 +3,7 @@ import { Alert, Button, Checkbox, Drawer, Input, InputNumber, Popconfirm, Select
 import { Clock3, Play } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { formatChinaTime } from '../time';
-import { errorKey, post, tiers, type Access, type Host, type Profile, type Tier } from './FleetCore';
+import { errorKey, inspectionTiers, post, tiers, type Access, type Host, type Profile, type Tier } from './FleetCore';
 
 type Props = Access & { hosts: Host[]; profiles: Profile[]; onChange: () => void };
 const thresholds = { cpu: 90, memory: 90, swap: 90, inode: 90, iowait: 30 };
@@ -75,13 +75,14 @@ export function ProfileEditor({ hosts, profiles, request, onClose, onChange }: P
         <small>{t('schedule')}</small>
       </> : <fieldset className="fleet-stack" disabled={busy}>
         <strong>{t('tierSelection')}</strong>
-        <div className="fleet-options">{tiers.map(tier => <Checkbox disabled={busy} key={tier}
+        <div className="fleet-options">{inspectionTiers.map(tier => <Checkbox disabled={busy} key={tier}
           checked={enabled.includes(tier)} onChange={e => {
-            const next = tiers.filter(x => x === tier ? e.target.checked : enabled.includes(x));
+            const next = inspectionTiers.filter(x => x === tier ? e.target.checked : enabled.includes(x));
             setEnabled(next);
             const skip = unavailable(next);
             setTargets(targets.filter(key => !skip.has(key)));
           }}>{t('tier_' + tier)} · {t('cadence_' + tier)}</Checkbox>)}</div>
+        <small>{t('webHint')}</small>
         <div className="fleet-toolbar"><strong>{t('includeHosts')}</strong><span>{t('selection', { n: targets.length })}</span></div>
         <div className="fleet-controls">
           {groups.length > 0 && <Select value={group} aria-label={t('chooseGroup')} onChange={setGroup}

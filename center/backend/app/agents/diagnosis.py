@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import datetime, timezone
 from hashlib import sha256
+from time import monotonic
 from typing import Any
 
 from pydantic import Field
@@ -134,12 +135,14 @@ class DiagnosisAgent:
         repository = DiagnosisAnalysisRepository(self.session)
         analysis = repository.replay(request, diagnosis_context, context.task_id, request_id)
         if analysis is None:
+            started = monotonic()
             result = model_client.call(
                 workload="incident_diagnosis",
                 request_id=request_id,
                 context=diagnosis_context.model_dump(mode="json"),
                 response_type=DiagnosisResult,
             )
+            latency_ms = int(1000 * (monotonic() - started))
             if not isinstance(result, DiagnosisResult):
                 result = DiagnosisResult.model_validate(result)
             self._validate_result(result, diagnosis_context)
@@ -167,9 +170,11 @@ class DiagnosisAgent:
                 result,
                 context=diagnosis_context,
                 task_id=context.task_id,
+                step_id=context.step_id,
                 request_id=request_id,
                 is_final=result.requested_observation is None,
                 license_scope=license_scope,
+                latency_ms=latency_ms,
             )
         # Even on a race, the persisted decision is the single authoritative result.
         result = repository.result(analysis)
@@ -267,15 +272,10 @@ class DiagnosisAgent:
     @staticmethod
     def _validate_result(result: DiagnosisResult, context: DiagnosisContext) -> None:
         dynamic = context.dynamic_evidence
-        allowed_evidence = {
-            str(item["evidence_id"]) for item in dynamic.get("events", [])
-        }
-        cited = [item.evidence_id for item in result.evidence]
-        if len(cited) != len(set(cited)):
-            raise DiagnosisPolicyError("diagnosis contains duplicate evidence references")
-        unknown_evidence = sorted(set(cited) - allowed_evidence)
-        if unknown_evidence:
-            raise DiagnosisPolicyError("diagnosis references evidence outside the supplied context")
+        try:
+            result.validate_references(dynamic)
+        except ValueError as exc:
+            raise DiagnosisPolicyError(str(exc)) from exc
 
         assets = {str(item["asset_id"]): str(item["asset_type"]) for item in dynamic.get("assets", [])}
         templates = {
@@ -314,13 +314,6 @@ class DiagnosisAgent:
                 allowed = set((schemas.get(name) or {}).get("allowed") or [])
                 if allowed and value not in allowed:
                     raise DiagnosisPolicyError("diagnosis supplied a Playbook parameter outside its allowlist")
-        suggested_playbooks = {
-            item.playbook_id
-            for item in result.suggested_actions
-            if item.kind == "playbook" and item.playbook_id is not None
-        }
-        if not suggested_playbooks.issubset(set(recommended_ids)):
-            raise DiagnosisPolicyError("suggested Playbook is not present in recommended_playbooks")
         if result.needs_action and (not result.evidence or not result.recommended_playbooks):
             raise DiagnosisPolicyError("actionable diagnosis requires evidence and a registered Playbook")
         if not result.needs_action and result.recommended_playbooks:

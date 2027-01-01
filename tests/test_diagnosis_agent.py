@@ -128,8 +128,11 @@ def _actionable_result() -> DiagnosisResult:
         summary="现有证据表明 Nginx 配置检测失败，需要人工复核后执行配置检测 Playbook。",
         severity="high",
         confidence=0.9,
+        evidence_gaps=[],
         possible_causes=[
-            DiagnosisCause(category="configuration", summary="Nginx 配置存在语法错误", confidence=0.85)
+            DiagnosisCause(category="configuration", summary="Nginx 配置存在语法错误", confidence=0.85,
+                           supporting_evidence_ids=["evt_diag"], counter_evidence_ids=[],
+                           alternative_explanation=None)
         ],
         evidence=[
             DiagnosisEvidenceRef(evidence_id="evt_diag", summary="Nginx 配置检测返回失败")
@@ -165,7 +168,7 @@ def test_final_actionable_diagnosis_is_persisted_without_approval(session: Sessi
     assert analysis.agent_task_id == task.task_id
     assert analysis.evidence_revision == 2
     assert analysis.is_final is True
-    assert analysis.prompt_version == "diagnosis-v1"
+    assert analysis.prompt_version == "diagnosis-v3.zh-CN"
     assert analysis.response_payload["needs_action"] is True
     assert session.scalar(select(func.count()).select_from(ApprovalRequest)) == 0
     event = session.scalar(select(AgentEvent).where(AgentEvent.causation_id == task.task_id))
@@ -195,6 +198,7 @@ def test_diagnosis_observation_request_is_intermediate_and_creates_no_child_task
         summary="当前证据不足，需要补充主机基础观测。",
         severity="medium",
         confidence=0.45,
+        evidence_gaps=[],
         possible_causes=[],
         evidence=[DiagnosisEvidenceRef(evidence_id="evt_diag", summary="仅有配置失败结果")],
         suggested_actions=[
@@ -232,6 +236,30 @@ def test_stale_diagnosis_does_not_call_model_or_persist_analysis(session: Sessio
     assert session.scalar(select(func.count()).select_from(AIAnalysisRecord)) == 0
     event = session.scalar(select(AgentEvent).where(AgentEvent.causation_id == task.task_id))
     assert event is not None and event.event_type == "diagnosis.stale"
+
+
+@pytest.mark.parametrize("change", [
+    {"supporting_evidence_ids": ["evt_invented"]},
+    {"supporting_evidence_ids": []},
+    {"supporting_evidence_ids": ["evt_diag", "evt_diag"]},
+    {"counter_evidence_ids": ["evt_invented"]},
+    {"counter_evidence_ids": ["evt_diag"]},
+    {"counter_evidence_ids": ["evt_diag", "evt_diag"]},
+    {"evidence_gaps": ["missing audit records"]},
+    {"possible_causes": []},
+])
+def test_actionable_diagnosis_requires_traceable_and_complete_hypotheses(session, change):
+    task = _claimed_task(session)
+    valid = _actionable_result()
+    if "evidence_gaps" in change or "possible_causes" in change:
+        result = valid.model_copy(update=change)
+    else:
+        cause = valid.possible_causes[0].model_copy(update=change)
+        result = valid.model_copy(update={"possible_causes": [cause]})
+    with pytest.raises(ToolExecutionError, match="diagnosis_policy_violation"):
+        DiagnosisAgent(session, model_client=FakeDiagnosisModel(result)).run(task)
+    assert session.scalar(select(func.count()).select_from(AIAnalysisRecord)) == 0
+    assert session.scalar(select(func.count()).select_from(ApprovalRequest)) == 0
 
 
 def test_diagnosis_rejects_invented_evidence_reference(session: Session) -> None:
@@ -375,8 +403,52 @@ def test_completed_diagnosis_is_available_to_the_console_without_requeueing(
     result = analyze_incident("inc_diag", AIAnalyzeRequest(data_policy="strict"), session, None)
     assert result["analysis_id"] == output.output_summary["analysis_id"]
     assert result["approval_required"] is True
+    assert result["possible_causes"][0]["supporting_evidence_ids"] == ["evt_diag"]
+    assert result["evidence_gaps"] == []
+    assert result["investigation_metrics"]["latency_ms"] >= 0
+    assert result["investigation_metrics"]["round"] == 0
+    assert result["investigation_metrics"]["session_model_calls"] == 0
     assert len(model.calls) == 1
     assert session.scalar(select(func.count()).select_from(AgentTask)) == 1
+
+
+def test_public_metrics_use_only_the_validated_cloud_usage_for_this_diagnosis(session):
+    from center.backend.app.agents.model_client import ManagedAgentModelClient
+    from center.backend.app.services.incidents import analysis_to_dict
+
+    task = _claimed_task(session)
+    client = ManagedAgentModelClient(
+        cloud_url="https://placeholder.invalid", installation_token="lab-only", session_id=task.session_id,
+        session_factory=lambda: session,
+        transport=lambda *_args, **_kwargs: {
+            "workload": "incident_diagnosis", "request_id": "aireq:" + task.task_id,
+            "decision": _actionable_result().model_dump(),
+            "usage": {"prompt_tokens": 13, "completion_tokens": 8, "total_tokens": 21},
+        },
+    )
+    client._repository = AgentRuntimeRepository(session)
+    DiagnosisAgent(session, model_client=client).run(task)
+    analysis = session.scalar(select(AIAnalysisRecord))
+    metrics = analysis_to_dict(analysis)["investigation_metrics"]
+    assert metrics["session_model_calls"] == 1 and metrics["total_tokens"] == 21
+    assert set(metrics) == {"latency_ms", "round", "session_model_calls", "total_tokens"}
+    assert "lab-only" not in str(analysis.request_audit)
+
+
+def test_completed_diagnosis_with_tampered_hypothesis_cannot_be_replayed(session):
+    from center.backend.app.services.diagnosis_requests import request_diagnosis
+    from center.backend.app.services.manual_analysis import AnalysisConflict
+
+    task = _claimed_task(session)
+    DiagnosisAgent(session, model_client=FakeDiagnosisModel(_actionable_result())).run(task)
+    stored = session.scalar(select(AIAnalysisRecord))
+    stored.response_payload = {**stored.response_payload, "possible_causes": [
+        {**stored.response_payload["possible_causes"][0], "supporting_evidence_ids": ["evt_unrelated"]},
+    ]}
+    session.flush()
+    with pytest.raises(AnalysisConflict):
+        request_diagnosis(session, session.get(Incident, "inc_diag"), data_policy="strict")
+
 
 @pytest.mark.parametrize("when", ["before", "during", "replay"])
 def test_diagnosis_revalidates_license_scope_without_storing_customer_identity(session, when):

@@ -196,6 +196,13 @@ async function test(browser, service) {
       await checkDetails.locator('summary').press('Enter');
       await visible('Incident details · SSH password sign-in failed');
       await visible('Password authentication failed');
+      await visible('Supporting evidence');
+      await visible('Counterevidence');
+      await visible('Approved on-call work');
+      await visible('Confirm the duty roster');
+      await visible('Recognized device');
+      await visible('817 ms');
+      await visible('102 tokens');
       const exportUrl = await page.getByRole('link', { name: 'Download bilingual report' }).getAttribute('href');
       assert.equal(
         exportUrl,

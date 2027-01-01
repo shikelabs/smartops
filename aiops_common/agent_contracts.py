@@ -80,14 +80,21 @@ class SupervisorDecision(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+EvidenceId = Annotated[str, Field(min_length=1, max_length=64, pattern=r"\S")]
+DiagnosisNote = Annotated[str, Field(min_length=1, max_length=500, pattern=r"\S")]
+
+
 class DiagnosisCause(BaseModel):
     """诊断出的一个可能原因。"""
 
     model_config = ConfigDict(extra="forbid")
 
-    category: str = Field(max_length=100)
-    summary: str = Field(max_length=500)
+    category: str = Field(min_length=1, max_length=100)
+    summary: DiagnosisNote
     confidence: float = Field(ge=0, le=1)
+    supporting_evidence_ids: list[EvidenceId] = Field(min_length=1, max_length=20)
+    counter_evidence_ids: list[EvidenceId] = Field(max_length=20)
+    alternative_explanation: DiagnosisNote | None
 
 
 class DiagnosisEvidenceRef(BaseModel):
@@ -95,8 +102,8 @@ class DiagnosisEvidenceRef(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    evidence_id: str = Field(max_length=64)
-    summary: str = Field(max_length=500)
+    evidence_id: EvidenceId
+    summary: DiagnosisNote
 
 
 class SuggestedAction(BaseModel):
@@ -152,10 +159,47 @@ class DiagnosisResult(BaseModel):
     confidence: float = Field(ge=0, le=1)
     possible_causes: list[DiagnosisCause] = Field(max_length=10)
     evidence: list[DiagnosisEvidenceRef] = Field(max_length=20)
+    evidence_gaps: list[DiagnosisNote] = Field(max_length=10)
     suggested_actions: list[SuggestedAction] = Field(max_length=10)
     recommended_playbooks: list[RecommendedPlaybook] = Field(max_length=10)
     needs_action: bool
     requested_observation: RequestedObservation | None = None
+
+    def validate_references(self, dynamic: dict[str, Any]) -> None:
+        """Bind each hypothesis to distinct citations from this incident revision."""
+        if not isinstance(dynamic, dict) or not all(isinstance(dynamic.get(k, []), list) for k in ("assets", "events")):
+            raise ValueError("invalid diagnosis evidence context")
+        assets: set[str] = set()
+        for item in dynamic.get("assets", []):
+            asset = item.get("asset_id") if isinstance(item, dict) else None
+            if not isinstance(asset, str) or not asset.strip() or asset in assets:
+                raise ValueError("ambiguous diagnosis asset scope")
+            assets.add(asset)
+        available: set[str] = set()
+        for event in dynamic.get("events", []):
+            ref = event.get("evidence_id") if isinstance(event, dict) else None
+            if (not isinstance(ref, str) or not ref.strip() or ref in available
+                    or not isinstance(event.get("asset_id"), str) or event["asset_id"] not in assets):
+                raise ValueError("ambiguous evidence or asset outside the supplied context")
+            available.add(ref)
+        cited = {ref.evidence_id for ref in self.evidence}
+        if len(cited) != len(self.evidence):
+            raise ValueError("duplicate diagnosis evidence references")
+        if not cited <= available:
+            raise ValueError("diagnosis cited evidence outside the supplied context")
+        for cause in self.possible_causes:
+            support = cause.supporting_evidence_ids
+            counter = cause.counter_evidence_ids
+            references = set(support) | set(counter)
+            if not support or len(references) != len(support) + len(counter) or not references <= cited:
+                raise ValueError("hypothesis requires distinct, cited supporting and counter evidence")
+        recommended = {p.playbook_id for p in self.recommended_playbooks}
+        for advice in self.suggested_actions:
+            if ((advice.kind == "playbook" and advice.playbook_id not in recommended)
+                    or (advice.kind != "playbook" and advice.playbook_id is not None)):
+                raise ValueError("suggested Playbook must be an explicit recommendation")
+        if (self.needs_action or recommended) and (not self.possible_causes or self.evidence_gaps):
+            raise ValueError("remediation requires a supported hypothesis without unresolved evidence gaps")
 
 
 # ---------------------------------------------------------------------------

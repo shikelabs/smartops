@@ -18,7 +18,7 @@
 
 ### V2.1 主机巡检
 
-[主机巡检](host-inspections.md)沿用三个队列和现有采集进程。观测 Agent 可跟踪四档授权采集。[巡检引擎](../../center/backend/app/inspection/engine.py)在同一事务中保存整批规范化回执和本地风险，任务中断时将原覆盖标记为失效。规则判断无需调用模型。
+[主机巡检](host-inspections.md)沿用三个队列和现有采集进程。观测 Agent 可跟踪四个基础档与三个可选 Web 档的授权采集。[巡检引擎](../../center/backend/app/inspection/engine.py)在同一事务中保存整批规范化回执和本地风险，任务中断时将原覆盖标记为失效。规则判断无需调用模型。
 
 Center 后端与调度器可导入[签名公告](security-updates.md)，其他进程读取 Center 中已核验的快照。发布方收不到主机清单。风险复核不授予执行权限，停用配置会撤销采集范围并保留审计记录。
 
@@ -88,6 +88,8 @@ Center 后端与调度器可导入[签名公告](security-updates.md)，其他�
 ## 4. 开源组件与联网交付
 
 构建端已接入 Syft、OSV-Scanner 和独立的 Cosign 验证脚本，详见[发布流程](../../deploy/release/README.md)。osqueryi 和 TUF 仍是候选。建议由受控构建机联网，客户取得已验证的完整包。隔离环境仍需按许可约定安排心跳和托管模型连接。
+
+[安全组件接入](security-integrations.md)采用两条数据路径。隔离发布机将冻结的发行版数据、KEV 和支持期转为一份经审核的签名快照。客户侧仅在获授权的主机档位导入 CycloneDX、ECS 或 SARIF 摘要。外部文件不参与模型上下文、自动判定或处置。撤销档位会删除摘要。无需新队列、额外智能体或常驻扫描服务。
 
 | 阶段 | 组件与用途 | 启用条件 |
 |---|---|---|

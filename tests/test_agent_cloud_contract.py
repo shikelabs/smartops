@@ -26,8 +26,10 @@ def _diagnosis_decision(summary: str = "Nginx 配置存在异常") -> dict[str, 
         "summary": summary,
         "severity": "high",
         "confidence": 0.9,
+        "evidence_gaps": [],
         "possible_causes": [
-            {"category": "configuration", "summary": "Nginx 配置检测失败", "confidence": 0.85}
+            {"category": "configuration", "summary": "Nginx 配置检测失败", "confidence": 0.85,
+             "supporting_evidence_ids": ["evt_contract"], "counter_evidence_ids": [], "alternative_explanation": None}
         ],
         "evidence": [
             {"evidence_id": "evt_contract", "summary": "nginx -t 返回失败"}
@@ -122,13 +124,20 @@ def _cloud_client(monkeypatch, *, invalid_agent_response: bool = False):
     return client, installation["signed_license_token"], calls
 
 
+def _context(incident_id):
+    return {"incident_id": incident_id, "evidence_revision": 1, "dynamic_evidence": {
+        "assets": [{"asset_id": "fixture", "asset_type": "nginx"}],
+        "events": [{"asset_id": "fixture", "evidence_id": "evt_contract"}],
+    }}
+
+
 def test_agent_request_round_trips_through_cloud_typed_contract(monkeypatch) -> None:
     client, token, _calls = _cloud_client(monkeypatch)
     request_payload = {
         "workload": "incident_diagnosis",
         "request_id": "req_contract_1",
         "schema_version": "v1",
-        "context": {"incident_id": "inc_contract", "evidence_revision": 1},
+        "context": _context("inc_contract"),
     }
 
     response = client.post(
@@ -195,7 +204,7 @@ def test_agent_request_id_cannot_be_replayed_with_different_context(monkeypatch)
         json={
             "workload": "incident_diagnosis",
             "request_id": "req_context_lock",
-            "context": {"incident_id": "inc_a"},
+            "context": _context("inc_a"),
         },
     )
     replay = client.post(
@@ -204,7 +213,7 @@ def test_agent_request_id_cannot_be_replayed_with_different_context(monkeypatch)
         json={
             "workload": "incident_diagnosis",
             "request_id": "req_context_lock",
-            "context": {"incident_id": "inc_b"},
+            "context": _context("inc_b"),
         },
     )
 

@@ -200,10 +200,14 @@ class TestDiagnosisResult:
             summary="Nginx 配置错误导致 502",
             severity="high",
             confidence=0.85,
+            evidence_gaps=[],
             possible_causes=[
                 DiagnosisCause(
                     category="配置错误",
                     summary="upstream 地址配置不正确",
+                    supporting_evidence_ids=["evt_001"],
+                    counter_evidence_ids=[],
+                    alternative_explanation=None,
                     confidence=0.8,
                 )
             ],
@@ -236,13 +240,8 @@ class TestDiagnosisResult:
             summary="临时网络抖动，已自动恢复",
             severity="low",
             confidence=0.6,
-            possible_causes=[
-                DiagnosisCause(
-                    category="网络",
-                    summary="短暂网络延迟",
-                    confidence=0.5,
-                )
-            ],
+            evidence_gaps=[],
+            possible_causes=[],
             evidence=[],
             suggested_actions=[
                 SuggestedAction(
@@ -262,6 +261,7 @@ class TestDiagnosisResult:
             summary="需要更多信息",
             severity="medium",
             confidence=0.5,
+            evidence_gaps=[],
             possible_causes=[],
             evidence=[],
             suggested_actions=[],
@@ -293,6 +293,7 @@ class TestDiagnosisResult:
                 summary="test",
                 severity="unknown_level",
                 confidence=0.5,
+                evidence_gaps=[],
                 possible_causes=[],
                 evidence=[],
                 suggested_actions=[],
@@ -306,6 +307,7 @@ class TestDiagnosisResult:
                 summary="test",
                 severity="low",
                 confidence=1.5,
+                evidence_gaps=[],
                 possible_causes=[],
                 evidence=[],
                 suggested_actions=[],
@@ -315,7 +317,9 @@ class TestDiagnosisResult:
 
     def test_possible_causes_max_length(self) -> None:
         causes = [
-            DiagnosisCause(category="test", summary=f"cause {i}", confidence=0.5)
+            DiagnosisCause(category="test", summary=f"cause {i}", confidence=0.5,
+                           supporting_evidence_ids=["evt_001"], counter_evidence_ids=[],
+                           alternative_explanation=None)
             for i in range(11)
         ]
         with pytest.raises(ValidationError):
@@ -323,6 +327,7 @@ class TestDiagnosisResult:
                 summary="test",
                 severity="low",
                 confidence=0.5,
+                evidence_gaps=[],
                 possible_causes=causes,
                 evidence=[],
                 suggested_actions=[],
@@ -340,6 +345,7 @@ class TestDiagnosisResult:
                 summary="test",
                 severity="low",
                 confidence=0.5,
+                evidence_gaps=[],
                 possible_causes=[],
                 evidence=evidence,
                 suggested_actions=[],
@@ -357,6 +363,7 @@ class TestDiagnosisResult:
                 summary="test",
                 severity="low",
                 confidence=0.5,
+                evidence_gaps=[],
                 possible_causes=[],
                 evidence=[],
                 suggested_actions=actions,
@@ -370,6 +377,7 @@ class TestDiagnosisResult:
                 summary="test",
                 severity="low",
                 confidence=0.5,
+                evidence_gaps=[],
                 possible_causes=[],
                 evidence=[],
                 suggested_actions=[],
@@ -509,6 +517,7 @@ class TestAgentModelResponse:
             summary="test",
             severity="low",
             confidence=0.5,
+            evidence_gaps=[],
             possible_causes=[],
             evidence=[],
             suggested_actions=[],

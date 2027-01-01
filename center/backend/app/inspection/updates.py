@@ -2,13 +2,12 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
+from functools import cmp_to_key
 from http.client import HTTPException
-import json
 import os
 from pathlib import Path
-import re
 import time
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.error import URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -22,6 +21,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from aiops_common.crypto import b64url_decode, b64url_encode, canonical_json, sha256_hex
+from aiops_common.strict_json import object_from_bytes
 from center.backend.app.inspection.versions import compare
 from center.backend.app.models import SecurityAdvisory, SecurityUpdateSnapshot
 from center.backend.app.services.audit import record_audit
@@ -39,6 +39,9 @@ VENDORS = {
 TUNABLE = {"log_oom", "log_io", "log_kernel", "log_crash", "log_service", "log_readonly", "service_down",
            "cpu_high", "memory_high", "swap_high", "inode_high", "iowait_high", "disk_high", "log_clock"}
 Severity = Literal["low", "medium", "high", "critical"]
+Package = Annotated[str, Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9+_.-]{0,191}$")]
+Digest = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
+Cve = Annotated[str, Field(pattern=r"^CVE-[0-9]{4}-[0-9]{4,16}$")]
 
 
 class UpdateRejected(Exception):
@@ -54,9 +57,9 @@ class Strict(BaseModel):
 
 class Notice(Strict):
     advisory_id: str = Field(pattern=r"^[A-Z0-9][A-Z0-9_.:-]{2,79}$")
-    cves: list[str] = Field(max_length=512)
+    cves: list[Cve] = Field(max_length=512)
     severity: Severity
-    package: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9+_.-]{0,191}$")
+    package: Package
     arch: str = Field(default="all", pattern=r"^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,31}$")
     status: Literal["affected", "not_affected", "review"]
     fix: str | None = Field(default=None, max_length=160)
@@ -64,22 +67,60 @@ class Notice(Strict):
     @model_validator(mode="after")
     def valid(self):
         if (len(self.cves) != len(set(self.cves))
-                or any(not re.fullmatch(r"CVE-[0-9]{4}-[0-9]{4,16}", cve) for cve in self.cves)
                 or self.fix is not None and self.status != "affected"):
             raise ValueError
         return self
+
+
+class KnownExploited(Strict):
+    catalog_version: str = Field(pattern=r"^[0-9]{4}\.[0-9]{2}\.[0-9]{2}[a-z0-9.-]{0,16}$")
+    released_at: int = Field(gt=0)
+    sha256: Digest
+    cves: list[Cve] = Field(min_length=1, max_length=100_000)
+
+    @model_validator(mode="after")
+    def consistent(self):
+        date.fromisoformat(self.catalog_version[:10].replace(".", "-"))
+        if len(self.cves) != len(set(self.cves)):
+            raise ValueError
+        return self
+
+
+class SupportWindow(Strict):
+    """The distributor's support for a package interval [start, before)."""
+    package: Package
+    start: str = Field(min_length=1, max_length=160)
+    before: str = Field(min_length=1, max_length=160)
+    support_end: str
 
 
 class Catalog(Strict):
     distro: Literal["debian", "ubuntu", "rhel", "rocky", "almalinux"]
     release: str = Field(pattern=r"^[0-9]+(\.[0-9]+)*$", max_length=32)
     support_end: str | None = None
+    vendor_sha256: Digest | None = None
+    lifecycle: list[SupportWindow] = Field(default_factory=list, max_length=10_000)
     notices: list[Notice] = Field(max_length=140_000)
 
     @model_validator(mode="after")
     def consistent(self):
         if self.support_end is not None and date.fromisoformat(self.support_end).isoformat() != self.support_end:
             raise ValueError
+        manager = "deb" if self.distro in {"debian", "ubuntu"} else "rpm"
+        windows = {}
+        for window in self.lifecycle:
+            if (date.fromisoformat(window.support_end).isoformat() != window.support_end
+                    or compare(manager, window.start, window.before) >= 0):
+                raise ValueError
+            windows.setdefault(window.package, []).append(window)
+        for intervals in windows.values():
+            intervals.sort(key=cmp_to_key(lambda a, b: compare(manager, a.start, b.start)))
+            if any(compare(manager, left.before, right.start) > 0
+                   for left, right in zip(intervals, intervals[1:])):
+                raise ValueError
+        # Store validated intervals in package-manager order once, at import.
+        # Signature verification and the digest use the original payload.
+        self.lifecycle = [w for intervals in windows.values() for w in intervals]
         seen: dict[tuple[str, str], set[str]] = {}
         for notice in self.notices:
             arches = seen.setdefault((notice.advisory_id, notice.package), set())
@@ -87,7 +128,7 @@ class Catalog(Strict):
                 raise ValueError
             arches.add(notice.arch)
             if notice.fix is not None:
-                compare("deb" if self.distro in {"debian", "ubuntu"} else "rpm", notice.fix, notice.fix)
+                compare(manager, notice.fix, notice.fix)
         return self
 
 
@@ -97,7 +138,8 @@ class SeverityRule(Strict):
 
 
 class Manifest(Strict):
-    schema_id: Literal["wardfinch-security-v1"] = Field(alias="schema")
+    schema_id: Literal["wardfinch-security-v2"] = Field(alias="schema")
+    kev: KnownExploited | None = None
     version: int = Field(gt=0, lt=2**31)
     issued_at: int = Field(gt=0)
     expires_at: int = Field(gt=0)
@@ -109,6 +151,8 @@ class Manifest(Strict):
     def valid(self):
         now = int(time.time())
         rules = {rule.rule_id for rule in self.rules}
+        if self.kev and self.kev.released_at > self.issued_at:
+            raise ValueError
         if (not self.issued_at <= now < self.expires_at <= self.issued_at + 90 * 86400
                 or self.rollback_of is not None and self.rollback_of >= self.version
                 or not rules <= TUNABLE or len(rules) != len(self.rules)
@@ -117,24 +161,14 @@ class Manifest(Strict):
         return self
 
 
-def _unique(pairs):
-    out = dict(pairs)
-    if len(out) != len(pairs):
-        raise ValueError
-    return out
-
-
 def decode(raw: bytes) -> dict:
     if not raw or len(raw) > MAX_BYTES:
         raise ValueError
-    payload = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
-    if not isinstance(payload, dict):
-        raise ValueError
-    return payload
+    return object_from_bytes(raw)
 
 
 def message(payload: dict) -> bytes:
-    return ("wardfinch/security/v1\n" + canonical_json(payload)).encode()
+    return ("wardfinch/security/v2\n" + canonical_json(payload)).encode()
 
 
 def _pin_file():
@@ -176,11 +210,12 @@ def freshness(snapshot, now=None) -> str:
 def info(db: Session):
     snap = latest(db)
     data = {"status": freshness(snap), "online": bool(os.getenv("SMARTOPS_SECURITY_UPDATE_URL")),
-            "key_installed": _pin_file().is_file(), "version": None, "catalogs": []}
+            "key_installed": _pin_file().is_file(), "version": None, "catalogs": [], "kev": None}
     if snap:
+        catalogs = [{**c, "lifecycle": len(c["lifecycle"])} for c in snap.manifest["catalogs"]]
         data.update(version=snap.version, source=snap.source, issued_at=snap.issued_at.isoformat() + "Z",
                     expires_at=snap.expires_at.isoformat() + "Z", installed_at=snap.installed_at.isoformat() + "Z",
-                    catalogs=snap.manifest["catalogs"], rules=snap.manifest["rules"],
+                    catalogs=catalogs, kev=snap.manifest["kev"], rules=snap.manifest["rules"],
                     rollback_of=snap.manifest["rollback_of"])
     return data
 
@@ -199,9 +234,12 @@ def install(db: Session, raw: bytes, source: str) -> dict:
                        or payload.issued_at < int(previous.issued_at.replace(tzinfo=timezone.utc).timestamp())))
             or payload.rollback_of is not None and (not previous or previous.version != payload.rollback_of)):
         raise UpdateRejected("update_conflict", 409)
+    kev = set(payload.kev.cves) if payload.kev else set()
     meta = {"rollback_of": payload.rollback_of,
+            "kev": (payload.kev.model_dump(exclude={"cves"}) | {"count": len(kev)}) if payload.kev else None,
             "rules": {rule.rule_id: rule.severity for rule in payload.rules},
             "catalogs": [{"distro": c.distro, "release": c.release, "support_end": c.support_end,
+                          "vendor_sha256": c.vendor_sha256, "lifecycle": [w.model_dump() for w in c.lifecycle],
                           "notices": len(c.notices), "source": VENDORS[c.distro]} for c in payload.catalogs]}
     snapshot = SecurityUpdateSnapshot(
         version=payload.version, digest=digest, issued_at=datetime.utcfromtimestamp(payload.issued_at),
@@ -212,7 +250,9 @@ def install(db: Session, raw: bytes, source: str) -> dict:
         for catalog in payload.catalogs:
             grouped = {}
             for notice in catalog.notices:
-                grouped.setdefault(notice.package, []).append(notice.model_dump())
+                item = notice.model_dump()
+                item["kev_cves"] = [cve for cve in notice.cves if cve in kev]
+                grouped.setdefault(notice.package, []).append(item)
             db.add_all(SecurityAdvisory(version=payload.version, distro=catalog.distro, release=catalog.release,
                                         package=name, notices=notices) for name, notices in grouped.items())
         record_audit(db, "inspection_update_installed", {"version": payload.version}, object_type="security_update",

@@ -1216,6 +1216,26 @@ class InspectionAssignment(Base):
     last_run_id: Mapped[str | None] = mapped_column(String(64))
 
 
+class InspectionReport(Base):
+    """One bounded external summary per format. The original file is never stored."""
+    __tablename__ = "inspection_reports"
+    __table_args__ = (
+        ForeignKeyConstraint(["asset_id", "tier"], ["inspection_assignments.asset_id", "inspection_assignments.tier"],
+                             ondelete="CASCADE"),
+    )
+
+    asset_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(24), primary_key=True)
+    tier: Mapped[str] = mapped_column(String(24))
+    job_id: Mapped[str] = mapped_column(String(64))
+    target_id: Mapped[str] = mapped_column(String(64))
+    digest: Mapped[str] = mapped_column(String(64))
+    observed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    imported_at: Mapped[datetime] = mapped_column(DateTime)
+    imported_by: Mapped[int] = mapped_column(Integer)
+    summary: Mapped[dict] = mapped_column(JSON)
+
+
 class InspectionBaseline(Base):
     __tablename__ = "inspection_baselines"
 

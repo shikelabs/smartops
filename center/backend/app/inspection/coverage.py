@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import and_, select
 
 from center.backend.app.inspection import baselines
-from center.backend.app.inspection.catalog import FLEET, TIERS, VERSION
+from center.backend.app.inspection.catalog import DEFAULT_TIERS, FLEET, TIERS, VERSION
 from center.backend.app.models import Asset, CollectionJob, InspectionAssignment, InspectionCheckResult
 from center.backend.app.services.baseline_scope import authorized_target, target_id
 
@@ -118,7 +118,8 @@ def summary(db):
             state = _overall([status(assignment, rows.get((host.asset_id, tier, check)), now) for check in spec.checks])
             counters[tier][state] += 1
             tiers[tier] = state
-        assets.append({"asset_id": host.asset_id, "tiers": tiers, "status": _overall(tiers.values())})
+        required = [state for tier, state in tiers.items() if tier in DEFAULT_TIERS or state != "unassigned"]
+        assets.append({"asset_id": host.asset_id, "tiers": tiers, "status": _overall(required)})
     return {
         "applicable": len(hosts), "assigned": len({a.asset_id for a in active.values()}),
         "complete": sum(a["status"] == "ok" for a in assets), "assets": assets,

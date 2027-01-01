@@ -1,6 +1,6 @@
 {
   "nav_fleet": "主机巡检",
-  "fleetBrief": "主机巡检 · {{assigned}} / {{applicable}} 台已启用，{{complete}} 台四档证据齐全，{{active_high}} 项高危及以上风险未解决",
+  "fleetBrief": "主机巡检 · {{assigned}} / {{applicable}} 台已启用，{{complete}} 台巡检证据齐全，{{active_high}} 项高危及以上风险未解决",
   "deliveryInspection": "高风险巡检摘要",
   "signInCodeRequired": "请使用验证器中的新动态码完成登录。",
   "signInCodeDenied": "动态码无效或已使用。请等待新的动态码后重试。",

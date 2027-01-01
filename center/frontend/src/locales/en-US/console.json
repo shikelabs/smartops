@@ -1,4 +1,12 @@
 {
+  "analysisTokens": "{{count}} tokens",
+  "causeSupport": "Supporting evidence",
+  "causeCounter": "Counterevidence",
+  "causeAlternative": "Alternative explanation",
+  "causeGaps": "Still to verify",
+  "causeUnavailable": "Citation unavailable",
+  "analysisEffort": "Investigation usage and last response time",
+  "analysisCalls": "Session calls {{count}} · Follow-up rounds {{round}}",
   "planPreviewOnly": "Plan preview only. Execution is off. No approval or action was requested.",
   "reviewTechnicalDetails": "Operation ID and versions",
   "oneApprovalNotice": "One other administrator decides in the console. Messages only send a reminder.",

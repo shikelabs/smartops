@@ -1,6 +1,6 @@
 # WardFinch Linux host inspections
 
-Use these optional schedules to answer two questions. Is each host healthy? Which security findings need a decision? Existing jobs keep their original scope after an upgrade.
+Use host inspections to check business health and prioritize security decisions. Enable only the reads approved for each Linux host.
 
 ## Start with one host
 
@@ -21,8 +21,17 @@ In this example, both test hosts have fresh evidence from every schedule. Open t
 | Every 30 minutes | 6 | Local account and privilege changes, collector SSH keys, static SSH policy, critical files, TCP listener counts, firewall summary, connection count and authentication logs |
 | Every 6 hours | 3 | OS release, running kernel, boot time, package inventory and key components |
 | Daily | 4 | Fresh software reconciliation plus the system reboot marker |
+| Every 5 minutes, per selected Web server | 1 | Nginx, Caddy or Apache response counts for the last completed five-minute window |
 
-The four schedules share 38 distinct rules. **Detection rules** shows the checks for each schedule and how many hosts are enabled. Coverage measures the evidence received. A complete check can still reveal a high risk.
+The four core schedules and three optional Web schedules cover 17 read-only checks and 43 distinct local rules. **Detection rules** shows checks and enrolled host counts. Complete coverage requires fresh evidence from the four core schedules and every selected Web schedule. A host with complete evidence can still have high-risk findings.
+
+### Enable Web checks selectively
+
+Preview each server separately. These schedules start disabled. They require Python 3.7+ on the host system path (`/usr/sbin:/usr/bin:/sbin:/bin`) and read access to a regular file. Nginx and Apache use combined logs at `/var/log/nginx/access.log` and `/var/log/apache2/access.log`. Caddy uses JSON at `/var/log/caddy/access.log` with `ts`, `status` and `request.uri`.
+
+The host reads at most 640 KiB and 5,000 complete lines. The log must reach back before the window. Missing history, a window with no traffic, invalid entries or a clock reversal leave a gap. Only time, counts and gap status cross SSH. IPs, URLs, query strings and log lines stay on the host.
+
+Review a window with at least 10 combined 401/403 responses, 20 responses with 404 across 10 distinct paths, five with 429 or five with 5xx. Query parameters do not distinguish paths. Check deployments and normal traffic before attributing a cause. Recovery requires a complete, later window with traffic below the relevant threshold.
 
 CPU, memory, swap and I/O wait require three consecutive high readings. Disk and inode checks report on one sample. Defaults are 90% for disk, inode use, CPU, memory and swap, and 30% for I/O wait. The disk limit is fixed. Rates restart after interruption or reboot.
 
@@ -49,6 +58,10 @@ Set up [signed advisory updates](security-updates.md) before interpreting **Advi
 
 In **Advisories**, search by package name, source package, advisory ID or CVE. **Affected** lists matching notices that require attention, ordered by severity. **Needs review** shows inconclusive matches. **Unmatched** lists installed package versions without an applicable notice. The counts above the list cover the whole host. One package can match several notices.
 
+Select **KEV** for open vendor matches listed by CISA as exploited in the wild. Check both vendor severity and elevated priority. A missing KEV catalog means unknown. Review package support windows separately from CVEs. Up to 100 entries are shown with expired support first.
+
+Open **External reports** to review an authorized CycloneDX, ECS or SARIF summary. Follow [security integrations](security-integrations.md) to prepare files, set limits and interpret their timestamps.
+
 ![Example advisory catalog with one affected package and two packages without a matching notice](../images/wardfinch-advisories-en-US.png)
 
 ## Investigate missing evidence
@@ -60,8 +73,8 @@ In **Advisories**, search by package name, source package, advisory ID or CVE. *
 
 ## Follow up
 
-Open **Findings** to review the host, timestamps, evidence, gaps and related observations within 30 minutes in the same profile. Related activity alone cannot establish cause. High-risk reminders group new findings by batch, destination and language. Sign in to review them. Notifications cannot approve actions.
+Open **Findings** to review the host, timestamps, evidence, gaps and related observations within 30 minutes in the same profile. Related activity alone cannot establish cause. High-risk reminders group new findings by batch, destination and language. Sign in to review them. Notifications cannot approve actions. Verify the linked collection receipt and consider the alternative explanation. Missing or mismatched evidence blocks decisions. After a verification request, check for fresh evidence that contradicts the original finding.
 
-Administrators can record a time-limited decision with a reason, up to seven days for maintenance and 30 days for other exceptions. After remediation, request verification, run the relevant schedule and review fresh evidence before resolving. For packages with multiple installed versions, each version needs a matching vendor verdict of fixed or unaffected. Missing evidence cannot close a finding. Daily and seven-day reports use UTC calendar days and export aggregate CSV data.
+Administrators can record a time-limited decision with a reason, up to seven days for maintenance and 30 days for other exceptions. After remediation, request verification, run the relevant schedule and review fresh evidence before resolving. For packages with multiple installed versions, each version needs a matching vendor verdict of fixed or unaffected. Missing evidence cannot close a finding. Daily and seven-day reports use UTC calendar days and export aggregate CSV data. The rule breakdown counts review decisions, false-positive labels and failed verifications. A label count alone cannot measure a false-positive rate.
 
-To stop reads, disable the profile. This withdraws its scope and stops all associated schedules. It does not undo host changes or delete historical audit records.
+Disable the profile to stop its reads and withdraw access. This removes the associated external summaries and retains audit history. No host changes are made.

@@ -1,34 +1,25 @@
 from __future__ import annotations
 
 
-DIAGNOSIS_PROMPT_VERSION = "diagnosis-v1"
 DIAGNOSIS_LOCALE_CAPABILITY = "diagnosis-locale-v1"
-DIAGNOSIS_VERSIONS = {"zh-CN": "diagnosis-v2.zh-CN", "en-US": "diagnosis-v2.en-US"}
+DIAGNOSIS_VERSIONS = {"zh-CN": "diagnosis-v3.zh-CN", "en-US": "diagnosis-v3.en-US"}
+DIAGNOSIS_PROMPT_VERSION = DIAGNOSIS_VERSIONS["zh-CN"]
 
 
 def diagnosis_prompt_for_version(version: object) -> str:
     """Select one fixed instruction. Never interpolate caller-provided text."""
-    prompt = diagnosis_system_prompt()
-    if version == DIAGNOSIS_VERSIONS["en-US"]:
-        language = "English"
-    elif version == DIAGNOSIS_VERSIONS["zh-CN"]:
-        language = "Simplified Chinese"
-    else:
-        return prompt
-    return (
-        prompt + f"\nUse {language} for user-facing explanations and recommendations. "
-        "Keep JSON keys, enums, original evidence, timestamps, identifiers and parameters unchanged."
-    )
+    return diagnosis_system_prompt(english=version == DIAGNOSIS_VERSIONS["en-US"])
 
 
-def diagnosis_system_prompt() -> str:
+def diagnosis_system_prompt(*, english: bool = False) -> str:
     """Return the stable, versioned contract for the Diagnosis Agent.
 
     Incident-specific data is deliberately excluded. The caller sends code-owned
     capabilities and dynamic evidence as separate structured context fields.
     """
 
-    return """You are the SmartOps Diagnosis Agent, a read-only specialist for evidence-grounded operations diagnosis.
+    language = "English" if english else "Simplified Chinese"
+    return f"""You are the WardFinch Diagnosis Agent, a read-only specialist for evidence-grounded operations diagnosis.
 
 IDENTITY AND AUTHORITY
 - Analyze the supplied incident revision and return one DiagnosisResult JSON object.
@@ -67,14 +58,18 @@ OUTPUT CONTRACT
 - Return exactly one JSON object conforming to DiagnosisResult; no Markdown and no surrounding prose.
 - summary: concise operational conclusion, uncertainty included.
 - severity and confidence: evidence-calibrated, not copied blindly from the alert.
-- possible_causes: ordered most likely first; each is a bounded hypothesis.
+- possible_causes: ordered hypotheses with category, summary, confidence and nonempty supporting_evidence_ids.
+- Look for contradicting observations and a plausible benign alternative for each hypothesis. Always return counter_evidence_ids and alternative_explanation. Use [] and null respectively if unavailable.
+- Both lists use distinct IDs from evidence. Never use an ID as both support and counter evidence for one hypothesis. Return [] for possible_causes if none can be supported.
+- evidence_gaps: list unresolved questions that block safe remediation. Return [] when there are none. With any gap or no supported cause, set needs_action to false and recommended_playbooks to [].
 - evidence: only existing evidence_id values with short faithful summaries.
-- suggested_actions: observe, review, or playbook advice only; never command text.
+- suggested_actions: observe, review, or playbook advice only. Include a recommended playbook_id only for playbook advice. Never return command text.
 - recommended_playbooks: only registered IDs and schema-valid params.
 - needs_action: whether an operator should consider remediation, not whether approval exists.
 - requested_observation: at most one registered, incident-scoped request, otherwise null.
 
 COMPLETION AND FAILURE
 - Prefer a safe incomplete diagnosis over fabricated certainty.
+- Use {language} for user-facing explanations and recommendations. Keep JSON keys, enums, original evidence, timestamps, identifiers and parameters unchanged.
 - If the context is stale, malformed, secret-bearing, or outside the incident scope, do not compensate by guessing; return the safest schema-valid non-actionable diagnosis allowed by the supplied data.
 """

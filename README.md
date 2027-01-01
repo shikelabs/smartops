@@ -28,7 +28,7 @@ When a change is needed, an operator can request approval for a supported playbo
 
 ### Linux host inspections
 
-Administrators choose [schedules for each host](docs/en-US/host-inspections.md). The four schedules share **14 read-only checks and 38 distinct local rules**. Hosts need no agent. Existing jobs keep their scope after an upgrade.
+Administrators select [schedules for each host](docs/en-US/host-inspections.md). Four core schedules and three optional Web schedules cover **17 read-only checks and 43 distinct local rules**. Hosts need no agent.
 
 | Frequency | Schedule | What to look for |
 | --- | --- | --- |
@@ -36,10 +36,13 @@ Administrators choose [schedules for each host](docs/en-US/host-inspections.md).
 | Every 30 minutes | Identity and configuration | Sign-in anomalies, local accounts and privileges, SSH settings, critical files, TCP listeners and firewall summaries |
 | Every 6 hours | Software inventory | Distribution, kernel, dpkg or RPM package changes and version evidence for 15 key components |
 | Daily | Daily reconciliation | A fresh software inventory and the system reboot marker |
+| Every 5 minutes per selected server | Web requests | Nginx, Caddy and Apache counts for 401/403, repeated 404s, 429 and 5xx. Raw requests stay on the host. |
 
 Under **Hosts → Software**, compare installed versions with evidence of running versions for components such as OpenSSH, Nginx and Java. Process names alone cannot establish running versions. Expand **components without evidence** to see what still needs verification.
 
 Search **Advisories** by package, source package, advisory ID or CVE. Center ships without a production advisory feed. Verify the publisher’s public key, then [configure HTTPS updates or import a signed file](docs/en-US/security-updates.md). **A package without a matching advisory has unknown security status.**
+
+Use the **KEV** filter to prioritize open vendor matches with known exploitation. Check package support dates separately. [Security integrations](docs/en-US/security-integrations.md) explains how to prepare signed catalogs, import CycloneDX, ECS and SARIF summaries, and check Agent or MCP settings offline. Imported summaries are for manual review only.
 
 ![One affected package and two packages without a matching advisory on a sample Linux host](docs/images/wardfinch-advisories-en-US.png)
 
@@ -105,7 +108,7 @@ Agent takeover starts at `off` on a fresh installation. The effective stage is t
 5. **Check the evidence.** In **Profiles**, select **Run now** for each enabled schedule. Review missing tools or access under **Hosts → Checks**. CPU, I/O wait and log continuity need at least two samples. A host with complete evidence can still have high-risk findings.
 6. **Add templates as needed.** In **Inspections**, create a recurring Linux, Nginx or Caddy job. After its first scheduled run, confirm automatic coverage in the **Operations Brief**.
 
-For the full acceptance checklist and legacy online package, see the [deployment guide](docs/en-US/deployment.md). For an existing installation, see the [upgrade guide](docs/en-US/upgrade.md).
+See the [deployment guide](docs/en-US/deployment.md) for the acceptance checklist and the [upgrade guide](docs/en-US/upgrade.md) for release maintenance.
 
 ## Roadmap
 
@@ -113,9 +116,9 @@ A [local test with 100 synthetic hosts](docs/en-US/implementation-plan.md#det-17
 
 | Stage | Scope |
 | --- | --- |
-| Implemented on this branch | Four Linux inspection schedules, software inventory, signed advisory matching, sign-in investigations, risk review, bilingual reminders and reports. Remote changes stay disabled by default. |
+| Implemented on this branch | Linux and Web inspections, signed advisories, support dates, external report summaries, evidence-based investigations, risk review and bilingual reminders. Remote changes are disabled by default. |
 | Further validation and coverage | Distribution catalogs, SSH keys for additional accounts, conditional settings and the accuracy of cross-host correlations. |
-| Planned | Database and container checks, application dependency inventories, certificate and backup checks, and change impact analysis. |
+| Planned | Database and container checks, per-dependency assessments, certificate and backup checks, and change impact analysis. |
 
 The [specialist detection proposal](docs/en-US/agent-architecture.md#specialist-detection) describes nine specialist detectors sharing one runtime. The nine specialists remain a design proposal.
 

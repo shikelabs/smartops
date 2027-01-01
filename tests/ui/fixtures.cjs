@@ -32,6 +32,20 @@ async function mockServices(page, service, options = {}) {
   };
   const history = [{ ...reviewer, ...risk, reason: 'evidence_checked' }];
   const incident = {
+    latest_analysis: {
+      analysis_id: 'reviewed', created_at: now, approval_required: false, severity: 'high',
+      summary: 'Account ownership is still unclear', confidence: 0.65,
+      possible_causes: [{
+        summary: 'An account was used outside its normal window',
+        supporting_evidence_ids: ['evt_a'], counter_evidence_ids: ['evt_b'],
+        alternative_explanation: 'Approved on-call work',
+      }],
+      evidence: [{ evidence_id: 'evt_a', summary: 'Unusual time' },
+        { evidence_id: 'evt_b', summary: 'Recognized device' }],
+      evidence_gaps: ['Confirm the duty roster'],
+      investigation_metrics: { session_model_calls: 2, round: 1, latency_ms: 817, total_tokens: 102 },
+      suggested_actions: [], recommended_playbooks: [],
+    },
     risk_review: risk,
     incident_id: 'inc_ssh_failed_password_gateway-01',
     title: 'SSH 密码登录失败',
@@ -270,6 +284,7 @@ async function mockServices(page, service, options = {}) {
     }
     if (pn === '/api/incidents/' + incident.incident_id + '/analyze' && req.method() === 'POST') {
       assert.deepEqual(req.postDataJSON(), { data_policy: 'strict' });
+      delete incident.latest_analysis;
       incident.diagnosis = {
         state: 'budget_exhausted',
         model_calls: 4,

@@ -18,13 +18,17 @@ Review distribution notices on an isolated release machine. Map [Ubuntu USNs](ht
 
 ```json
 {
-  "schema": "wardfinch-security-v1",
+  "schema": "wardfinch-security-v2",
   "version": 42,
   "issued_at": 1798675200,
   "expires_at": 1799280000,
   "rules": [{"rule_id": "log_oom", "severity": "high"}],
   "catalogs": [{
     "distro": "ubuntu", "release": "22.04",
+    "lifecycle": [{
+      "package": "example-library", "start": "1.0", "before": "2.0",
+      "support_end": "2026-11-30"
+    }],
     "notices": [{
       "advisory_id": "DEMO-001", "cves": [], "severity": "medium",
       "package": "example-library", "status": "affected", "fix": "2.0-2"
@@ -36,6 +40,24 @@ Review distribution notices on an isolated release machine. Map [Ubuntu USNs](ht
 The example is fictional. Supply real review dates as UTC epoch seconds, a strictly increasing version and up to 90 days of validity. Each snapshot replaces the entire catalog. Publish all supported releases together. An optional `support_end` is an ISO date. A catalog names an exact distribution and release, for example `debian` / `12`, `ubuntu` / `22.04`, `rhel` / `9.4`, `rocky` or `almalinux`. Do not infer lifecycle from missing data.
 
 Compare Debian and Ubuntu source packages using [Debian version ordering](https://www.debian.org/doc/debian-policy/ch-controlfields.html#version). Use binary names and [RPM EVR ordering](https://rpm.org/docs/6.0.x/man/rpm-version.7) on RPM systems. Use `arch` for architecture-specific notices. Include vendor patch revisions and epochs. Use `review` where vendor origin or applicability cannot be established. Use `not_affected` for an explicit vendor decision and `affected` with an optional vendor fix otherwise. Unmatched packages and manually installed components have no implied safety verdict. A fixed package still needs runtime verification.
+
+## Prepare notices and support windows
+
+Only `wardfinch-security-v2` is accepted. Each `lifecycle` window includes `start` and excludes `before`. Windows for the same package cannot overlap. The last supported day is `support_end`. An end-of-support finding is independent of vulnerability status. Leave missing windows and vendor decisions unknown.
+
+On an isolated publisher, optionally use frozen OS records from [Vunnel 0.69.0](https://pypi.org/project/vunnel/0.69.0/) and the public [CISA KEV](https://github.com/cisagov/kev-data) JSON. Vunnel requires Python 3.13 through 3.15. The preparation script reads files directly without installing Vunnel. Start with the example as `base.json`, set `notices` to `[]` where Vunnel supplies them, and omit `kev` and `vendor_sha256`. Issue the snapshot at or after the KEV `dateReleased`.
+
+```sh
+python -m scripts.prepare_security_updates --manifest base.json \
+  --kev known_exploited_vulnerabilities.json \
+  --vunnel ubuntu:22.04=/frozen/ubuntu/results.db --output for-review.json
+```
+
+Repeat `--vunnel` once per exact namespace. Use Debian or Ubuntu OS 1.1.0 envelopes or RHEL OS 1.1.2 envelopes. Supply a closed `results.db` without a WAL or journal, one JSON file or a directory containing only exported records. The vendor SHA-256 covers each ordered raw record prefixed by its eight-byte big-endian length. The KEV digest covers the original file. Each catalog accepts up to 140,000 notices. Review the release scope if it exceeds a limit. Never silently truncate.
+
+Check sources, vendor exceptions, architectures and maintenance streams. Modules, ranges and conflicting fixes require review. KEV raises priority only for confirmed open exposures. Missing KEV remains unknown. Review `for-review.json` and save the approved full manifest as `reviewed.json`. See [security integrations](security-integrations.md) for maintenance costs.
+
+## Sign the release
 
 ```sh
 python -m scripts.build_security_updates --manifest reviewed.json \

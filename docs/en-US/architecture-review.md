@@ -18,7 +18,7 @@ Center keeps credentials, original evidence, policy and audit records in the cus
 
 ### V2.1 host inspections
 
-[Host inspections](host-inspections.md) use the same three queues. The existing collection worker runs four approved schedules. The [inspection engine](../../center/backend/app/inspection/engine.py) stores each batch of normalized check results and local findings in the worker transaction. The agent runtime can track this work through Observation. No model is required. Interrupted batches invalidate prior coverage.
+[Host inspections](host-inspections.md) use the same three queues. The existing collection worker runs four core and three optional Web schedules after authorization. The [inspection engine](../../center/backend/app/inspection/engine.py) stores each batch of normalized check results and local findings in the worker transaction. The agent runtime can track this work through Observation. No model is required. Interrupted batches invalidate prior coverage.
 
 The Center backend and scheduler can import [signed advisory data](security-updates.md). Other workers read the approved snapshot from Center. The publisher receives no host inventory. A finding review grants no execution rights. Disabling a profile withdraws its assignments and leaves the audit trail intact.
 
@@ -88,6 +88,8 @@ The [end-to-end rehearsal](../../tests/verify_pilot_capacity.py) uses PostgreSQL
 ## 4. Open-source components and delivery
 
 The [release workflow](release.md) now uses Syft, OSV-Scanner and a separate Cosign verifier. TUF and osqueryi remain proposals. Prefer a connected, controlled builder that ships complete verified packages. Plan for any required licensing and managed inference connectivity separately.
+
+[Security integrations](security-integrations.md) use two data paths. An isolated publisher converts frozen distribution records, KEV and support windows into one reviewed, signed snapshot. Customer sites can import CycloneDX, ECS or SARIF summaries within an authorized host schedule. External reports cannot enter model context, automated findings or remediation. Withdrawing the schedule removes its summaries. No extra queue, Agent or scanner service is required.
 
 | Stage | Candidate | Conditions |
 |---|---|---|

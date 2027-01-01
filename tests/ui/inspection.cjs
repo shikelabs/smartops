@@ -24,7 +24,8 @@ async function inspection(browser, operator = false) {
       if (name === 'unmatched' && width === 390) {
         const positions = await page.getByRole('group', { name: 'Filter by advisory assessment' })
           .locator('button').evaluateAll(nodes => nodes.map(node => Math.round(node.getBoundingClientRect().top)));
-        assert.equal(positions.length, 4);
+        assert.equal(positions.length, 5);
+        assert(positions[4] > positions[3]);
         assert(positions[0] === positions[1] && positions[1] < positions[2] && positions[2] === positions[3]);
       }
       assert(await page.evaluate(() => document.body.scrollWidth <= window.innerWidth + 1), name + ' overflow ' + width);
@@ -50,12 +51,13 @@ async function inspection(browser, operator = false) {
     network_policy: ['connection_surge', 'firewall_change'],
     bindings: ['listener_change'],
     platform: ['platform_eol'],
-    packages: ['vendor_advisory'],
+    packages: ['vendor_advisory', 'package_eol'],
+    nginx_access: ['web_denials', 'web_missing_paths', 'web_rate_limited', 'web_server_errors'],
     components: ['component_mismatch'],
     reboot: ['reboot_required'],
   };
   const { errors, now, brief } = await mockServices(page, 'center', {
-    inspection: tiers.map((entry, index) => ({
+    inspection: [...tiers, { tier: 'nginx', interval_minutes: 5, checks: ['nginx_access'], requires: ['python3'] }].map((entry, index) => ({
       ...entry, version: 1, applicable: 4, assigned: Math.max(0, 2 - index),
       rules: Object.fromEntries(entry.checks.map(key => [key, rules[key]])),
     })),
@@ -68,6 +70,8 @@ async function inspection(browser, operator = false) {
     subject: 'host', state: 'open', observed_at: now, revision: 2, run_id: 'run_1', facts: { threshold: 90, samples: [94] },
     version: 1, review_id: 'a'.repeat(64), actions: ['confirm', 'verify', 'maintenance', 'exception'], history: [],
     related: [{ asset_id: host, rule_id: 'log_io', observed_at: now, run_id: 'run_2', finding_id: 'finding2' }],
+    investigation: { support: { run_id: 'run_1', check_id: 'resources', observed_at: now },
+      counter: { run_id: 'run_3', check_id: 'resources', observed_at: now }, alternative: 'temporary_load' },
     gaps: { ssh_policy: 'denied' }, window_minutes: 30,
   };
   const coverage = {
@@ -80,6 +84,7 @@ async function inspection(browser, operator = false) {
   const profile = { profile_id: 'p1', enabled: true, asset_ids: [host, 'gateway-02'], tiers: tiers.map(t => t.tier),
     jobs: Object.fromEntries(tiers.map(t => [t.tier, 'wf_p1_' + t.tier])) };
   let approved = false, preview = null, failSearch = false;
+  let imported = false;
   let releasePreview;
   const pendingPreview = new Promise(resolve => { releasePreview = resolve; });
   const software = { status: 'incomplete', package_status: 'current', total: 1, observed_at: now,
@@ -96,12 +101,36 @@ async function inspection(browser, operator = false) {
     if (p === '/api/security/coverage') return reply({ inspections: coverage });
     if (p === '/api/security/findings') return reply({ total: 1, items: [finding] });
     if (p === '/api/security/findings/finding1') return reply(finding);
+    const external = '/api/assets/' + host + '/inspection/reports';
+    if (p === external) return reply({ items: [
+      { format: 'cyclonedx', tier: 'software', revision: 'c'.repeat(64), report: imported ? {
+        status: 'recent', imported_at: now, observed_at: now, summary: {
+          components: 1, versioned: 1, unclassified: 0, unknown_version: 0, ecosystems: { maven: 1 },
+          cves: ['CVE-2099-10101'], cve_count: 1, excluded: 0, unlinked: 0,
+        },
+      } : null },
+      { format: 'ecs', tier: 'security', revision: null, report: null },
+      { format: 'sarif', tier: 'security', revision: 's'.repeat(64), report: {
+        status: 'unknown', imported_at: now, observed_at: null,
+        summary: { results: 1, suppressed: 0, levels: { warning: 1 }, checks: { cleartext: 1 } },
+      } },
+    ] });
+    if (p === external + '/cyclonedx') {
+      assert.equal(req.method(), 'POST');
+      assert.equal(req.headers()['if-match'], '"' + 'c'.repeat(64) + '"');
+      assert.equal(req.postDataJSON().bomFormat, 'CycloneDX');
+      writes.push(p);
+      imported = true;
+      return reply({});
+    }
     if (p === '/api/security/updates') return reply({ status: 'current', version: 7, key_installed: true,
       online: true, expires_at: now, installed_at: now, catalogs: [{ distro: 'ubuntu', release: '22.04', source: 'https://ubuntu.com/security/notices', support_end: '2027-01-01' }] });
     if (p === '/api/security/inspection-report') {
       const days = Number(url.searchParams.get('days') || 1);
       return reply({ coverage, days, start: now, as_of: now, new: 3, resolved: 2, active_high: 1, assets_affected: 1,
         by_severity: { high: 1, medium: 2 }, by_state: { open: 2, verifying: 1 },
+        rule_review: [{ rule_id: 'disk_high', new: 3, resolved: 2, upgraded: 0, reviewed: 4,
+          false_positive: 1, verification_failed: 0 }],
         trend: Array.from({ length: days }, (_, i) => ({ date: '2026-12-' + (22 + i), new: i % 3, resolved: i % 2, upgraded: 0 })) });
     }
     if (p === '/api/inspection/profiles' && req.method() === 'GET') return reply({ items: [profile] });
@@ -129,8 +158,10 @@ async function inspection(browser, operator = false) {
           compared_version: '2.0', advisory_id: null, fix: null, severity: null })) :
         view === 'review' || term && term !== 'CVE-2099-12345' ? [] :
           [{ package: 'libssl3', advisory_id: 'USN-999999-1', arch: 'amd64', severity: 'high', version: '3.0.2-1',
-            state: 'fix_available', fix: '3.0.2-2', cves: ['CVE-2099-12345'], source: 'openssl' }];
+            state: 'fix_available', fix: '3.0.2-2', cves: ['CVE-2099-12345'], kev_cves: ['CVE-2099-12345'], source: 'openssl' }];
       return reply({ status: 'current', inventory_status: 'incomplete', support: 'in_support', items,
+        kev_count: 1, lifecycle_count: 1, lifecycle: [{ package: 'nginx', arch: 'amd64', version: '1.22.0',
+          support: 'expired', support_end: '2025-01-01' }],
         counts: { all: 1, affected: 1, review: 0, unmatched: 3 }, version: 7, total: items.length, uncovered: 3 });
     }
     if (req.method() === 'POST' && !p.startsWith('/api/auth')) {
@@ -172,6 +203,8 @@ async function inspection(browser, operator = false) {
     await widths('risks');
     await page.locator('.fleet-finding').first().click();
     await text('Evidence and review');
+    await text('run_3');
+    await text('Alternative explanation to check');
     await text('Disk I/O error');
     if (!operator) {
       await button('Confirm finding').click();
@@ -212,6 +245,12 @@ async function inspection(browser, operator = false) {
     await button('Advisories').click();
     await text('USN-999999-1');
     await text('CVE-2099-12345');
+    const filtered = page.waitForResponse(r => r.url().includes('/advisories?scope=kev'));
+    await button('Known exploited (1)').click();
+    await filtered;
+    await text('CISA KEV · CVE-2099-12345');
+    await page.locator('summary').filter({ hasText: 'Package support' }).click();
+    await page.locator('details[open] .fleet-row').filter({ hasText: '2025-01-01' }).waitFor();
     await text('Package data is current. Other software checks have gaps.');
     await button('Unmatched (3)').click();
     await text('local-utils');
@@ -229,12 +268,29 @@ async function inspection(browser, operator = false) {
     await lookup.press('Enter');
     await button('Affected (1)').click();
     await text('USN-999999-1');
+    await button('External reports').click();
+    await text('Unencrypted transport');
+    const input = page.getByLabel('Import CycloneDX', { exact: true });
+    if (operator) {
+      assert.equal(await input.count(), 0);
+    } else {
+      assert(await page.getByLabel('Import ECS', { exact: true }).isDisabled());
+      await input.setInputFiles({ name: 'sample.cdx.json', mimeType: 'application/json',
+        buffer: Buffer.from(JSON.stringify({ bomFormat: 'CycloneDX' })) });
+      assert(!imported);
+      await page.locator('.ant-modal').getByRole('button', { name: 'Import summary' }).click();
+      await page.getByText('Reported CVEs (up to 50)', { exact: true }).click();
+      await text('CVE-2099-10101');
+      assert(imported);
+    }
+    await widths('external');
     await page.locator('.ant-drawer-close').last().click();
     await button('Profiles').click();
     if (operator) {
       assert.equal(await button('New profile').count(), 0);
     } else {
       await button('New profile').click();
+      assert.equal(await page.getByRole('checkbox', { name: /Nginx requests/ }).isChecked(), false);
       await button('Select available hosts').click();
       const requested = page.waitForRequest(r => r.url().endsWith('/profiles/preview') && r.method() === 'POST');
       await button('Preview reads').click();
@@ -270,9 +326,11 @@ async function inspection(browser, operator = false) {
     await button('Reports').click();
     await button('Last 7 days').click();
     await text('2026-12-22');
+    await text('Review by rule');
     const download = page.waitForEvent('download');
     await button('Export CSV').click();
     const file = await download;
+    assert(fs.readFileSync(await file.path(), 'utf8').includes('Disk usage high'));
     assert(!fs.readFileSync(await file.path(), 'utf8').includes('gateway-01'));
     await page.locator('.language-switch').selectOption('zh-CN');
     await text('Linux 主机巡检');
@@ -280,12 +338,12 @@ async function inspection(browser, operator = false) {
     await button('风险').click();
     await text('磁盘使用率过高');
     await page.getByRole('tab', { name: '检测规则', exact: true }).click();
-    await text('主机巡检规则 · 38 条');
+    await text('主机巡检规则 · 43 条');
     const groups = page.locator('.fleet-rule-groups');
     await groups.getByRole('button', { name: /软件清单/ }).click();
     await text('匹配厂商安全公告');
     await page.locator('.language-switch').selectOption('en-US');
-    await text('Host inspection rules · 38');
+    await text('Host inspection rules · 43');
     await text('Vendor advisory match');
     await groups.getByRole('button', { name: /Daily reconciliation/ }).click();
     await text('System requests reboot');

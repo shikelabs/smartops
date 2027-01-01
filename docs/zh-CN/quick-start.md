@@ -100,7 +100,7 @@ sudo "$bundle" mfa-enable --lang zh-CN
 
 ### 巡检 Linux 健康、日志与软件
 
-首次连接成功后，打开「安全中心 → 主机巡检」。先在一台主机上预览四档任务，启用配置后逐档运行一次。查看主机的检查项和软件清单，单独配置[签名公告更新](security-updates.md)。[Linux 主机巡检指南](host-inspections.md)说明如何核实证据缺口和复核整改结果。
+首次连接成功后，打开「安全中心 → 主机巡检」。先在一台主机上预览四个基础档，启用配置后逐档运行一次。查看主机的检查项和软件清单，单独配置[签名公告更新](security-updates.md)。[Linux 主机巡检指南](host-inspections.md)说明如何核实证据缺口和复核整改结果。有授权的 Web 日志时，另行预览对应服务。已有脱敏报告可按[安全组件接入](security-integrations.md)在本机复核。
 
 ### 可选步骤 · 检查 Linux 文件变化
 

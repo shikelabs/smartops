@@ -96,7 +96,7 @@ def test_diagnosis_analysis_records_agent_provenance(session: Session) -> None:
         diagnosis_round=1,
         request_id="aireq:agtask_diag_1",
         is_final=True,
-        prompt_version="diagnosis-v1",
+        prompt_version="diagnosis-v3.zh-CN",
     )
     session.add(record)
     session.commit()
@@ -108,7 +108,7 @@ def test_diagnosis_analysis_records_agent_provenance(session: Session) -> None:
     assert stored.diagnosis_round == 1
     assert stored.request_id == "aireq:agtask_diag_1"
     assert stored.is_final is True
-    assert stored.prompt_version == "diagnosis-v1"
+    assert stored.prompt_version == "diagnosis-v3.zh-CN"
 
 
 def test_diagnosis_analysis_request_id_is_idempotent(session: Session) -> None:

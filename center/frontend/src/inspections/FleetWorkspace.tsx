@@ -4,7 +4,7 @@ import { ChevronRight, Plus, RefreshCw, Server } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { AssetRow } from '../assets/AssetManagement';
 import {
-  Pages, pageSize, Status, Switcher, tiers, useRead, Wait,
+  Pages, pageSize, Status, Switcher, tiers, webTiers, useRead, Wait,
   type Access, type Coverage, type FleetReport, type Host, type Profile, type UpdateInfo,
 } from './FleetCore';
 import { ProfileEditor, Profiles } from './FleetProfiles';
@@ -23,7 +23,12 @@ function Hosts({ hosts, coverage, select }: { hosts: Host[]; coverage: Coverage;
     <small>{t('coverageHint')}</small>
     <div>{shown.slice((page - 1) * pageSize, page * pageSize).map(host =>
       <button type="button" key={host.asset_id} className="fleet-host" onClick={() => select(host.asset_id)}>
-        <span><Server size={16} /> <b>{host.hostname}</b><small>{host.node_path}</small></span>
+        <span><Server size={16} /> <b>{host.hostname}</b><small>{host.node_path}</small>
+          {webTiers.map(tier => {
+            const state = status.get(host.asset_id)?.tiers[tier];
+            return state && state !== 'unassigned' && <small key={tier}>{t('tier_' + tier)} <Status value={state} /></small>;
+          })}
+        </span>
         {tiers.map(tier => <span key={tier}><small>{t('tier_' + tier)}</small>
           <Status value={status.get(host.asset_id)?.tiers[tier] ?? 'unassigned'} /></span>)}
         <ChevronRight size={17} />

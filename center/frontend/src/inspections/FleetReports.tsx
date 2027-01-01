@@ -49,6 +49,8 @@ export function Updates({ admin, request, data, onChange }: Access & { data: Upd
     {!data.key_installed && <Alert type="warning" showIcon message={t('missingKey')} />}
     {!data.online && <small>{t('offline')}</small>}
     <small>{t('updatesHint')}</small>
+    {data.version != null && <small>{data.kev ?
+      t('kevCatalog', { version: data.kev.catalog_version, n: data.kev.count }) : t('kevMissing')}</small>}
     <Facts items={[[t('version'), data.version], [t('issued'), formatChinaTime(data.issued_at)],
       [t('installedAt'), formatChinaTime(data.installed_at)], [t('expires'), formatChinaTime(data.expires_at)]]} />
     <section>
@@ -66,12 +68,17 @@ export function Updates({ admin, request, data, onChange }: Access & { data: Upd
 export function Reports({ data, setDays }: { data: FleetReport; setDays: (n: number) => void }) {
   const { t, i18n } = useTranslation('inspection');
   const columns = ['date', 'new', 'upgraded', 'resolved'] as const;
+  const ruleColumns = ['new', 'upgraded', 'resolved', 'reviewed', 'false_positive', 'verification_failed'] as const;
+  const headings = [t('reviewRule'), ...ruleColumns.map(k => t('review_' + k))];
+  const rules = data.rule_review.map(row => [
+    t('rule_' + row.rule_id), ...ruleColumns.map(k => row[k]),
+  ]);
   const metrics = ['new', 'resolved', 'affected', 'highTotal', 'enrolled', 'complete'];
   const totals = [data.new, data.resolved, data.assets_affected, data.active_high, data.coverage.assigned, data.coverage.complete];
   const download = () => {
     // Only translated headings, dates and integer totals. Never export a row from an asset.
     const table = [metrics.map(k => t(k)), totals, [], columns.map(k => t(k)),
-      ...data.trend.map(row => columns.map(k => row[k]))];
+      ...data.trend.map(row => columns.map(k => row[k])), [], headings, ...rules];
     const csv = table.map(row => row.map(cell => '"' + String(cell).replace(/"/g, '""') + '"').join(',')).join('\r\n');
     const link = document.createElement('a');
     link.href = URL.createObjectURL(new Blob(['\ufeff', csv], { type: 'text/csv;charset=utf-8' }));
@@ -106,5 +113,17 @@ export function Reports({ data, setDays }: { data: FleetReport; setDays: (n: num
           {!Object.keys(counts).length && <small>{t('none')}</small>}
         </article>)}
     </div>
+    {!!rules.length && <section>
+      <h4>{t('reviewByRule')}</h4>
+      <small>{t('reviewCounts')}</small>
+      <div className="fleet-table-wrap">
+        <table className="fleet-table">
+          <thead><tr>{headings.map(k => <th key={k}>{k}</th>)}</tr></thead>
+          <tbody>{rules.map((row, i) => <tr key={data.rule_review[i].rule_id}>
+            {row.map((cell, j) => <td key={headings[j]}>{cell}</td>)}
+          </tr>)}</tbody>
+        </table>
+      </div>
+    </section>}
   </div>;
 }

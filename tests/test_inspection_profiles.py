@@ -1,4 +1,5 @@
 """Run the Center profile workflow against the real HTTP, jobs and migration paths."""
+import json
 import re
 from pathlib import Path
 
@@ -70,6 +71,26 @@ def test_inspection_plans_track_the_same_det_tasks():
         for gate in ("console", "capacity", "https"):
             assert f"tests/verify_inspection_{gate}.py" in data
     assert tasks[0] == tasks[1]
+
+
+def test_security_guides_agree_with_publisher_and_backlog(monkeypatch):
+    from center.backend.app.inspection import updates
+
+    plans = []
+    for locale in ("zh-CN", "en-US"):
+        root = Path("docs") / locale
+        plan = (root / "implementation-plan.md").read_text()
+        rows = re.findall(r"^\| (SEC-\d+) \| (P[012]) \| (planned|partial|verified) \|", plan, re.M)
+        assert [task for task, _, _ in rows] == [f"SEC-{index:02d}" for index in range(1, 14)]
+        plans.append(rows)
+        for page in ("host-inspections", "implementation-plan", "security-updates"):
+            assert "](security-integrations.md)" in (root / f"{page}.md").read_text()
+        guide = (root / "security-updates.md").read_text()
+        example = json.loads(guide.split("```json\n", 1)[1].split("```", 1)[0])
+        monkeypatch.setattr(updates.time, "time", lambda: example["issued_at"])
+        manifest = updates.Manifest.model_validate(example)
+        assert manifest.catalogs[0].lifecycle and manifest.catalogs[0].notices
+    assert plans[0] == plans[1]
 
 
 def test_migration_adds_empty_tables_preserving_legacy_jobs(tmp_path):

@@ -9,7 +9,8 @@ from zipfile import ZipFile
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-PAGES = ("design-review", "implementation-plan", "quick-start", "architecture-review", "host-inspections", "security-updates")
+PAGES = ("design-review", "implementation-plan", "quick-start", "architecture-review", "host-inspections",
+         "security-updates", "security-integrations")
 
 
 def test_preview_gives_mobile_and_desktop_access_to_all_documents():

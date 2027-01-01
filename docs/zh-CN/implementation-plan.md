@@ -243,13 +243,13 @@ API 字段、枚举、日志原文、命令、地址、技术标识和证据编�
 | DET-15 | P0 | verified | 报告。高风险按批提醒，保留逐台明细、日报和周报。 |
 | DET-16 | P0 | verified | 更新。验证在线及离线签名包、失败保护和受控回退。 |
 | DET-17 | P0 | verified | 容量。100 台混合巡检连续 24 个五分钟窗口无漏检、重复和积压。 |
-| DET-18 | P1 | partial | Web。Nginx、Caddy、Apache 请求、配置、上游和恢复。 |
+| DET-18 | P1 | partial | Web。已支持三种服务的响应计数和恢复证据，待核对配置与上游状态。 |
 | DET-19 | P1 | planned | 证书。核对有效期、证书链、域名和续期结果。 |
 | DET-20 | P1 | planned | MySQL 与 MariaDB。连接、复制、慢查询摘要、权限和备份。 |
 | DET-21 | P1 | planned | PostgreSQL。连接、长事务、锁等待、复制和备份。 |
 | DET-22 | P1 | planned | Redis。内存、持久化、复制、连接、配置和日志。 |
 | DET-23 | P1 | planned | Docker。健康、退出、特权、挂载及已有镜像报告。 |
-| DET-24 | P1 | planned | 应用依赖。按授权导入 Java、Python、Node.js、PHP 软件清单。 |
+| DET-24 | P1 | partial | 应用依赖。已支持 CycloneDX 摘要。逐个依赖的来源和版本判定待核实。 |
 | DET-25 | P1 | planned | 备份。核对时效、错误、容量、保留策略及恢复演练。 |
 | DET-26 | P1 | planned | 硬件存储。磁盘健康、RAID、挂载和硬件告警。 |
 | DET-27 | P1 | planned | 基础服务。复核已登记的 DNS、NTP、网关和业务服务。 |
@@ -261,7 +261,7 @@ API 字段、枚举、日志原文、命令、地址、技术标识和证据编�
 | DET-33 | P2 | planned | 中间件。Tomcat、Kafka、RabbitMQ、Elasticsearch 专项健康。 |
 | DET-34 | P2 | planned | 行为趋势。历史偏差、周期异常和容量预测。 |
 | DET-35 | P2 | partial | 自主调查。评估竞争性解释、反证与盲评质量。 |
-| DET-36 | P2 | planned | 治理。合规、客户规则、服务商授权汇总与报告。 |
+| DET-36 | P2 | partial | 治理。已支持按规则统计及 CSV，待验证合规、客户规则和服务商授权汇总。 |
 
 ### 设计与交付顺序
 
@@ -274,8 +274,8 @@ API 字段、枚举、日志原文、命令、地址、技术标识和证据编�
 
 本节的 `verified` 表示已在说明的范围内通过本地回归。现场验收须在各发行版的授权试点中单独完成。DET-18 至 DET-36 保留在待办中。
 
-- 在[主机巡检](host-inspections.md)中启用四档任务，共用 14 项只读检查和 38 条独立规则。原 11 条规则和已有任务的范围保持不变。Center 迁移 `38a4d80f72b1` 将批次提醒关联到真实采集记录。
-- 全开时每台每天预计产生 1,456 条检查回执，100 台合计 145,600 条，另有指标采样和清单变化。扩容前测量数据库增长量、备份和恢复时间。停用配置会保留历史记录。
+- [主机巡检](host-inspections.md)的四个基础档和三个可选 Web 档共覆盖 17 项只读检查、43 条去重规则。11 条采集模板规则独立计算。Center 迁移 `5d7a9b20ef64` 绑定外部报告与主机巡检授权。
+- 四个基础档每台每天 1,456 条回执，每个 Web 档另加 288 条。100 台全开七档合计 232,000 条，另计指标采样和清单变化。扩容前测量存储增长、备份和恢复时间。
 - **DET-04** 需要可信发布方、经核实的公钥及有效的[发行版公告库](security-updates.md)。测试使用虚构公告。现场评估须用获准的真实数据逐项核对发行版、源包、架构、回移补丁、并存版本及支持期限。
 - **DET-08/09** 已覆盖本地账号和权限摘要、采集账号授权密钥、指定文件与静态 SSH 设置。其他账号、包含文件和条件设置需单独核实。
 - **DET-13** 显示同一授权配置内前后 30 分钟的关联风险。判断是否同源前，仍须由运维人员复核时间和反证。
@@ -303,11 +303,40 @@ API 字段、枚举、日志原文、命令、地址、技术标识和证据编�
 先构建 Center 并安装浏览器测试依赖。准备 Chrome、非 root 账号、PostgreSQL 16 工具、Redis 及 Center 依赖。HTTPS 和控制台测试使用本机回环。Linux 验证需预先缓存 Docker 镜像。全程无需客户地址或生产密钥。
 
 ```sh
-python -m pytest tests/test_inspection_*.py tests/verify_inspection_https.py
+python -m pytest tests/test_inspection_*.py tests/test_security_intelligence.py tests/test_web_inspection.py tests/verify_inspection_https.py
+python -m tests.verify_web_detection
 python -m tests.verify_inspection_linux
+python -m tests.verify_inspection_linux --with-web
 python tests/verify_inspection_console.py
-python tests/verify_inspection_capacity.py --scheduled --hosts 100 --width 4 --with-advisories --delay-ms 40
+python tests/verify_inspection_capacity.py --scheduled --hosts 100 --width 4 --with-advisories --web nginx caddy apache --delay-ms 40
 python tests/verify_postgres_restore.py
 ```
 
-控制台实测覆盖登录、导入签名公告、纳管两台模拟主机、核对六轮 54 项回执、确认风险、验证周报 CSV 和撤销范围。两小时调度逐台核对检查项。下次执行时间在窗口外的低频任务会单独标为手动执行。短时连跑不计入 DET-17 验收。
+控制台实测覆盖登录、导入签名公告、纳管两台模拟主机、五档七轮共 56 条回执、导入外部证据、确认风险、验证周报 CSV 和撤销范围。两小时调度逐台核对检查项。手动运行仅补充窗口外的低频任务。短时连跑不计入 DET-17 验收。 Linux 容器测试先验证系统工具缺失时不会误报成功，再在内存文件系统中放置解释器链接和合成日志，核实三种服务的 5xx 检测。
+
+## 8. 开源安全组件与调查质量
+
+优先采用[离线数据和报告格式](security-integrations.md)。发布机负责更新、审核及签名。客户侧使用已授权的巡检任务和本地汇总，不增加常驻服务、入站通知接口或后台 Agent。仅保留 `wardfinch-security-v2` 公告清单和 `diagnosis-v3` 诊断结构。新增决策仍由控制台内的一名授权人员完成。
+
+| 编号 | 优先级 | 状态 | 范围与验收 |
+| --- | --- | --- | --- |
+| SEC-01 | P0 | verified | 离线发布。固定 Vunnel 输入契约，按发行版精确匹配并记录来源散列。歧义转人工。 |
+| SEC-02 | P0 | verified | KEV。仅提升已确认仍受影响的匹配，保留厂商原始严重度。缺源时显示未知。 |
+| SEC-03 | P0 | verified | 生命周期。按厂商包和版本区间核对支持期，独立呈现停止支持与漏洞。 |
+| SEC-04 | P0 | verified | Web。按服务单独授权 Nginx、Caddy、Apache。主机只返回窗口计数和缺口。 |
+| SEC-05 | P0 | verified | 检测评估。独立标注正常、异常和证据不足窗口，验证漏报、误报、缺口与检测失效。 |
+| SEC-06 | P0 | verified | 调查依据。关联真实采集回执，核实资产与修订，展示反证、其他解释和未解缺口。 |
+| SEC-07 | P0 | partial | 盲评。已支持人工、单次和有限轮次的成组评估，待授权样本独立判读及实测成本。 |
+| SEC-08 | P1 | verified | 软件物料清单。按资产导入 CycloneDX 摘要，区分关联、排除和未关联项。 |
+| SEC-09 | P1 | verified | 事件。接收有界 ECS JSONL，汇总时间、分类、告警及归一化风险，不存原始事件。 |
+| SEC-10 | P1 | verified | Agent 与 MCP。离线静态检查配置并导入 SARIF，既不执行配置也不发起网络请求。 |
+| SEC-11 | P2 | verified | 规则治理。按规则汇总决定、升级、误报标记和复核失败，支持双语 CSV。 |
+| SEC-12 | P2 | partial | 日志归类。保留确定性规则及缺口标记。先用授权样本验证额外聚类的增益和内存上限。 |
+| SEC-13 | P2 | verified | 运行时选型。保留 Python 和 Rust Guard。新增本地组件须先定位瓶颈并比较延迟、内存和交付成本。 |
+
+### 验证范围与上线条件
+
+- `verified` 仅表示列出的范围已通过本地验证或已完成选型评审。生产启用前核对数据授权、公告覆盖、真实日志格式、读取权限、时钟和留存成本。先小范围试点，再按主机扩展。
+- 发布演练使用 [CISA KEV](https://github.com/cisagov/kev-data) 2026.12.31 版的 1,883 条记录、一条合成 Debian 公告和临时密钥，完成准备、签名及验签。演练未验证真实发行版的完整覆盖。
+- 三种 Web 格式共 39 个合成窗口，涉及 24 条预期风险信号和 12 个证据缺口。预期信号均命中，无额外信号。关闭检测的对照能暴露全部 24 条漏报。现场误报率仍待独立评估。
+- 观察到缺口时停止扩大范围。停用受影响档位，复核凭据与来源。公告发布错误时按[公告更新](security-updates.md)重新签发递增版本。保留审计记录。

@@ -11,14 +11,35 @@ def _reviews():
     scenarios = []
     for number, (truth, verdict) in enumerate((("risk", "benign"), ("benign", "risk"), ("risk", "unknown")), 1):
         result = {"verdict": verdict, "time_ms": number * 1000, "claims": 2, "supported": 1,
-                  "model_cost_microusd": 500, "model_calls": 1, "followups": 0}
+                  "model_cost_microusd": 500, "model_calls": 1, "followups": 0,
+                  "counter_cited": 0, "gaps_reported": 0}
         scenarios.append({
-            "case_id": f"case-{number}", "truth": truth,
+            "case_id": f"case-{number}", "truth": truth, "counter_available": 0, "gaps_expected": 0,
             "manual": {**result, "model_cost_microusd": 0, "model_calls": 0},
             "single": dict(result),
             "bounded": {**result, "model_calls": 2, "supported": 2, "verdict": truth, "followups": 1},
         })
     return scenarios
+
+
+def test_counter_evidence_and_gap_quality_cannot_be_inflated():
+    from scripts.compare_investigations import compare
+
+    cases = _reviews()
+    for case in cases:
+        case.update(counter_available=2, gaps_expected=1)
+        for method in ("manual", "single", "bounded"):
+            case[method].update(counter_cited=1, gaps_reported=1 if method == "bounded" else 0)
+    results = compare(cases)
+    assert results["bounded"]["counter_recall"] == 0.5
+    assert results["single"]["gap_recall"] == 0 and results["bounded"]["gap_recall"] == 1
+    assert results["bounded"]["unsupported_claims"] == 0
+    assert results["manual"]["unsupported_claims"] == 3
+    for field in ("counter_cited", "gaps_reported"):
+        invalid = deepcopy(cases)
+        invalid[0]["single"][field] = 3
+        with pytest.raises(ValueError):
+            compare(invalid)
 
 
 def test_compare_identical_samples_without_treating_unknown_as_correct():
@@ -33,6 +54,7 @@ def test_compare_identical_samples_without_treating_unknown_as_correct():
     assert manual["false_positive_rate"] == 1 and manual["false_negative_rate"] == 0.5
     assert manual["unknown_rate"] == 0.333333
     assert manual["evidence_support"] == 0.5
+    assert manual["gap_recall"] is None and manual["counter_recall"] is None
     assert manual["median_ms"] == 2000 and manual["p95_ms"] == 3000
     assert output["single"]["total_model_cost_microusd"] == 1500
     assert output["bounded"]["evidence_support"] == 1 and output["bounded"]["false_negatives"] == 0

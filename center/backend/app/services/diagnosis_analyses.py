@@ -12,7 +12,7 @@ from aiops_common.crypto import canonical_json
 from aiops_common.safe_text import assert_no_secret_material
 from center.backend.app.agents.diagnosis_context import DiagnosisContext, DiagnosisRequest
 from center.backend.app.license.guard_client import GuardClient
-from center.backend.app.models import AIAnalysisRecord
+from center.backend.app.models import AIAnalysisRecord, AgentSession, AgentStep, AgentTask
 from center.backend.app.services.audit import record_audit
 
 
@@ -53,6 +53,7 @@ class DiagnosisAnalysisRepository:
             or audit.get("context_hash") != self._context_hash(context)
         ):
             raise ValueError("diagnosis request id was reused with different provenance")
+        self.result(record).validate_references(context.dynamic_evidence)
         return record
 
     @staticmethod
@@ -78,9 +79,11 @@ class DiagnosisAnalysisRepository:
         *,
         context: DiagnosisContext,
         task_id: str,
+        step_id: str,
         request_id: str,
         is_final: bool,
         license_scope: str,
+        latency_ms: int,
     ) -> AIAnalysisRecord:
         existing = self.replay(request, context, task_id, request_id)
         if existing is not None:
@@ -97,7 +100,18 @@ class DiagnosisAnalysisRepository:
                 "approval_required": approval_required,
             }
         )
+        calls, decision = self.session.execute(
+            select(AgentSession.model_call_count, AgentStep.decision)
+            .select_from(AgentSession)
+            .join(AgentTask, AgentTask.session_id == AgentSession.session_id)
+            .join(AgentStep, (AgentStep.task_id == AgentTask.task_id) & (AgentStep.step_id == step_id))
+            .where(AgentTask.task_id == task_id)
+        ).one()
+        usage = next((item.get("total_tokens") for item in reversed((decision or {}).get("model_calls", []))
+                      if item.get("request_id") == request_id and item.get("result") == "success"), None)
         request_audit = {
+            "latency_ms": latency_ms,
+            "session_model_calls": calls,
             **context.outbound_audit,
             "request_id": request_id,
             "license_scope": license_scope,
@@ -105,6 +119,8 @@ class DiagnosisAnalysisRepository:
             "workload": "incident_diagnosis",
             "prompt_version": context.prompt_version,
         }
+        if type(usage) is int and usage >= 0:
+            request_audit["total_tokens"] = usage
         assert_no_secret_material(response_payload, path="diagnosis_analysis.response_payload")
         assert_no_secret_material(request_audit, path="diagnosis_analysis.request_audit")
 

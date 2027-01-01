@@ -186,27 +186,28 @@ class ManagedAgentModelClient:
         except AgentModelError:
             self._record_step(workload, request_id, context_hash, "failed", "invalid_response", latency_ms)
             raise
-        except Exception as exc:
+        except Exception:
             self._record_step(workload, request_id, context_hash, "failed", "validation_error", latency_ms)
             raise AgentModelError(
-                f"模型响应校验失败：{exc}",
+                "模型响应校验失败",
                 category="validation_error",
                 retryable=False,
-            ) from exc
+            ) from None
 
         # 4. 本地二次 Pydantic 校验
         try:
             validated = response_type.model_validate(decision_raw)
-        except Exception as exc:
+        except Exception:
             self._record_step(workload, request_id, context_hash, "failed", "validation_error", latency_ms)
             raise AgentModelError(
-                f"模型响应校验失败：{exc}",
+                "模型响应校验失败",
                 category="validation_error",
                 retryable=False,
-            ) from exc
+            ) from None
 
         # 5. 记录安全调用元数据
-        self._record_step(workload, request_id, context_hash, "success", "success", latency_ms)
+        self._record_step(workload, request_id, context_hash, "success", "success", latency_ms,
+                          total_tokens=envelope.usage.get("total_tokens"))
         return validated
 
     def _record_codex_identifiers(
@@ -262,6 +263,7 @@ class ManagedAgentModelClient:
         result: str,
         error_category: str,
         latency_ms: int,
+        total_tokens: int | None = None,
     ) -> None:
         repo = self._repository
         if repo is not None:
@@ -273,6 +275,7 @@ class ManagedAgentModelClient:
                 result=result,
                 error_category=error_category,
                 latency_ms=latency_ms,
+                total_tokens=total_tokens,
             )
 
 

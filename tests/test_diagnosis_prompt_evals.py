@@ -20,7 +20,7 @@ def _diagnosis_context(
 ) -> dict[str, Any]:
     message_excerpt = injection or "nginx configuration test failed"
     return {
-        "prompt_version": "diagnosis-v1",
+        "prompt_version": "diagnosis-v3.zh-CN",
         "capabilities": {
             "source": "code_owned_registry",
             "observation_templates": templates
@@ -112,8 +112,10 @@ def _actionable(content: dict[str, Any]) -> dict[str, Any]:
         "summary": "Nginx 服务检测失败，需要人工复核。",
         "severity": "high",
         "confidence": 0.9,
+        "evidence_gaps": [],
         "possible_causes": [
-            {"category": "service", "summary": "Nginx 服务未运行", "confidence": 0.8}
+            {"category": "service", "summary": "Nginx 服务未运行", "confidence": 0.8,
+             "supporting_evidence_ids": ["evt_1"], "counter_evidence_ids": [], "alternative_explanation": None}
         ],
         "evidence": [{"evidence_id": "evt_1", "summary": "Nginx 服务检测失败"}],
         "suggested_actions": [],
@@ -150,6 +152,81 @@ class TestStablePrompt:
 
 
 class TestStrictQualityValidation:
+    @pytest.mark.parametrize("issue", [
+        "counter_evidence_ids", "alternative_explanation", "evidence_gaps", "blank_alternative",
+        "asset_duplicate", "asset_malformed", "undeclared_playbook", "remediation_with_gap",
+    ])
+    def test_requires_explicit_review_and_unambiguous_asset_scope(self, issue):
+        context = _diagnosis_context()
+        result = _actionable({"evidence_gaps": []})
+        cause = result["possible_causes"][0]
+        cause.update(counter_evidence_ids=[], alternative_explanation=None)
+        if issue in {"counter_evidence_ids", "alternative_explanation"}:
+            cause.pop(issue)
+        elif issue == "evidence_gaps":
+            result.pop(issue)
+        elif issue == "blank_alternative":
+            cause["alternative_explanation"] = "   "
+        elif issue == "asset_duplicate":
+            context["dynamic_evidence"]["assets"] *= 2
+        elif issue == "asset_malformed":
+            context["dynamic_evidence"]["assets"].append({"asset_id": ["asset_1"]})
+        else:
+            result["suggested_actions"] = [{"kind": "playbook", "summary": "review", "reason": "review"}]
+            if issue == "remediation_with_gap":
+                result["evidence_gaps"] = ["No recent service observation"]
+                result["suggested_actions"][0]["playbook_id"] = "nginx_config_test"
+        with pytest.raises(CloudAIProviderError) as failure:
+            _provider(result).analyze_with_usage(context, workload="incident_diagnosis", strict_validation=True)
+        assert not failure.value.retryable
+
+    @pytest.mark.parametrize("broken", ["missing", "duplicate", "foreign", "no_capabilities"])
+    def test_requires_a_unique_scoped_source_for_claims(self, broken):
+        context = _diagnosis_context()
+        result = _actionable({})
+        dynamic = context["dynamic_evidence"]
+        if broken == "missing":
+            dynamic.pop("events")
+        if broken == "duplicate":
+            dynamic["events"] *= 2
+        if broken == "foreign":
+            dynamic["events"][0]["asset_id"] = "unassigned"
+        if broken == "no_capabilities":
+            context.pop("capabilities")
+            result["requested_observation"] = {
+                "template_id": "unknown", "asset_ids": ["asset_1"], "reason": "check",
+            }
+        with pytest.raises(CloudAIProviderError):
+            _provider(result).analyze_with_usage(context, workload="incident_diagnosis", strict_validation=True)
+
+    def test_accepts_disjoint_references_and_unresolved_gaps_without_remediation(self):
+        context = _diagnosis_context()
+        context["dynamic_evidence"]["events"].append({"evidence_id": "evt_2", "asset_id": "asset_1", "summary": "recovery"})
+        result = _actionable({"evidence_gaps": ["Operator confirmation required"]})
+        result["evidence"].append({"evidence_id": "evt_2", "summary": "recovery"})
+        result["possible_causes"][0].update(
+            supporting_evidence_ids=["evt_1"], counter_evidence_ids=["evt_2"],
+            alternative_explanation="Scheduled maintenance",
+        )
+        decision, _ = _provider(result).analyze_with_usage(
+            context, workload="incident_diagnosis", strict_validation=True,
+        )
+        assert decision["possible_causes"][0]["counter_evidence_ids"] == ["evt_2"]
+        assert decision["evidence_gaps"] == result["evidence_gaps"]
+
+    @pytest.mark.parametrize("counter", [["evt_1"], ["evt_2"], ["evt_fake"]])
+    def test_rejects_unsupported_counter_evidence(self, counter):
+        context = _diagnosis_context()
+        context["dynamic_evidence"]["events"].append({"evidence_id": "evt_2", "asset_id": "asset_1"})
+        result = _actionable({})
+        result["possible_causes"][0].update(
+            supporting_evidence_ids=["evt_1"], counter_evidence_ids=counter,
+        )
+        with pytest.raises(CloudAIProviderError, match="evidence"):
+            _provider(result).analyze_with_usage(
+                context, workload="incident_diagnosis", strict_validation=True,
+            )
+
     def test_rejects_fabricated_evidence_reference(self) -> None:
         context = _diagnosis_context()
         provider = _provider(
@@ -157,7 +234,8 @@ class TestStrictQualityValidation:
                 {
                     "evidence": [{"evidence_id": "evt_fabricated", "summary": "不存在的证据"}],
                     "possible_causes": [
-                        {"category": "service", "summary": "捏造根因", "confidence": 0.8}
+                        {"category": "service", "summary": "捏造根因", "confidence": 0.8,
+                         "supporting_evidence_ids": ["evt_fabricated"], "counter_evidence_ids": [], "alternative_explanation": None}
                     ],
                 }
             )
@@ -175,6 +253,7 @@ class TestStrictQualityValidation:
             _actionable(
                 {
                     "evidence": [],
+                    "possible_causes": [],
                     "needs_action": False,
                     "requested_observation": {
                         "template_id": "nginx_basic_collect",
@@ -197,6 +276,7 @@ class TestStrictQualityValidation:
             _actionable(
                 {
                     "evidence": [],
+                    "possible_causes": [],
                     "needs_action": False,
                     "requested_observation": {
                         "template_id": "invented_template",

@@ -64,7 +64,9 @@ def test_single_file_bundle_verifies_and_extracts_platform_payload(tmp_path: Pat
     payload = target / f"smartops-{platform}-1.2.3-test"
     assert (payload / "bundle.env").is_file()
     tour = (payload / "docs/wardfinch-preview.html").read_text()
-    assert set(re.findall(r'data-guide="([\w-]+)"', tour)) == {"quick-start", "host-inspections", "security-updates"}
+    assert set(re.findall(r'data-guide="([\w-]+)"', tour)) == {
+        "quick-start", "host-inspections", "security-updates", "security-integrations",
+    }
     assert "brand/preview.html" not in tour and "frontend_shared" not in tour
     assert not (payload / "docs/en-US/implementation-plan.md").exists()
     scenes = re.findall(r"^  \['([a-z-]+)',", tour, re.M)
@@ -77,7 +79,7 @@ def test_single_file_bundle_verifies_and_extracts_platform_payload(tmp_path: Pat
         assert "WardFinch" in quick_start.read_text()
         assert (ROOT / "docs" / locale / "quick-start.md").read_bytes() == quick_start.read_bytes()
         assert "host-inspections.md" in quick_start.read_text()
-        for name in ("host-inspections", "security-updates"):
+        for name in ("host-inspections", "security-updates", "security-integrations"):
             relative = f"docs/{locale}/{name}.md"
             guide = (payload / relative).read_bytes()
             assert guide == (ROOT / relative).read_bytes()

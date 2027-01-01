@@ -6,14 +6,16 @@ from typing import Any
 
 from sqlalchemy import select
 
-from center.backend.app.inspection import advisories, baselines, coverage, health, logs, security, signals, software
+from center.backend.app.inspection import (
+    advisories, baselines, coverage, health, logs, security, signals, software, updates, web,
+)
 from center.backend.app.inspection.catalog import FLEET, TIERS, VERSION, output_limit
 from center.backend.app.models import (
     Asset, InspectionAssignment, InspectionCheckResult, InspectionProfile, SoftwareInventory, SoftwareInventoryChange,
 )
 from center.backend.app.services.baseline_scope import authorized_target, target_id
 
-CHECKS = {**software.CHECKS, **health.CHECKS, **logs.CHECKS, **security.CHECKS}
+CHECKS = {**software.CHECKS, **health.CHECKS, **logs.CHECKS, **security.CHECKS, **web.CHECKS}
 
 
 def templates() -> list[dict]:
@@ -82,6 +84,8 @@ def persist(db, job, run, result):
     observed = datetime.utcnow()
     data = {name: d for name, (s, d) in result.inspections.items() if s == "ok"}
     detected = baselines.evaluate(db, assignment, data)
+    for check in web.CHECKS.keys() & data.keys():
+        detected.extend(web.detect(check, data[check]))
     if tier == "security":
         detected.extend(security.evaluate(db, assignment, data))
     if tier == "fast":
@@ -89,10 +93,12 @@ def persist(db, job, run, result):
         detected.extend(health.evaluate(db, assignment, run.run_id, observed, data, profile.config))
     for name in logs.CHECKS.keys() & data.keys():
         detected.extend(logs.advance(db, assignment, run.run_id, observed, name, data))
+    # A concurrent publication must not mix lifecycle, vendor and severity revisions on one host.
+    snapshot = updates.latest(db) if detected or tier in {"software", "daily"} else None
     if tier in {"software", "daily"}:
         inventory = software.reconcile(db, asset, target, job, run, observed, data)
         if inventory is not None:
-            detected.extend(advisories.signals_for(db, inventory, observed))
+            detected.extend(advisories.signals_for(db, inventory, observed, snapshot))
             if "components" in data:
                 data["components"]["unverified_active"] = sum(
                     c["id"] != "kernel" and c["active"] and not c["running"] for c in inventory.components
@@ -101,7 +107,7 @@ def persist(db, job, run, result):
             data["packages"] = {"count": len(data["packages"]["items"])}
             if inventory is None:
                 result.inspections["packages"] = ("incomplete", {})
-    signals.project(db, assignment, run.run_id, observed, detected)
+    signals.project(db, assignment, run.run_id, observed, detected, snapshot)
     assignment.last_run_id = run.run_id
     for check, (status, _) in result.inspections.items():
         details = data.get(check, {})

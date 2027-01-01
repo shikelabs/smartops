@@ -11,8 +11,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from aiops_common.crypto import canonical_json, sha256_hex
-from center.backend.app.inspection.catalog import TIERS, VERSION
-from center.backend.app.models import Asset, CollectionJob, InspectionAssignment, InspectionProfile, InspectionPreview
+from center.backend.app.inspection.catalog import DEFAULT_TIERS, TIERS, VERSION
+from center.backend.app.models import (
+    Asset, CollectionJob, InspectionAssignment, InspectionProfile, InspectionPreview, InspectionReport,
+)
 from center.backend.app.services.audit import record_audit
 from center.backend.app.services.baseline_scope import bind_targets, target_id
 from center.backend.app.services.collection_jobs import validate_collection_schedule
@@ -21,8 +23,8 @@ from center.backend.app.services.collection_jobs import validate_collection_sche
 class ProfileRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     asset_ids: list[str] = Field(min_length=1, max_length=500)
-    tiers: list[Literal["fast", "security", "software", "daily"]] = Field(
-        default_factory=lambda: list(TIERS), min_length=1, max_length=4,
+    tiers: list[Literal["fast", "security", "software", "daily", "nginx", "caddy", "apache"]] = Field(
+        default_factory=lambda: list(DEFAULT_TIERS), min_length=1, max_length=len(TIERS),
     )
     cpu_percent: int = Field(90, ge=1, le=100)
     memory_percent: int = Field(90, ge=1, le=100)
@@ -126,6 +128,7 @@ def disable_profile(db: Session, profile_id: str) -> dict:
             job.enabled = False
             job.next_run_at = None
         profile.enabled = False
+        db.execute(delete(InspectionReport).where(InspectionReport.job_id.in_(profile.jobs.values())))
         db.execute(delete(InspectionAssignment).where(InspectionAssignment.profile_id == profile_id))
         record_audit(db, "inspection_profile_disabled", {}, object_type="inspection_profile", object_id=profile_id)
         db.commit()

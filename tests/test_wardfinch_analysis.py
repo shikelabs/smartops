@@ -342,15 +342,15 @@ def test_diagnosis_language_is_negotiated_once_for_the_installation(session, mon
     def build():
         return DiagnosisContextBuilder(session).build(diagnosis)
 
-    assert build().prompt_version == "diagnosis-v1"
+    assert build().prompt_version == "diagnosis-v3.zh-CN"
     for unsupported in (None, "diagnosis-locale-v1", {"diagnosis-locale-v1": True}, ["diagnosis-locale-v2"]):
         heartbeat["ai_capabilities"] = unsupported
         run_heartbeat_cycle(session, client, "test")
-        assert build().prompt_version == "diagnosis-v1"
+        assert build().prompt_version == "diagnosis-v3.zh-CN"
     heartbeat["ai_capabilities"] = ["diagnosis-locale-v1"]
     run_heartbeat_cycle(session, client, "test")
     english = build()
-    assert english.prompt_version == "diagnosis-v2.en-US"
+    assert english.prompt_version == "diagnosis-v3.en-US"
     assert runtime_status(Response(), session).diagnosis_locale == "en-US"
     captured = []
 
@@ -368,15 +368,15 @@ def test_diagnosis_language_is_negotiated_once_for_the_installation(session, mon
     assert record.request_audit["prompt_version"] == english.prompt_version
     monkeypatch.setenv("SMARTOPS_DIAGNOSIS_LOCALE", "zh-CN")
     chinese = build()
-    assert chinese.prompt_version == "diagnosis-v2.zh-CN"
+    assert chinese.prompt_version == "diagnosis-v3.zh-CN"
     assert chinese.dynamic_evidence == english.dynamic_evidence
     assert DiagnosisAnalysisRepository._context_hash(chinese) != DiagnosisAnalysisRepository._context_hash(english)
     monkeypatch.setenv("SMARTOPS_DIAGNOSIS_LOCALE", "untrusted")
-    assert build().prompt_version == "diagnosis-v1"
+    assert build().prompt_version == "diagnosis-v3.zh-CN"
     monkeypatch.setenv("SMARTOPS_DIAGNOSIS_LOCALE", "en-US")
     heartbeat.pop("ai_capabilities")
     run_heartbeat_cycle(session, client, "test")
-    assert build().prompt_version == "diagnosis-v1"
+    assert build().prompt_version == "diagnosis-v3.zh-CN"
     assert runtime_status(Response(), session).diagnosis_locale is None
     assert record.response_payload["summary"] == "Check access."
 

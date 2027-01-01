@@ -7,7 +7,7 @@ from sqlalchemy import select
 
 from center.backend.app.collector.runner import CommandOutput
 from center.backend.app.models import (
-    AgentTask, ApprovalRequest, Asset, DetectionFinding, InspectionCheckResult, SystemAuditLog,
+    AgentTask, ApprovalRequest, Asset, CollectionRun, DetectionFinding, InspectionCheckResult, SystemAuditLog,
 )
 from tests.test_inspection_profiles import enroll, fleet
 from tests.test_inspection_inventory import collect, INVENTORY
@@ -41,6 +41,71 @@ def disk(admin, sessions, tmp_path, *, assets=None):
     job = enroll(admin, asset_ids=assets or ["host"], tiers=["fast"])["jobs"]["fast"]
     collect(sessions, tmp_path, job, FAST | {"resources": stats(0, disk=96)})
     return job, detail(admin, rows(admin, asset_id="host", severity="high")[0])
+
+
+def test_support_and_counter_evidence_are_proven_and_do_not_resolve_a_finding(fleet, tmp_path):
+    admin, operator, sessions = fleet
+    job, item = disk(admin, sessions, tmp_path)
+    investigation = item["investigation"]
+    assert investigation["support"] == {
+        "run_id": item["run_id"], "check_id": "resources", "observed_at": item["observed_at"],
+    }
+    assert investigation["alternative"] == "temporary_load"
+    assert investigation["counter"] is None
+    collect(sessions, tmp_path, job, FAST | {"resources": stats(1, disk=91)})
+    assert detail(operator, item)["investigation"]["counter"] is None
+    collect(sessions, tmp_path, job, FAST | {"resources": stats(2, disk=52)})
+    fresh = detail(operator, item)
+    counter = fresh["investigation"]["counter"]
+    assert counter["check_id"] == "resources" and counter["run_id"] != fresh["run_id"]
+    assert fresh["state"] == "open" and not fresh["can_resolve"] and "resolve" not in fresh["actions"]
+    with sessions() as db:
+        db.get(InspectionCheckResult, (counter["run_id"], "host", "resources")).status = "invalid"
+        db.commit()
+    assert detail(operator, item)["investigation"]["counter"] is None
+
+
+@pytest.mark.parametrize("broken", ["run", "target", "job", "version", "time", "missing"])
+def test_orphaned_evidence_is_never_presented_as_proof_or_used_for_a_decision(fleet, tmp_path, broken):
+    admin, operator, sessions = fleet
+    _, item = disk(admin, sessions, tmp_path, assets=["host", "node"])
+    other = rows(admin, asset_id="node")[0]
+    with sessions() as db:
+        ref = db.get(InspectionCheckResult, (item["run_id"], "host", "resources"))
+        if broken == "run":
+            db.get(CollectionRun, item["run_id"]).status = "failed"
+        elif broken == "target":
+            ref.target_id = "wrong"
+        elif broken == "job":
+            ref.job_id = "other"
+        elif broken == "version":
+            ref.version += 1
+        elif broken == "time":
+            ref.observed_at += timedelta(minutes=2)
+        else:
+            db.delete(ref)
+        db.commit()
+    current = detail(operator, item)
+    assert current["investigation"]["support"] is None
+    assert current["facts"] == {} and current["actions"] == [] and not current["can_resolve"]
+    assert decide(admin, item, "confirm").status_code == 409
+    assert not detail(operator, other)["related"]
+
+
+def test_rule_review_counts_decisions_once_in_the_active_scope(fleet, tmp_path):
+    admin, operator, sessions = fleet
+    job, item = disk(admin, sessions, tmp_path, assets=["host", "node"])
+    assert decide(admin, item, "false_positive", hours=4, reason="incorrect_match").status_code == 201
+    collect(sessions, tmp_path, job, FAST | {"resources": stats(1, disk=93)})
+    def report():
+        return operator.get(REPORT, params={"days": 7}).json()["rule_review"]
+    assert report() == [{"rule_id": "disk_high", "new": 2, "upgraded": 0, "resolved": 0,
+                         "false_positive": 1, "verification_failed": 0, "reviewed": 1}]
+    with sessions() as db:
+        db.get(Asset, "host").ip = "192.0.2.100"
+        db.commit()
+    remaining = report()[0]
+    assert remaining["new"] == 1 and remaining["reviewed"] == remaining["false_positive"] == 0
 
 
 def test_no_silent_closure_stale_review_or_execution_takeover(fleet, tmp_path, monkeypatch):

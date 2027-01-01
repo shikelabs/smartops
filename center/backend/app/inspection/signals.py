@@ -24,10 +24,9 @@ class Signal:
     subject: str = "host"
 
 
-def project(db, assignment, run_id: str, now: datetime, signals: list[Signal]):
+def project(db, assignment, run_id: str, now: datetime, signals: list[Signal], snapshot):
     if not signals:
         return
-    snapshot = updates.latest(db)
     current = updates.freshness(snapshot, now) == "current"
     overrides = snapshot.manifest["rules"] if current else {}
     target = assignment.target_id

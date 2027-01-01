@@ -9,19 +9,26 @@ class Tier:
     requires: tuple[str, ...]
 
     def schedule(self, offset: int) -> str:
-        # Anchor the fast job to UTC boundaries. Stagger the other tiers by
-        # profile and keep the two package jobs on different minute slots.
+        # Reserve minutes 0/2/3/4 of every UTC window for health and Web.
+        # Slower jobs use minute 1 in distinct five-minute slots modulo 30.
         if self.interval_minutes == 5:
-            return "*/5 * * * *"
+            if self.checks[0] == "resources":
+                return "*/5 * * * *"
+            minute = WEB_MINUTES[self.checks[0].removesuffix("_access")]
+            return f"{minute}-59/5 * * * *"
         if self.interval_minutes == 30:
             minute = 1 + 5 * (offset % 6)
             return f"{minute},{minute + 30} * * * *"
         if self.interval_minutes == 360:
-            return f"{2 + 5 * (offset % 12)} */6 * * *"
-        return f"{4 + 5 * (offset % 12)} {offset % 6} * * *"
+            return f"{1 + 5 * ((offset + 2) % 12)} */6 * * *"
+        return f"{1 + 5 * ((offset + 4) % 12)} {offset % 6} * * *"
 
 
 VERSION = 1
+DEFAULT_TIERS = ("fast", "security", "software", "daily")
+WEB_MINUTES = {"nginx": 3, "caddy": 2, "apache": 4}
+WEB_SERVERS = tuple(WEB_MINUTES)
+WEB_RULES = ("web_denials", "web_missing_paths", "web_rate_limited", "web_server_errors")
 TIERS = {
     "fast": Tier(5, ("resources", "services", "processes", "system_events"),
                  ("procfs", "df", "systemctl", "ps", "journal_or_syslog")),
@@ -29,6 +36,7 @@ TIERS = {
                      ("local_accounts", "ssh_config", "stat", "ss", "firewall_summary", "auth_log")),
     "software": Tier(360, ("platform", "packages", "components"), ("os_release", "dpkg_or_rpm", "procfs")),
     "daily": Tier(1440, ("platform", "packages", "components", "reboot"), ("os_release", "dpkg_or_rpm", "procfs")),
+    **{server: Tier(5, (server + "_access",), ("python3", server + "_log")) for server in WEB_SERVERS},
 }
 FLEET = {f"linux_fleet_{name}": name for name in TIERS}
 
@@ -52,7 +60,8 @@ RULES = {
     "network_policy": ("connection_surge", "firewall_change"),
     "bindings": ("listener_change",),
     "platform": ("platform_eol",),
-    "packages": ("vendor_advisory",),
+    "packages": ("vendor_advisory", "package_eol"),
     "components": ("component_mismatch",),
     "reboot": ("reboot_required",),
+    **{server + "_access": WEB_RULES for server in WEB_SERVERS},
 }

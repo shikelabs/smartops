@@ -384,7 +384,7 @@ def _parse_and_validate(
             return normalize_cloud_ai_analysis(payload)
         if strict_validation and workload == "incident_diagnosis":
             try:
-                _validate_diagnosis_quality(result, context or {})
+                _validate_diagnosis_quality(validated, context or {})
             except CloudAIProviderError:
                 raise
             except Exception as exc:
@@ -490,46 +490,29 @@ def _validate_execution_risk_proposal(decision: dict[str, Any], context: dict[st
         )
 
 
-def _validate_diagnosis_quality(decision: dict[str, Any], context: dict[str, Any]) -> None:
+def _validate_diagnosis_quality(result: DiagnosisResult, context: dict[str, Any]) -> None:
     """Deterministic response-quality checks for ``incident_diagnosis``.
 
-    Runs under strict validation for agent-originated requests and only when the
-    sent context is a real ``DiagnosisContext`` (carries ``dynamic_evidence``).
+    Runs under strict validation for agent-originated requests.
     Rejects credential echo, fabricated evidence references, and observation
     requests outside the incident scope or unknown templates.
     """
     from aiops_common.safe_text import assert_no_secret_material
 
+    decision = result.model_dump()
     assert_no_secret_material(decision, path="diagnosis_result")
-    dynamic = context.get("dynamic_evidence")
-    if not isinstance(dynamic, dict) or "events" not in dynamic:
-        return
-    events = dynamic.get("events") or []
-    allowed_evidence = {
-        str(item.get("evidence_id"))
-        for item in events
-        if isinstance(item, dict) and item.get("evidence_id")
-    }
+    dynamic = context.get("dynamic_evidence") or {}
     assets = dynamic.get("assets") or []
     asset_types = {
         str(item.get("asset_id")): str(item.get("asset_type"))
         for item in assets
         if isinstance(item, dict) and item.get("asset_id")
     }
-    cited = [
-        str(item.get("evidence_id"))
-        for item in (decision.get("evidence") or [])
-        if isinstance(item, dict) and item.get("evidence_id")
-    ]
-    unknown = sorted(set(cited) - allowed_evidence)
-    if unknown:
-        raise CloudAIProviderError(
-            "diagnosis cited evidence outside the supplied context",
-            retryable=False,
-        )
-    capabilities = context.get("capabilities")
-    if not isinstance(capabilities, dict):
-        return
+    try:
+        result.validate_references(dynamic)
+    except ValueError as exc:
+        raise CloudAIProviderError(str(exc), retryable=False) from exc
+    capabilities = context.get("capabilities") or {}
     templates = {
         str(item.get("template_id")): item
         for item in (capabilities.get("observation_templates") or [])

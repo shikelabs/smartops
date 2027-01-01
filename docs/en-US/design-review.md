@@ -64,7 +64,7 @@ The [diagnosis service](../../center/backend/app/services/diagnosis_requests.py)
 
 **Cloud license changes.** Heartbeats and managed inference check the current customer, partner, validity period and signed entitlements. Manual and scheduled heartbeats share one path. Explicit denial switches Center to read-only mode. Connectivity failures preserve existing offline rules. Center checks the active installation, license record and previous heartbeat before saving a response. It discards stale responses. A narrower entitlement requires a refreshed license. A brand upgrade alone does not.
 
-**Diagnosis language.** Cloud advertises `diagnosis-locale-v1` during the heartbeat. Center maps only the deployment values `zh-CN` and `en-US` to fixed language instructions. The prompt version `diagnosis-v2.zh-CN` or `diagnosis-v2.en-US` participates in the context hash. Logs, chat, browser preferences and nested fields cannot select a language. Missing configuration, pending negotiation or withdrawn support preserve the original contract. Personal language preferences affect the interface only.
+**Diagnosis language and evidence.** Cloud advertises `diagnosis-locale-v1` in its heartbeat. The only prompts are `diagnosis-v3.zh-CN` and `diagnosis-v3.en-US`. The deployment selects the language, defaulting to Simplified Chinese. The context digest binds the selection. Browser settings, messages and logs cannot override it. Each hypothesis must cite authorized incident evidence and may include counterevidence and an alternative. Any evidence gap or lack of a supported cause blocks remediation recommendations.
 
 ### What comes from ARTEX
 
@@ -121,7 +121,7 @@ The [template](../../center/backend/app/collector/listeners.py) uses Linux [ss](
 
 ![Security Center comparing adjacent TCP listener counts](../images/wardfinch-listeners-en-US.png)
 
-**Review coverage by schedule and template.** [Host inspections](host-inspections.md) groups 38 distinct rules under 14 read-only checks. Select a schedule to see which checks run and how many Linux hosts are enrolled. Open the host to verify the evidence and its age.
+**Review coverage by schedule and template.** [Host inspections](host-inspections.md) groups 43 distinct rules under 17 read-only checks. Select a schedule to see which checks run and how many Linux hosts are enrolled. Open the host to verify the evidence and its age.
 
 **Collection templates.** The read-only `GET /api/security/rules` lists 11 rule versions with default severity, evidence sources and open incident counts. Count each applicable asset once per template across enabled schedules. Exclude manual jobs and removed assets. Check execution results and evidence freshness separately. Start an inspection from the selected template.
 

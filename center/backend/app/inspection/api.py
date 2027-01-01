@@ -11,7 +11,7 @@ from center.backend.app.license.guard_client import GuardClient
 from center.backend.app.models import Asset, InspectionProfile
 from center.backend.app.inspection.engine import current_jobs, inventory_response
 from center.backend.app.services.baseline_scope import target_id
-from center.backend.app.inspection import advisories, baselines, coverage, governance, health, updates
+from center.backend.app.inspection import advisories, baselines, coverage, governance, health, report_formats, reports, updates
 
 
 def _private(response: Response):
@@ -66,6 +66,27 @@ def inspection(asset_id: str, db: Session = Depends(get_session)) -> dict:
     return coverage.describe(db, _host(db, asset_id))
 
 
+@router.get("/assets/{asset_id}/inspection/reports")
+def inspection_reports(asset_id: str, db: Session = Depends(get_session)) -> dict:
+    return reports.list_reports(db, _host(db, asset_id))
+
+
+@router.post("/assets/{asset_id}/inspection/reports/{kind}")
+async def import_report(asset_id: str, kind: str, request: Request, actor: int = Depends(_administrator),
+                        db: Session = Depends(get_session)) -> dict:
+    if kind not in reports.TIERS:
+        raise HTTPException(404, "inspection_report_format")
+    content_type = request.headers.get("content-type", "").partition(";")[0].lower().strip()
+    if request.headers.get("content-encoding") or content_type not in {
+        "application/json", "application/x-ndjson", "application/sarif+json", "application/vnd.cyclonedx+json",
+    }:
+        raise HTTPException(415, "inspection_report_format")
+    contents = await _bounded_input(request, report_formats.MAX_BYTES)
+    return await run_in_threadpool(
+        reports.save, db, asset_id, kind, contents, request.headers.get("if-match"), actor,
+    )
+
+
 @router.post("/assets/{asset_id}/inspection/baselines/{check_id}", status_code=201)
 def approve_baseline(asset_id: str, check_id: str, payload: baselines.Review, actor: int = Depends(_administrator),
                      db: Session = Depends(get_session)) -> dict:
@@ -101,16 +122,21 @@ def update_status(db: Session = Depends(get_session)) -> dict:
     return updates.info(db)
 
 
+async def _bounded_input(request: Request, limit: int) -> bytes:
+    buffer = bytearray()
+    async for block in request.stream():
+        if len(buffer) + len(block) > limit:
+            raise HTTPException(413, "snapshot_too_large")
+        buffer.extend(block)
+    return bytes(buffer)
+
+
 @router.post("/security/updates/import")
 async def import_updates(request: Request, actor: int = Depends(_administrator),
                          db: Session = Depends(get_session)) -> dict:
-    buffer = bytearray()
-    async for block in request.stream():
-        if len(buffer) + len(block) > updates.MAX_BYTES:
-            raise HTTPException(413, "snapshot_too_large")
-        buffer.extend(block)
+    contents = await _bounded_input(request, updates.MAX_BYTES)
     try:
-        return await run_in_threadpool(updates.install, db, bytes(buffer), "offline")
+        return await run_in_threadpool(updates.install, db, contents, "offline")
     except updates.UpdateRejected as exc:
         raise HTTPException(exc.status, exc.reason) from None
 

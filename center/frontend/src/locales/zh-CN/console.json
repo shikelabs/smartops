@@ -1,4 +1,12 @@
 {
+  "analysisTokens": "本次 {{count}} 个 Token",
+  "causeSupport": "支持证据",
+  "causeCounter": "反证",
+  "causeAlternative": "其他解释",
+  "causeGaps": "尚待核实",
+  "causeUnavailable": "引用不可用",
+  "analysisEffort": "调查用量与本次耗时",
+  "analysisCalls": "会话调用 {{count}} 次，补充观测 {{round}} 轮",
   "planPreviewOnly": "当前仅展示方案。执行功能关闭，未发起审批或操作。",
   "reviewTechnicalDetails": "操作标识与版本",
   "oneApprovalNotice": "由另一位管理员在控制台审批一次。消息只用于提醒。",

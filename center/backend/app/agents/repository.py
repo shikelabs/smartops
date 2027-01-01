@@ -189,6 +189,7 @@ class AgentRuntimeRepository:
         result: str,
         error_category: str,
         latency_ms: int,
+        total_tokens: int | None = None,
     ) -> bool:
         step = self.session.scalar(
             select(AgentStep)
@@ -211,6 +212,7 @@ class AgentRuntimeRepository:
                 "result": result,
                 "error_category": error_category,
                 "latency_ms": latency_ms,
+                **({"total_tokens": total_tokens} if type(total_tokens) is int and total_tokens >= 0 else {}),
             }
         )
         decision["model_calls"] = model_calls[-4:]

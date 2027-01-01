@@ -81,6 +81,7 @@ def _observation_request_result() -> DiagnosisResult:
         summary="当前证据不足，需要补充 Nginx 服务观测。",
         severity="high",
         confidence=0.4,
+        evidence_gaps=[],
         possible_causes=[],
         evidence=[DiagnosisEvidenceRef(evidence_id="evt_e2e", summary="Nginx 服务状态异常")],
         suggested_actions=[
@@ -101,8 +102,11 @@ def _final_actionable_result() -> DiagnosisResult:
         summary="Nginx 服务状态异常，建议执行已注册的配置检测。",
         severity="high",
         confidence=0.9,
+        evidence_gaps=[],
         possible_causes=[
-            DiagnosisCause(category="configuration", summary="Nginx 配置存在异常", confidence=0.8)
+            DiagnosisCause(category="configuration", summary="Nginx 配置存在异常", confidence=0.8,
+                           supporting_evidence_ids=["evt_e2e"], counter_evidence_ids=[],
+                           alternative_explanation=None)
         ],
         evidence=[DiagnosisEvidenceRef(evidence_id="evt_e2e", summary="Nginx 服务状态异常")],
         suggested_actions=[

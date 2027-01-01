@@ -56,6 +56,54 @@ def test_field_gate_requires_on_time_complete_independent_windows(problem):
     assert not evaluate(_report()[1], start, end - timedelta(seconds=1))["passed"]
 
 
+def test_full_enrollment_staggers_every_tier_without_changing_cadence(fleet):
+    from sqlalchemy import select
+    from center.backend.app.inspection.catalog import TIERS
+    from center.backend.app.models import CollectionJob
+    from center.backend.app.services.collection_jobs import validate_collection_schedule
+
+    admin, _, sessions = fleet
+    profile = enroll(admin, tiers=list(TIERS))
+    day = datetime(2027, 1, 1, tzinfo=timezone.utc)
+    minutes = set()
+    with sessions() as db:
+        for tier, key in profile["jobs"].items():
+            schedule = db.get(CollectionJob, key).schedule
+            previous = day - timedelta(seconds=1)
+            count = 1440 // TIERS[tier].interval_minutes
+            for index in range(count):
+                at = validate_collection_schedule(schedule, "UTC", after=previous)
+                assert day <= at < day + timedelta(days=1) and at not in minutes
+                if index:
+                    assert at - previous == timedelta(minutes=TIERS[tier].interval_minutes)
+                minutes.add(at)
+                previous = at
+    assert len(minutes) == 1205
+
+
+def test_opt_in_web_lab_requires_a_complete_window_for_every_host():
+    from tests.verify_inspection_capacity import evaluate
+
+    start, rows = _report()
+    end = start + timedelta(hours=2)
+    for base in list(rows):
+        if base["tier"] == "fast":
+            rows.append({**base, "tier": "nginx", "receipts": 100,
+                         "created": base["created"] + timedelta(minutes=3),
+                         "ended": base["ended"] + timedelta(minutes=3)})
+    assert evaluate(rows, start, end, web=["nginx"])["passed"]
+    assert not evaluate(rows[:-1], start, end, web=["nginx"])["passed"]
+    assert not evaluate(rows[:-1] + [rows[-2]], start, end, web=["nginx"])["passed"]
+    assert not evaluate(rows, start, end)["passed"]
+    all_web = ["nginx", "apache", "caddy"]
+    for base in list(rows):
+        if base["tier"] == "nginx":
+            rows.extend([{**base, "tier": name} for name in ["caddy", "apache"]])
+    assert evaluate(rows, start, end, web=all_web)["passed"]
+    assert not evaluate(rows[:-1], start, end, web=all_web)["passed"]
+    assert not evaluate(rows, start, end, web=["nginx"])["passed"]
+
+
 def test_advisory_lab_requires_one_shared_digest_for_two_software_tiers(fleet, tmp_path):
     from sqlalchemy import select
     from center.backend.app.models import InspectionDigest
@@ -71,7 +119,7 @@ def test_advisory_lab_requires_one_shared_digest_for_two_software_tiers(fleet, t
         assert collect(sessions, tmp_path, job, replies(50))["status"] == "success"
     with sessions() as db:
         metrics = review_matches(db, names, 50)
-        assert metrics == {"catalog_ok": True, "advisory_matches": 96, "high_findings": 2, "digests": 1}
+        assert metrics == {"catalog_ok": True, "advisory_matches": 96, "kev_critical": 2, "digests": 1}
         assert not review_matches(db, ["host", "another"], 50)["catalog_ok"]
         assert not review_matches(db, names, 51)["catalog_ok"]
         digest = db.scalar(select(InspectionDigest))

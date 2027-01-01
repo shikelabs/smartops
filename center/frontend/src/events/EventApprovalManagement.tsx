@@ -57,6 +57,8 @@ export type LatestAnalysis = {
   confidence?: number | null;
   possible_causes: unknown[];
   evidence: unknown[];
+  evidence_gaps?: string[];
+  investigation_metrics?: { latency_ms: number; session_model_calls: number; round: number; total_tokens?: number };
   suggested_actions: unknown[];
   recommended_playbooks: Array<{ playbook_id?: string; risk_level?: string }>;
   need_human_approval: boolean;
@@ -177,11 +179,38 @@ function listText(items: unknown[]) {
     if (typeof item === 'string') return item;
     if (item && typeof item === 'object') {
       const value = item as Record<string, unknown>;
-      return String(value.title ?? value.name ?? value.message ?? value.reason ?? value.playbook_id ?? JSON.stringify(value));
+      return String(value.summary ?? value.title ?? value.name ?? value.message ?? value.reason ?? value.playbook_id ?? '');
     }
     return String(item);
   }).filter(Boolean);
   return text.length ? text.join('；') : translate('none');
+}
+
+function Hypotheses({ analysis }: { analysis: LatestAnalysis }) {
+  const citations = new Map<string, string>();
+  for (const item of analysis.evidence) {
+    if (!item || typeof item !== 'object') continue;
+    const { evidence_id, summary } = item as Record<string, unknown>;
+    if (typeof evidence_id === 'string' && typeof summary === 'string') citations.set(evidence_id, summary);
+  }
+  const refs = (ids: unknown) => Array.isArray(ids) && ids.length ? ids.map(id =>
+    <div key={id}><code>{id}</code> {citations.get(id) ?? translate('causeUnavailable')}</div>
+  ) : translate('none');
+  if (!analysis.possible_causes.length) return <>{translate('none')}</>;
+  return <Space direction="vertical" className="full-width" style={{ overflowWrap: 'anywhere' }}>
+    {analysis.possible_causes.map((item, index) => {
+      const cause = item as Record<string, unknown> | null;
+      return <div key={index}>
+        <strong>{listText([item])}</strong>
+        {Array.isArray(cause?.supporting_evidence_ids) && <>
+          <div><b>{translate('causeSupport')}</b> {refs(cause.supporting_evidence_ids)}</div>
+          <div><b>{translate('causeCounter')}</b> {refs(cause.counter_evidence_ids)}</div>
+          {typeof cause.alternative_explanation === 'string' &&
+            <div><b>{translate('causeAlternative')}</b> {cause.alternative_explanation}</div>}
+        </>}
+      </div>;
+    })}
+  </Space>;
 }
 
 function JsonDetail({ value }: { value: unknown }) {
@@ -285,6 +314,7 @@ export function EventDetail({ incident, request, canReview, runAction, onSaved }
   const progress = incident.diagnosis;
   const waiting = incident.latest_analysis?.status === 'queued';
   const analysis = waiting ? undefined : incident.latest_analysis;
+  const metrics = analysis?.investigation_metrics;
   const status = aiAnalysisStatus(analysis);
   return <Space direction="vertical" size={16} className="full-width">
     <Descriptions bordered size="small" column={1}>
@@ -309,7 +339,7 @@ export function EventDetail({ incident, request, canReview, runAction, onSaved }
       summary={incident.risk_review} request={request} canReview={canReview} runAction={runAction} onSaved={onSaved} />}
     {analysis ? <>
       <Alert
-        type={analysis.approval_required ? 'warning' : 'success'}
+        type={analysis.approval_required || analysis.evidence_gaps?.length ? 'warning' : 'success'}
         showIcon
         message={analysis.approval_required ? translate('aiRecommendsAnActionHumanApprovalIs') : translate('aiAnalysisCompleteNoApprovalIsCurrently')}
         description={analysis.summary}
@@ -318,7 +348,12 @@ export function EventDetail({ incident, request, canReview, runAction, onSaved }
         <Descriptions.Item label={translate('analyzed')}>{formatChinaTime(analysis.created_at)}</Descriptions.Item>
         <Descriptions.Item label={translate('aiRiskAssessment')}><Tag color={severityColor(analysis.severity)}>{severityText()[analysis.severity] ?? analysis.severity}</Tag></Descriptions.Item>
         <Descriptions.Item label={translate('confidence')}>{analysis.confidence === null || analysis.confidence === undefined ? translate('none') : `${Math.round(analysis.confidence * 100)}%`}</Descriptions.Item>
-        <Descriptions.Item label={translate('possibleCauses')}>{listText(analysis.possible_causes)}</Descriptions.Item>
+        <Descriptions.Item label={translate('possibleCauses')}><Hypotheses analysis={analysis} /></Descriptions.Item>
+        {!!analysis.evidence_gaps?.length && <Descriptions.Item label={translate('causeGaps')}>{listText(analysis.evidence_gaps)}</Descriptions.Item>}
+        {metrics && <Descriptions.Item label={translate('analysisEffort')}>
+          {translate('analysisCalls', { count: metrics.session_model_calls, round: metrics.round })} · {metrics.latency_ms} ms
+          {metrics.total_tokens != null && ' · ' + translate('analysisTokens', { count: metrics.total_tokens })}
+        </Descriptions.Item>}
         <Descriptions.Item label={translate('recommendations')}>{listText(analysis.suggested_actions)}</Descriptions.Item>
         <Descriptions.Item label={translate('suggestedActions')}>{analysis.recommended_playbooks.length ? analysis.recommended_playbooks.map((item) => item.playbook_id).filter(Boolean).join('，') : translate('none')}</Descriptions.Item>
         <Descriptions.Item label={translate('approvalAssessment')}><Tag color={status.color}>{status.label}</Tag></Descriptions.Item>

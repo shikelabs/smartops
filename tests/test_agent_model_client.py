@@ -35,8 +35,10 @@ def _diagnosis_response() -> dict[str, Any]:
             "summary": "Nginx upstream 配置错误导致 502",
             "severity": "high",
             "confidence": 0.85,
+            "evidence_gaps": [],
             "possible_causes": [
-                {"category": "配置错误", "summary": "upstream 地址不正确", "confidence": 0.8}
+                {"category": "配置错误", "summary": "upstream 地址不正确", "confidence": 0.8,
+                 "supporting_evidence_ids": ["evt_001"], "counter_evidence_ids": [], "alternative_explanation": None}
             ],
             "evidence": [
                 {"evidence_id": "evt_001", "summary": "Nginx 错误日志: connection refused"}
@@ -420,13 +422,14 @@ class TestPydanticValidation:
 
         client._transport = mock_transport
 
-        with pytest.raises(AgentModelError, match="模型响应校验失败"):
+        with pytest.raises(AgentModelError, match="模型响应校验失败") as error:
             client.call(
                 workload="incident_diagnosis",
                 request_id="req_014",
                 context={},
                 response_type=SupervisorDecision,  # but expects SupervisorDecision
             )
+        assert "input_value" not in str(error.value)
 
     def test_local_validation_catches_invalid_response(self) -> None:
         """Cloud 返回了合法 JSON 但字段不满足合同，本地二次校验应拒绝。"""
@@ -444,7 +447,7 @@ class TestPydanticValidation:
                 "request_id": "req_015",
                 "decision": {
                     "outcome": "delegate",
-                    "next_agent": "supervisor",  # self-delegation should be rejected
+                    "next_agent": "untrusted-reply-marker",
                     "objective": "test",
                     "reason": "test",
                 },
@@ -453,13 +456,14 @@ class TestPydanticValidation:
 
         client._transport = mock_transport
 
-        with pytest.raises(AgentModelError, match="模型响应校验失败"):
+        with pytest.raises(AgentModelError, match="模型响应校验失败") as error:
             client.call(
                 workload="ops_supervisor",
                 request_id="req_015",
                 context={},
                 response_type=SupervisorDecision,
             )
+        assert "untrusted-reply-marker" not in str(error.value)
 
 
 # ---------------------------------------------------------------------------

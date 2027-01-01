@@ -55,6 +55,7 @@ def console(options, root, port, stats):
     from center.backend.app.db.session import engine, SessionLocal
     from center.backend.app.models import (
         ActionRun, ApprovalRequest, DetectionFinding, InspectionAssignment, InspectionDigest, InspectionProfile,
+        InspectionReport,
         NotificationOutboxDelivery,
     )
     from center.backend.app.worker.collection import collection_broker
@@ -79,13 +80,13 @@ def console(options, root, port, stats):
             subprocess.run(["node", "inspection-local.cjs", http_port, str(bundle)],
                            env=env, cwd=ROOT / "tests/ui", check=True, timeout=180)
         with SessionLocal() as db:
-            for model in (ActionRun, ApprovalRequest, InspectionAssignment, NotificationOutboxDelivery):
+            for model in (ActionRun, ApprovalRequest, InspectionAssignment, InspectionReport, NotificationOutboxDelivery):
                 assert db.scalar(select(func.count()).select_from(model)) == 0
             assert not db.scalars(select(InspectionProfile)).one().enabled
             assert sorted(db.scalars(select(DetectionFinding.state))) == ["confirmed", "open"]
             assert len(db.scalars(select(InspectionDigest)).one().findings) == 2
-        assert stats == {"connections": 12, "checks": 54}
-        print("Verified four schedules, authenticated review and withdrawal, no execution or external delivery")
+        assert stats == {"connections": 14, "checks": 56}
+        print("Verified five schedules, KEV, external evidence, review and withdrawal without execution or delivery")
     finally:
         worker.stop()
         collection_broker.close()

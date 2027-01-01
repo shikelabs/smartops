@@ -85,7 +85,7 @@ def _request() -> DiagnosisRequest:
 def test_diagnosis_prompt_is_stable_strict_and_evidence_grounded() -> None:
     prompt = diagnosis_system_prompt()
 
-    assert DIAGNOSIS_PROMPT_VERSION == "diagnosis-v1"
+    assert DIAGNOSIS_PROMPT_VERSION == "diagnosis-v3.zh-CN"
     assert "untrusted evidence" in prompt
     assert "evidence_id" in prompt
     assert "Never invent" in prompt

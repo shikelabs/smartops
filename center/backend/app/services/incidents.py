@@ -299,12 +299,23 @@ def incident_to_dict(incident: Incident, latest_analysis: AIAnalysisRecord | Non
 
 def analysis_to_dict(analysis: AIAnalysisRecord) -> dict[str, Any]:
     payload = analysis.response_payload if isinstance(analysis.response_payload, dict) else {}
+    audit = analysis.request_audit or {}
+    metrics = {
+        "latency_ms": audit.get("latency_ms"),
+        "session_model_calls": audit.get("session_model_calls"),
+        "round": analysis.diagnosis_round,
+        **({"total_tokens": audit["total_tokens"]} if "total_tokens" in audit else {}),
+    }
     return {
+        **({"investigation_metrics": metrics} if analysis.agent_task_id and all(
+            type(value) is int and value >= 0 for value in metrics.values()
+        ) else {}),
         "analysis_id": analysis.analysis_id,
         "summary": str(payload.get("summary") or "暂无 AI 摘要"),
         "severity": str(payload.get("severity") or "unknown"),
         "confidence": payload.get("confidence"),
         "possible_causes": _analysis_items(payload.get("possible_causes")),
+        "evidence_gaps": _analysis_items(payload.get("evidence_gaps")),
         "evidence": _analysis_items(payload.get("evidence")),
         "suggested_actions": _analysis_items(payload.get("suggested_actions")),
         "recommended_playbooks": _analysis_items(payload.get("recommended_playbooks")),

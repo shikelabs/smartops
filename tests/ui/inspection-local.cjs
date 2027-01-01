@@ -64,13 +64,16 @@ async function exercise(browser, port, bundle) {
     await text('Security data updated');
     await button('New profile').click();
     await button('Select available hosts').click();
+    const web = page.getByRole('checkbox', { name: /Nginx requests/ });
+    assert(!await web.isChecked());
+    await web.check();
     await button('Preview reads').click();
     await text('Review collection scope');
     await capture('profile-en');
     await button('Enable profile').click();
     await text('Inspection profile enabled');
     for (const tier of ['Health and logs', 'Identity and configuration', 'Software inventory',
-      'Daily reconciliation', 'Health and logs', 'Identity and configuration']) {
+      'Daily reconciliation', 'Health and logs', 'Identity and configuration', 'Nginx requests']) {
       await run(tier);
     }
     await page.locator('.fleet-workspace').getByRole('button', { name: 'Refresh', exact: true }).click();
@@ -102,6 +105,8 @@ async function exercise(browser, port, bundle) {
     await page.locator('.language-switch').selectOption('en-US');
     await button('Advisories').click();
     await text('FIXTURE-0');
+    await button('Known exploited (1)').click();
+    await text('CISA KEV · CVE-2099-43210');
     await capture('advisories-en');
     await page.locator('.language-switch').selectOption('zh-CN');
     await button('未匹配 (2)').waitFor();
@@ -119,6 +124,21 @@ async function exercise(browser, port, bundle) {
     await text('No results for these filters.');
     await button('All matches (48)').click();
     await text('FIXTURE-3');
+    await button('External reports').click();
+    await page.getByLabel('Import ECS', { exact: true }).setInputFiles({ name: 'synthetic.jsonl',
+      mimeType: 'application/x-ndjson', buffer: Buffer.from(JSON.stringify({
+        '@timestamp': new Date(Date.now() - 5000).toISOString(),
+        event: { category: ['intrusion_detection'], kind: 'alert', risk_score_norm: 61 },
+        message: 'synthetic-private-marker',
+      })) });
+    await page.locator('.ant-modal').getByRole('button', { name: 'Import summary' }).click();
+    await text('Intrusion detection');
+    assert(!(await page.locator('body').innerText()).includes('synthetic-private-marker'));
+    await capture('external-en');
+    await page.locator('.language-switch').selectOption('zh-CN');
+    await text('入侵检测');
+    await capture('external-zh');
+    await page.locator('.language-switch').selectOption('en-US');
     await page.locator('.ant-drawer-close').last().click();
     await button('Reports').click();
     await button('Last 7 days').click();
@@ -129,17 +149,18 @@ async function exercise(browser, port, bundle) {
     assert.match(report.suggestedFilename(), /^WardFinch-\d{4}-\d{2}-\d{2}-7d-en-US\.csv$/);
     const csv = fs.readFileSync(await report.path(), 'utf8');
     assert.equal(csv.split('\r\n')[1], '"2","0","2","2","2","2"');
-    assert.equal(csv.split('\r\n').length, 11);
+    assert.equal(csv.split('\r\n').length, 14);
+    assert(csv.includes('Vendor advisory match'));
     assert(!/linux-|FIXTURE-|sample-|127\.0\.0\.1/.test(csv));
     await capture('report-en');
     await page.getByRole('tab', { name: 'Detection rules', exact: true }).click();
-    await text('Host inspection rules · 38');
+    await text('Host inspection rules · 43');
     await page.locator('.fleet-rule-groups').getByRole('button', { name: /Software inventory/ }).click();
     await text('Vendor advisory match');
     await text('Enabled on 2 of 2 hosts');
     await capture('rules-en');
     await page.locator('.language-switch').selectOption('zh-CN');
-    await text('主机巡检规则 · 38 条');
+    await text('主机巡检规则 · 43 条');
     await text('匹配厂商安全公告');
     await capture('rules-zh');
     await page.locator('.language-switch').selectOption('en-US');

@@ -1,7 +1,7 @@
 """Opt-in Linux inspection capacity rehearsal. Uses only local, disposable services.
 
 python tests/verify_inspection_capacity.py --hosts 10 --width 4
-python tests/verify_inspection_capacity.py --scheduled --hosts 100 --width 4 --with-advisories
+python tests/verify_inspection_capacity.py --scheduled --hosts 100 --width 4 --with-advisories --web nginx caddy apache
 
 The scheduled run lasts two hours plus alignment. It uses the application's
 normal schedule without changing job times. If no six-hour or daily tick falls
@@ -24,7 +24,7 @@ import time
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from center.backend.app.inspection.catalog import TIERS
+from center.backend.app.inspection.catalog import DEFAULT_TIERS, TIERS, WEB_SERVERS
 
 UTC = timezone.utc
 
@@ -33,7 +33,7 @@ def utc(at):
     return at.replace(tzinfo=UTC) if at.tzinfo is None else at.astimezone(UTC)
 
 
-def evaluate(runs, start, end, *, actions=0, backlog=0):
+def evaluate(runs, start, end, *, actions=0, backlog=0, web=()):
     """A short burst of successful runs must never pass the field gate."""
     by_tier = {k: [r for r in runs if r["tier"] == k] for k in TIERS}
     fast = by_tier["fast"]
@@ -44,6 +44,10 @@ def evaluate(runs, start, end, *, actions=0, backlog=0):
              and len(by_tier["security"]) == 4 and len(by_tier["software"]) == len(by_tier["daily"]) == 1)
     half_hours = Counter((r["created"] - start) // timedelta(minutes=30) for r in by_tier["security"])
     valid &= half_hours == Counter(range(4))
+    valid &= len(set(web)) == len(web) and set(web) <= set(WEB_SERVERS)
+    for name in WEB_SERVERS:
+        web_windows = Counter((r["created"] - start) // timedelta(minutes=5) for r in by_tier[name])
+        valid &= web_windows == (Counter(range(24)) if name in web else Counter())
     for row in runs:
         offset = row["created"] - start
         boundary = start + timedelta(minutes=5) * (1 + offset // timedelta(minutes=5))
@@ -86,6 +90,8 @@ def replies(count):
 
 
 def sample(name, fixed):
+    if name.endswith("_access") and name.removesuffix("_access") in WEB_SERVERS:
+        return f"wf_web {int(time.time()) // 300 * 300} 0 80 5 3 0 2 0 1 1 0\n"
     if name in {"system_events", "authentication"}:
         minute = int(time.time() // 60)
         rows = [f"journal\t1650000000\t0"]
@@ -118,9 +124,16 @@ def synthetic_catalog(root, count):
     ]
     now = int(time.time())
     payload = {
-        "schema": "wardfinch-security-v1", "version": 1, "issued_at": now - 60, "expires_at": now + 86400,
+        "schema": "wardfinch-security-v2", "version": 1, "issued_at": now - 60, "expires_at": now + 86400,
         "catalogs": [{"distro": "debian", "release": "12", "notices": notices}],
     }
+    notices[0]["cves"] = ["CVE-2099-43210"]
+    payload["kev"] = {"catalog_version": "2026.12.28", "cves": notices[0]["cves"],
+                      "sha256": "a" * 64, "released_at": now - 3600}
+    payload["catalogs"][0]["lifecycle"] = [
+        {"package": f"sample-{i}", "start": "1.0", "before": "2.0", "support_end": "2099-12-31"}
+        for i in range(active)
+    ]
     envelope = {"payload": payload, "signature": b64url_encode(key.sign(updates.message(payload)))}
     return public, canonical_json(envelope).encode()
 
@@ -152,17 +165,18 @@ def review_matches(db, names, count):
         func.json_array_length(SoftwareAdvisoryMatch.matches),
     ).join(SoftwareAdvisoryMatch, SoftwareInventory.target_id == SoftwareAdvisoryMatch.target_id).where(
         SoftwareInventory.run_id == SoftwareAdvisoryMatch.run_id, SoftwareAdvisoryMatch.version == 1)))
-    high = list(db.scalars(select(DetectionFinding).where(DetectionFinding.severity == "high")))
+    critical = list(db.scalars(select(DetectionFinding)))
     digests = list(db.scalars(select(InspectionDigest)))
-    passed = (len(matched) == len(high) == len(names) and len(digests) == 1
+    passed = (len(matched) == len(critical) == len(names) and len(digests) == 1
               and set(matched) == {(name, count, per_host) for name in names}
-              and {r.asset_id for r in high} == set(names)
+              and {r.asset_id for r in critical} == set(names)
               and all(r.rule_id == "vendor_advisory" and r.state == "open" and r.revision == 1
                       and r.evidence["facts"]["package"] == "sample-0"
-                      and r.evidence["facts"]["state"] == "fix_available" for r in high)
-              and digests[0].findings == {r.finding_id: 1 for r in high})
+                      and r.severity == "critical" and r.evidence["facts"]["kev_cves"] == ["CVE-2099-43210"]
+                      and r.evidence["facts"]["state"] == "fix_available" for r in critical)
+              and digests[0].findings == {r.finding_id: 1 for r in critical})
     return {"catalog_ok": passed, "advisory_matches": sum(n for _, _, n in matched),
-            "high_findings": len(high), "digests": len(digests)}
+            "kev_critical": sum(r.severity == "critical" for r in critical), "digests": len(digests)}
 
 
 def provision(options, root, port, *, enroll=True):
@@ -194,7 +208,7 @@ def provision(options, root, port, *, enroll=True):
             return names, {}
         if options.with_advisories:
             install_catalog(db, root, options.packages)
-        request = ProfileRequest(asset_ids=names)
+        request = ProfileRequest(asset_ids=names, tiers=[*DEFAULT_TIERS, *options.web])
         preview_id = preview(db, request, 1)["preview_id"]
         config = CommitProfile(**request.model_dump(), preview_id=preview_id)
         jobs = create_profile(db, config, 1)["jobs"]
@@ -258,8 +272,10 @@ def scheduled(jobs, stats):
         times = {k: utc(db.get(CollectionJob, v).next_run_at) for k, v in jobs.items()}
     start = times["fast"]
     end = start + timedelta(hours=2)
-    extra = {name: start + timedelta(minutes=offset) for name, offset in (("software", 12), ("daily", 24))
-             if not start <= times[name] < end}
+    # For out-of-window tiers use a vacant slow slot. Never mask scheduler contention.
+    slots = (start + timedelta(minutes=minute) for minute in range(6, 30, 5)
+             if start + timedelta(minutes=minute) not in times.values())
+    extra = {name: next(slots) for name in ("software", "daily") if not start <= times[name] < end}
     print(json.dumps(dict(start=start, end=end, scheduled=times, manual=extra), default=str), flush=True)
     while datetime.now(UTC) < start:
         time.sleep(min(1, max(0, (start - datetime.now(UTC)).total_seconds())))
@@ -316,7 +332,7 @@ def exercise(options, root, port, stats):
             start, end = scheduled(jobs, stats)
         else:
             start = datetime.now(UTC)
-            for tier in TIERS:
+            for tier in jobs:
                 manual(jobs[tier])
                 collection_broker.join("default", timeout=300000)
             end = datetime.now(UTC)
@@ -340,8 +356,8 @@ def exercise(options, root, port, stats):
                    and not deliveries and not pending and not actions and packages == options.hosts
                    and stats["connections"] == len(rows) * options.hosts
                    and stats["checks"] == sum(r["receipts"] for r in rows))
-        result = (evaluate(rows, start, end, actions=actions, backlog=pending) if options.scheduled else
-                  {"smoke": True, "passed": {r["tier"] for r in rows} == set(TIERS) and len(rows) == len(TIERS)})
+        result = (evaluate(rows, start, end, actions=actions, backlog=pending, web=options.web) if options.scheduled else
+                  {"smoke": True, "passed": {r["tier"] for r in rows} == set(jobs) and len(rows) == len(jobs)})
         result.update(passed=bool(result["passed"] and correct), sql=query_count, width=options.width,
                       packages_per_host=options.packages, delay_ms=options.delay_ms, hosts=options.hosts,
                       peak_mib=round(peak / (1048576 if sys.platform == "darwin" else 1024), 1),
@@ -396,12 +412,15 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--hosts", type=int, default=100)
     parser.add_argument("--scheduled", action="store_true")
+    parser.add_argument("--web", choices=WEB_SERVERS, nargs="+", default=[], help="Web tiers to enroll and measure")
     parser.add_argument("--with-advisories", action="store_true",
                         help="Install a synthetic signed catalog and verify grouped findings without sending messages")
     parser.add_argument("--width", type=int, choices=(1, 4, 8, 16), default=4)
     parser.add_argument("--packages", type=int, default=1200)
     parser.add_argument("--delay-ms", type=int, default=20)
     args = parser.parse_args()
+    if len(set(args.web)) != len(args.web):
+        parser.error("list each Web tier once")
     if not 1 <= args.hosts <= 500 or not 2 <= args.packages <= 5000 or not 0 <= args.delay_ms <= 500:
         parser.error("unsupported lab size")
     if args.with_advisories and args.packages < 3:

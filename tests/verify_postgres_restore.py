@@ -52,6 +52,7 @@ def seed_inspection(db: Session, root: Path, actor_id: int) -> str:
     from aiops_common.license import LicenseClaims
     from tests.license_support import create_test_keys, install_signed_license
     from center.backend.app.collector.runner import CommandOutput, FileRawLogStore
+    from center.backend.app.inspection import reports
     from center.backend.app.inspection.profiles import CommitProfile, ProfileRequest, create_profile, preview
     from center.backend.app.license.guard_client import GuardClient
     from center.backend.app.services.collection_jobs import CollectionRunRepository
@@ -85,11 +86,19 @@ def seed_inspection(db: Session, root: Path, actor_id: int) -> str:
     with patch.dict(os.environ, {"SMARTOPS_AGENT_RUNTIME_MODE": "off"}):
         result = run_collection_job_worker(db, run.run_id, FileRawLogStore(root), synthetic)
     assert result["status"] == "success"
+    items = reports.list_reports(db, db.get(Asset, "restore-host"))["items"]
+    revision = next(item["revision"] for item in items if item["format"] == "cyclonedx")
+    reports.save(
+        db, "restore-host", "cyclonedx",
+        b'{"bomFormat":"CycloneDX","specVersion":"1.6","components":['
+        b'{"type":"library","name":"restore-package","version":"1","purl":"pkg:deb/debian/restore-package@1"}]}',
+        f'"{revision}"', actor_id,
+    )
     return result["run_id"]
 
 
 def verify_inspection(db: Session, run_id: str, root: Path) -> None:
-    from center.backend.app.inspection import coverage, engine, governance
+    from center.backend.app.inspection import coverage, engine, governance, reports
     from center.backend.app.license.guard_client import GuardClient
 
     with patch.dict(os.environ, {"SMARTOPS_LICENSE_PUBLIC_KEY_FILE": str(root / "license-public.pem")}):
@@ -103,7 +112,13 @@ def verify_inspection(db: Session, run_id: str, root: Path) -> None:
     [finding] = governance.list_findings(db, host.asset_id, None, "open", 10, 0)["items"]
     assert finding["rule_id"] == "component_mismatch" and finding["run_id"] == run_id
     assert governance.detail(db, finding["finding_id"])["facts"]["running"] == "1.20.0-1"
-    print("center · inspection scope, package inventory, receipts and finding history verified")
+    items = {item["format"]: item for item in reports.list_reports(db, host)["items"]}
+    assert items["cyclonedx"]["revision"] and items["cyclonedx"]["report"]
+    summary = items["cyclonedx"]["report"]["summary"]
+    assert summary["components"] == summary["versioned"] == 1 and summary["ecosystems"] == {"deb": 1}
+    assert all(items[k]["revision"] is None for k in ("ecs", "sarif"))
+    assert "restore-package" not in str(items)
+    print("center · inspection scope, package inventory, receipts, external summary and finding history verified")
 
 
 def exercise(service: str, root: Path, env: dict[str, str]) -> None:

@@ -243,13 +243,13 @@ On `wardfinch`, deliver DET-01 through DET-17 first. Reuse WF-01 through WF-09 a
 | DET-15 | P0 | verified | Reports. Batch high-risk reminders and retain individual details, daily and weekly views. |
 | DET-16 | P0 | verified | Updates. Test signed online and offline bundles, fallback and controlled rollback. |
 | DET-17 | P0 | verified | Capacity. Verify 24 consecutive five-minute windows of mixed checks on 100 hosts without gaps, duplication or backlog. |
-| DET-18 | P1 | partial | Web. Check requests, settings, upstreams and recovery on Nginx, Caddy and Apache. |
+| DET-18 | P1 | partial | Web. Three servers have request summaries and recovery evidence. Settings and upstream state remain open. |
 | DET-19 | P1 | planned | Certificates. Check expiry, trust chain, host names and renewal. |
 | DET-20 | P1 | planned | MySQL and MariaDB. Check connections, replication, slow query summaries, access and backups. |
 | DET-21 | P1 | planned | PostgreSQL. Measure connections, long transactions, lock waits, replication and backups. |
 | DET-22 | P1 | planned | Redis. Review memory, persistence, replication, connections, settings and logs. |
 | DET-23 | P1 | planned | Docker. Review health, exits, privileges, mounts and existing image reports. |
-| DET-24 | P1 | planned | Application dependencies. Import authorized Java, Python, Node.js and PHP inventories. |
+| DET-24 | P1 | partial | Dependencies. CycloneDX summaries are available. Per-dependency provenance and version decisions remain open. |
 | DET-25 | P1 | planned | Backup. Verify age, errors, capacity, retention and restore rehearsals. |
 | DET-26 | P1 | planned | Storage. Review drive health, RAID, mounts and hardware alerts. |
 | DET-27 | P1 | planned | Infrastructure. Verify registered DNS, time, gateway and business services. |
@@ -261,7 +261,7 @@ On `wardfinch`, deliver DET-01 through DET-17 first. Reuse WF-01 through WF-09 a
 | DET-33 | P2 | planned | Middleware. Check Tomcat, Kafka, RabbitMQ and Elasticsearch health. |
 | DET-34 | P2 | planned | Trends. Compare historical patterns, seasonal anomalies and capacity forecasts. |
 | DET-35 | P2 | partial | Investigation quality. Test alternative explanations, counterevidence and blind comparisons. |
-| DET-36 | P2 | planned | Governance. Verify compliance, custom rules and authorized provider reporting. |
+| DET-36 | P2 | partial | Governance. Per-rule reporting and CSV are available. Compliance, custom rules and provider rollups remain open. |
 
 ### Design and delivery order
 
@@ -274,8 +274,8 @@ On `wardfinch`, deliver DET-01 through DET-17 first. Reuse WF-01 through WF-09 a
 
 For this backlog, `verified` means the documented scope passed local regression tests. Field acceptance still requires an authorized pilot for each distribution. DET-18 through DET-36 remain in the backlog.
 
-- Open [Host inspections](host-inspections.md) to enable four schedules. They share 14 read-only checks and 38 distinct rules. The original 11 rules and existing jobs retain their scope. Center migration `38a4d80f72b1` links alerts to the real collection run.
-- Budget for 1,456 check receipts per fully enrolled host per day, or 145,600 for 100 hosts, plus metric samples and inventory changes. Before expanding, measure database growth, backup duration and restore time. Disabling a profile retains history.
+- [Host inspections](host-inspections.md) cover 17 checks and 43 distinct rules across four core and three optional Web schedules. The 11 template rules are separate. Center revision `5d7a9b20ef64` binds external summaries to inspection assignments.
+- Budget 1,456 receipts per host per day for four core schedules and another 288 per Web schedule. All seven on 100 hosts produce 232,000 receipts per day plus metrics and inventory changes. Measure growth, backup and restore times before expansion.
 - **DET-04** requires a trusted publisher, verified public key and current [distribution catalogs](security-updates.md). Test fixtures use invented notices. Verify release, source package, architecture, backports, co-installed versions and support dates against approved real data before reporting field coverage.
 - **DET-08/09** cover local account and privilege summaries, the collector’s authorized keys, selected files and static SSH settings. Verify other accounts, includes and conditional settings separately.
 - **DET-13** shows related findings within 30 minutes in the same authorized profile. Validate timing and counterevidence with operators before inferring a shared cause.
@@ -303,11 +303,40 @@ Version ordering passed 784 pairwise comparisons against dpkg and 91 active [ups
 Build Center and install the browser test dependencies. Use Chrome, a non-root account, PostgreSQL 16 tools, Redis and Center dependencies. The HTTPS and console tests use loopback. The Linux test needs a cached Docker image. No customer endpoint or production key is required.
 
 ```sh
-python -m pytest tests/test_inspection_*.py tests/verify_inspection_https.py
+python -m pytest tests/test_inspection_*.py tests/test_security_intelligence.py tests/test_web_inspection.py tests/verify_inspection_https.py
+python -m tests.verify_web_detection
 python -m tests.verify_inspection_linux
+python -m tests.verify_inspection_linux --with-web
 python tests/verify_inspection_console.py
-python tests/verify_inspection_capacity.py --scheduled --hosts 100 --width 4 --with-advisories --delay-ms 40
+python tests/verify_inspection_capacity.py --scheduled --hosts 100 --width 4 --with-advisories --web nginx caddy apache --delay-ms 40
 python tests/verify_postgres_restore.py
 ```
 
-The console exercise signs in, imports a signed catalog, enrolls two synthetic hosts, checks six runs and 54 receipts, confirms a finding, verifies a weekly CSV and withdraws access. The two-hour schedule checks each host and check ID. It labels manual runs for slower tiers whose next trigger falls outside the window. A short burst cannot satisfy DET-17.
+The console test signs in, imports signed data, enrolls two synthetic hosts, verifies 56 receipts across seven runs of five schedules, imports external evidence, reviews a finding, checks the weekly CSV and withdraws access. The two-hour test checks each host and check ID. Manual runs cover slower tiers due outside the window. Short bursts do not satisfy DET-17. The Linux test first verifies missing-tool handling, then uses private tmpfs mounts for an interpreter link and synthetic logs to confirm 5xx detection for all three servers.
+
+## 8. Open-source security integrations and investigation quality
+
+Prefer [offline data and report formats](security-integrations.md). The publisher handles refresh, review and signing. Customer sites reuse authorized schedules and local summaries. No additional daemon, inbound notification endpoint or background Agent is required. The only manifest and diagnosis contracts are `wardfinch-security-v2` and `diagnosis-v3` respectively. A single authorized reviewer decides in the console.
+
+| ID | Priority | Status | Scope and acceptance |
+| --- | --- | --- | --- |
+| SEC-01 | P0 | verified | Offline publishing. Pin Vunnel input formats, bind exact releases, hash sources and flag ambiguities for review. |
+| SEC-02 | P0 | verified | KEV. Elevate confirmed open exposures, preserve vendor severity and distinguish a missing feed. |
+| SEC-03 | P0 | verified | Lifecycle. Check vendor package windows independently of vulnerability status. |
+| SEC-04 | P0 | verified | Web. Authorize Nginx, Caddy and Apache separately. Return window counters and gap signals only. |
+| SEC-05 | P0 | verified | Detection evaluation. Label positive, negative and incomplete windows independently and exercise a disabled detector. |
+| SEC-06 | P0 | verified | Investigation evidence. Bind receipts, asset scope and revisions. Display counterevidence, alternatives and gaps. |
+| SEC-07 | P0 | partial | Blinded evaluation. Paired manual, single-call and bounded scoring works. Independent cases and measured costs remain open. |
+| SEC-08 | P1 | verified | Software inventory. Import CycloneDX summaries by host and distinguish linked, excluded and unlinked entries. |
+| SEC-09 | P1 | verified | Events. Summarize bounded ECS JSONL by time, category, alert count and normalized risk without storing raw events. |
+| SEC-10 | P1 | verified | Agent and MCP. Audit settings offline and import SARIF without executing settings or making network requests. |
+| SEC-11 | P2 | verified | Rule review. Count decisions, escalations, false-positive labels and verification failures in bilingual CSV. |
+| SEC-12 | P2 | partial | Log grouping. Keep deterministic rules and gap signals. Measure additional clustering value and memory bounds on approved samples first. |
+| SEC-13 | P2 | verified | Runtime decision. Keep Python and Rust Guard. Require a measured bottleneck and compare latency, memory and packaging costs before adding native code. |
+
+### Validation and rollout
+
+- `verified` covers only the stated local tests or a completed design decision. Before field use, check source permissions, vendor coverage, actual log formats, access, clocks and retention costs. Start with a small authorized pilot.
+- A publication rehearsal used 1,883 entries from [CISA KEV](https://github.com/cisagov/kev-data) version 2026.12.31, one synthetic Debian advisory and ephemeral keys for preparation, signing and verification. Real distribution completeness is unverified.
+- Across 39 synthetic Web windows in three formats, the detector matched all 24 expected signals and identified all 12 evidence gaps with no extra signals. Disabling detection exposed all 24 misses. Field false-positive rates still need independent measurement.
+- On gaps, pause enrollment, disable affected schedules and verify access and sources. For publication errors follow [advisory updates](security-updates.md) and issue a corrected higher revision. Preserve the audit trail.
